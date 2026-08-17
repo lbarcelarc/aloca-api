@@ -13,7 +13,7 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 ## Stack
 
 - NestJS + TypeScript
-- Prisma ORM + PostgreSQL (hospedado no Neon)
+- TypeORM + PostgreSQL (hospedado no Neon)
 - Redis (Upstash) via BullMQ para cache de cotações e filas com rate limit
 - class-validator + class-transformer em todos os DTOs
 - Decimal.js (ou biblioteca equivalente de ponto fixo) para todo valor monetário
