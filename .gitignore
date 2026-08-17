@@ -1,0 +1,25 @@
+# Dependencies
+node_modules
+dist
+
+# Environment variables (NUNCA subir estas chaves)
+.env
+.env.local
+.env.*.local
+
+# Testing / Coverage
+coverage
+*.lcov
+
+# Build artifacts
+build
+*.log
+
+# Prisma / Neon
+.neon
+
+# macOS
+.DS_Store
+
+# Claude AI
+CLAUDE.md
