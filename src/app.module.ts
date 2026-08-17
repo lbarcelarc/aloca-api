@@ -10,6 +10,7 @@ import { TransactionsModule } from './transactions/transactions.module';
 import { BudgetsModule } from './budgets/budgets.module';
 import { GoalsModule } from './goals/goals.module';
 import { AssetsModule } from './assets/assets.module';
+import { CustodiansModule } from './custodians/custodians.module';
 import { OperationsModule } from './operations/operations.module';
 import { PortfolioModule } from './portfolio/portfolio.module';
 import { TaxModule } from './tax/tax.module';
@@ -32,6 +33,7 @@ import { MarketDataModule } from './market-data/market-data.module';
     BudgetsModule,
     GoalsModule,
     AssetsModule,
+    CustodiansModule,
     OperationsModule,
     PortfolioModule,
     TaxModule,
