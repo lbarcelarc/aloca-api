@@ -7,6 +7,12 @@ export interface Position {
   totalCost: Decimal;
 }
 
+export interface PositionTimelineEntry {
+  operation: Operation;
+  /** Posição imediatamente ANTES desta operação ser aplicada. */
+  positionBefore: Position;
+}
+
 export class InsufficientCustodyError extends Error {
   constructor(available: Decimal, requested: Decimal) {
     super(
@@ -17,13 +23,76 @@ export class InsufficientCustodyError extends Error {
   }
 }
 
+function snapshot(quantity: Decimal, totalCost: Decimal): Position {
+  const avgPrice = quantity.isZero()
+    ? new Decimal(0)
+    : totalCost.dividedBy(quantity);
+  return { quantity, avgPrice, totalCost };
+}
+
+/** Aplica o efeito de uma única operação sobre uma posição, retornando a nova posição. */
+function applyOperation(before: Position, op: Operation): Position {
+  let { quantity, totalCost } = before;
+
+  switch (op.type) {
+    case OperationType.BUY: {
+      const cost = op
+        .quantity!.times(op.unitPrice!)
+        .plus(op.fees ?? new Decimal(0));
+      totalCost = totalCost.plus(cost);
+      quantity = quantity.plus(op.quantity!);
+      break;
+    }
+
+    case OperationType.SELL: {
+      if (op.quantity!.greaterThan(quantity)) {
+        throw new InsufficientCustodyError(quantity, op.quantity!);
+      }
+      const remaining = quantity.minus(op.quantity!);
+      // reduz o custo total proporcionalmente à quantidade restante (não ao
+      // preço de venda) — é isso que mantém o PM das cotas remanescentes
+      totalCost = quantity.isZero()
+        ? new Decimal(0)
+        : totalCost.times(remaining).dividedBy(quantity);
+      quantity = remaining;
+      break;
+    }
+
+    case OperationType.SPLIT:
+    case OperationType.REVERSE_SPLIT: {
+      const factor = new Decimal(op.splitRatioTo!).dividedBy(
+        op.splitRatioFrom!,
+      );
+      quantity = quantity.times(factor);
+      // totalCost não muda -> PM varia na proporção inversa do fator
+      break;
+    }
+
+    case OperationType.BONUS: {
+      quantity = quantity.plus(op.bonusQuantity!);
+      totalCost = totalCost.plus(op.bonusCostValue ?? new Decimal(0));
+      break;
+    }
+
+    case OperationType.DIVIDEND:
+    case OperationType.JCP:
+      // fluxo de caixa puro — não afeta quantidade nem custo
+      break;
+  }
+
+  return snapshot(quantity, totalCost);
+}
+
 /**
- * Reconstrói a posição (quantidade e preço médio) a partir do histórico de
- * operations de um único par (assetId, custodianId), processado em ordem
- * cronológica. Preço médio é sempre derivado (totalCost / quantity), nunca
- * armazenado.
+ * Reconstrói a posição de um único par (assetId, custodianId) processando o
+ * histórico de operations em ordem cronológica, e expõe a posição
+ * imediatamente ANTES de cada operação — usada pelo módulo fiscal para saber
+ * o preço médio no momento de cada venda (que é sempre igual ao preço médio
+ * depois, já que venda nunca altera o PM das cotas remanescentes).
  */
-export function calculatePosition(operations: Operation[]): Position {
+export function calculatePositionTimeline(
+  operations: Operation[],
+): PositionTimelineEntry[] {
   const sorted = [...operations].sort((a, b) => {
     if (a.operationDate !== b.operationDate) {
       return a.operationDate < b.operationDate ? -1 : 1;
@@ -31,60 +100,27 @@ export function calculatePosition(operations: Operation[]): Position {
     return a.createdAt.getTime() - b.createdAt.getTime();
   });
 
-  let quantity = new Decimal(0);
-  let totalCost = new Decimal(0);
+  let position = snapshot(new Decimal(0), new Decimal(0));
+  const timeline: PositionTimelineEntry[] = [];
 
   for (const op of sorted) {
-    switch (op.type) {
-      case OperationType.BUY: {
-        const cost = op
-          .quantity!.times(op.unitPrice!)
-          .plus(op.fees ?? new Decimal(0));
-        totalCost = totalCost.plus(cost);
-        quantity = quantity.plus(op.quantity!);
-        break;
-      }
-
-      case OperationType.SELL: {
-        if (op.quantity!.greaterThan(quantity)) {
-          throw new InsufficientCustodyError(quantity, op.quantity!);
-        }
-        const remaining = quantity.minus(op.quantity!);
-        // reduz o custo total proporcionalmente à quantidade restante (não ao
-        // preço de venda) — é isso que mantém o PM das cotas remanescentes
-        totalCost = quantity.isZero()
-          ? new Decimal(0)
-          : totalCost.times(remaining).dividedBy(quantity);
-        quantity = remaining;
-        break;
-      }
-
-      case OperationType.SPLIT:
-      case OperationType.REVERSE_SPLIT: {
-        const factor = new Decimal(op.splitRatioTo!).dividedBy(
-          op.splitRatioFrom!,
-        );
-        quantity = quantity.times(factor);
-        // totalCost não muda -> PM varia na proporção inversa do fator
-        break;
-      }
-
-      case OperationType.BONUS: {
-        quantity = quantity.plus(op.bonusQuantity!);
-        totalCost = totalCost.plus(op.bonusCostValue ?? new Decimal(0));
-        break;
-      }
-
-      case OperationType.DIVIDEND:
-      case OperationType.JCP:
-        // fluxo de caixa puro — não afeta quantidade nem custo
-        break;
-    }
+    timeline.push({ operation: op, positionBefore: position });
+    position = applyOperation(position, op);
   }
 
-  const avgPrice = quantity.isZero()
-    ? new Decimal(0)
-    : totalCost.dividedBy(quantity);
+  return timeline;
+}
 
-  return { quantity, avgPrice, totalCost };
+/**
+ * Reconstrói a posição final (quantidade e preço médio) a partir do histórico
+ * de operations de um único par (assetId, custodianId). Preço médio é sempre
+ * derivado (totalCost / quantity), nunca armazenado.
+ */
+export function calculatePosition(operations: Operation[]): Position {
+  const timeline = calculatePositionTimeline(operations);
+  if (timeline.length === 0) {
+    return snapshot(new Decimal(0), new Decimal(0));
+  }
+  const last = timeline[timeline.length - 1];
+  return applyOperation(last.positionBefore, last.operation);
 }
