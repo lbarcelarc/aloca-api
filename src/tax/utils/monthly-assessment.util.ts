@@ -1,28 +1,25 @@
 import Decimal from 'decimal.js';
 import { TaxModality } from '../entities/tax-monthly-assessment.entity';
 import { SaleEvent } from './sale-extraction.util';
+import {
+  computeMonthlyTaxSeries,
+  MonthlyTaxResult,
+  sumDecimal,
+} from './monthly-tax-engine.util';
 
 export const SWING_EXEMPTION_THRESHOLD = new Decimal('20000.00');
 export const SWING_TAX_RATE = new Decimal('0.15');
 export const DAY_TAX_RATE = new Decimal('0.20');
 
-export interface MonthlyAssessmentResult {
-  referenceMonth: string;
+export interface MonthlyAssessmentResult extends MonthlyTaxResult {
   modality: TaxModality;
-  totalSold: Decimal;
-  grossResult: Decimal;
-  isExempt: boolean;
-  lossCarriedForward: Decimal;
-  taxableGain: Decimal;
-  taxDue: Decimal;
-  lossCarriedToNextMonth: Decimal;
 }
 
 /**
- * Processa uma lista de vendas (já classificadas por mês e modalidade) e
- * produz a apuração mês a mês, em ordem cronológica, com compensação de
- * prejuízo acumulado. SWING e DAY têm saldos de prejuízo completamente
- * independentes — nunca se misturam.
+ * Processa uma lista de vendas de ações/BDR (já classificadas por mês e
+ * modalidade) e produz a apuração mês a mês. SWING (isenção de R$20 mil,
+ * 15%) e DAY (nunca isenta, 20%) rodam como duas séries independentes sobre
+ * o mesmo motor genérico — nunca compensam prejuízo entre si.
  */
 export function computeMonthlyAssessments(
   sales: SaleEvent[],
@@ -30,74 +27,33 @@ export function computeMonthlyAssessments(
   const results: MonthlyAssessmentResult[] = [];
 
   for (const modality of [TaxModality.SWING, TaxModality.DAY]) {
-    const byMonth = groupByMonth(sales.filter((s) => s.modality === modality));
-    const months = [...byMonth.keys()].sort();
+    const buckets = groupIntoBuckets(
+      sales.filter((s) => s.modality === modality),
+    );
+    const rule =
+      modality === TaxModality.SWING
+        ? {
+            exemptionThreshold: SWING_EXEMPTION_THRESHOLD,
+            taxRate: SWING_TAX_RATE,
+          }
+        : { exemptionThreshold: null, taxRate: DAY_TAX_RATE };
 
-    let lossCarried = new Decimal(0);
-
-    for (const month of months) {
-      const group = byMonth.get(month)!;
-      const totalSold = sum(group.map((s) => s.valorVenda));
-      const grossResult = sum(group.map((s) => s.ganho));
-      const lossCarriedForward = lossCarried;
-
-      const isExempt =
-        modality === TaxModality.SWING &&
-        totalSold.lessThanOrEqualTo(SWING_EXEMPTION_THRESHOLD);
-
-      let taxableGain: Decimal;
-      let taxDue: Decimal;
-      let lossCarriedToNextMonth: Decimal;
-
-      if (isExempt) {
-        // isenção perdoa o IMPOSTO sobre o ganho; um prejuízo no mês continua
-        // real e deve ser acumulado mesmo estando isento
-        taxableGain = new Decimal(0);
-        taxDue = new Decimal(0);
-        lossCarriedToNextMonth = lossCarriedForward.plus(
-          Decimal.max(0, grossResult.negated()),
-        );
-      } else if (grossResult.lessThanOrEqualTo(0)) {
-        taxableGain = new Decimal(0);
-        taxDue = new Decimal(0);
-        lossCarriedToNextMonth = lossCarriedForward.plus(grossResult.negated());
-      } else {
-        const lossConsumed = Decimal.min(lossCarriedForward, grossResult);
-        taxableGain = grossResult.minus(lossConsumed);
-        const rate =
-          modality === TaxModality.DAY ? DAY_TAX_RATE : SWING_TAX_RATE;
-        taxDue = taxableGain.times(rate);
-        lossCarriedToNextMonth = lossCarriedForward.minus(lossConsumed);
-      }
-
-      results.push({
-        referenceMonth: month,
-        modality,
-        totalSold,
-        grossResult,
-        isExempt,
-        lossCarriedForward,
-        taxableGain,
-        taxDue,
-        lossCarriedToNextMonth,
-      });
-
-      lossCarried = lossCarriedToNextMonth;
-    }
+    const series = computeMonthlyTaxSeries(buckets, rule);
+    results.push(...series.map((r) => ({ ...r, modality })));
   }
 
   return results;
 }
 
-function groupByMonth(sales: SaleEvent[]): Map<string, SaleEvent[]> {
-  const map = new Map<string, SaleEvent[]>();
+function groupIntoBuckets(sales: SaleEvent[]) {
+  const byMonth = new Map<string, SaleEvent[]>();
   for (const sale of sales) {
-    if (!map.has(sale.referenceMonth)) map.set(sale.referenceMonth, []);
-    map.get(sale.referenceMonth)!.push(sale);
+    if (!byMonth.has(sale.referenceMonth)) byMonth.set(sale.referenceMonth, []);
+    byMonth.get(sale.referenceMonth)!.push(sale);
   }
-  return map;
-}
-
-function sum(values: Decimal[]): Decimal {
-  return values.reduce((acc, v) => acc.plus(v), new Decimal(0));
+  return [...byMonth.entries()].map(([referenceMonth, group]) => ({
+    referenceMonth,
+    totalSold: sumDecimal(group.map((s) => s.valorVenda)),
+    grossResult: sumDecimal(group.map((s) => s.ganho)),
+  }));
 }

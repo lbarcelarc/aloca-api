@@ -13,13 +13,17 @@ import { User } from '../../users/entities/user.entity';
 import { DecimalTransformer } from '../../common/database/transformers/decimal.transformer';
 
 export enum TaxAssetClass {
-  /** Ações e BDRs são tratados como a mesma classe fiscal nesta fase. */
+  /** Ações e BDRs são tratados como a mesma classe fiscal. */
   ACOES = 'ACOES',
+  /** Classe fiscal totalmente separada — prejuízo nunca compensa ACOES. */
+  CRYPTO = 'CRYPTO',
 }
 
 export enum TaxModality {
   SWING = 'SWING',
   DAY = 'DAY',
+  /** Usada só em CRYPTO — não distingue day/swing trade. */
+  UNIFIED = 'UNIFIED',
 }
 
 @Entity('tax_monthly_assessments')
