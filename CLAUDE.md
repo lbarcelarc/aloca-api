@@ -28,21 +28,22 @@ Fases 1 a 6e completas: fundação (auth e-mail/senha, transações, orçamento)
 (assets/custodians/operations/portfolio), fiscal completo (ações, cripto, renda fixa,
 relatório consolidado), rebalanceamento, projeção patrimonial + Monte Carlo + AI
 Insights, metas financeiras (6a), carteiras (6b), auditoria (6c), consistência de
-resposta (6d), preparação para deploy (6e — código pronto, serviço no Render ainda não
-criado; ver Deploy).
+resposta (6d), deploy (6e — serviço no Render criado e no ar em
+`https://aloca-api.onrender.com`).
 
-319 testes: 314 unitários passando + 5 de constraint de banco, estes últimos só com
+337 testes: 332 unitários passando + 5 de constraint de banco, estes últimos só com
 `TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 314 passando e 5 skipped.
+suíte reporta 332 passando e 5 skipped.
 
 Schema do Neon em dia: 10 de 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
-O banco do `DATABASE_URL` está **vazio** (0 usuários, 0 operations, 0 custodians,
-0 wallets, 0 transactions) — schema completo, sem dado nenhum. Duas consequências: (1)
-mudança estrutural que exigiria backfill ainda custa quase zero; (2) nenhum fluxo foi
-exercitado ponta a ponta com dado real, só por teste unitário.
+O banco do `DATABASE_URL` tem apenas **dado sintético de teste**: usuários descartáveis
+criados pelos smoke tests e pela validação do `aloca-web` contra a API real. Nenhum dado
+da carteira de verdade ainda. Duas consequências: (1) mudança estrutural que exigiria
+backfill ainda custa quase zero; (2) os fluxos já foram exercitados ponta a ponta por
+HTTP, mas contra valores inventados.
 
 **Lacunas confirmadas por diagnóstico (não assumir, checar de novo se depender disso):**
 
@@ -105,36 +106,34 @@ exercitado ponta a ponta com dado real, só por teste unitário.
   banco, e scripts de produção que não dependem de `ts-node`. Swagger com default
   fechado em produção, aberto só por `SWAGGER_ENABLED=true` — hoje ligado por decisão
   temporária, com prazo e gatilho registrados em "DÍVIDA ABERTA" na seção Deploy.
-  Validado localmente com build compilado e `NODE_ENV=production`. Falta criar o serviço
-  no Render — ver Deploy.
+  Validado localmente com build compilado e `NODE_ENV=production`. O serviço no Render
+  foi criado e está no ar — ver Deploy.
 - **6f — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
   projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
 
 ## Próximo passo
 
-**Cadastrar a carteira REAL via Swagger (`/api/docs`), antes de iniciar o frontend.**
+**Cadastrar a carteira REAL, e fechar as lacunas que o frontend for encontrando.**
 
-O que já foi feito, e o que isso não substitui: a API rodou ponta a ponta com dado
-sintético duas vezes (smoke test HTTP contra o Neon, ao fim da 6c e da 6d), cobrindo
-cadastro → parcelamento → orçamento → compra/venda → carteiras → renda fixa → fiscal →
-metas → rebalanceamento → projeção → AI Insights → auditoria, com limpeza total ao
-final. Foi isso que fez aparecer os dois defeitos corrigidos na 6d. O banco do
-`DATABASE_URL` segue vazio.
+O `aloca-web` (Angular) **existe e está em produção de desenvolvimento**: cobre
+autenticação, carteira de investimentos (ativos, custodiantes, operações, posições),
+fluxo de caixa (categorias, transações com parcelamento, orçamento), renda fixa
+(aplicações, valor de hoje, simulação e registro de resgate) e carteiras (conteúdo,
+transferência de posição). Faltam tax-report, rebalance, projection e goals.
 
-O que falta é o dado REAL: valores, datas e casos de borda da carteira de verdade
+Construir o front contra a API real já pagou por si: apareceram três defeitos que dado
+sintético não pegou — `simulate-redemption` aceitando aplicação RESGATADA (corrigido em
+18/08/2026), a ausência de patrimônio por carteira em `GET /wallets`, e a
+impossibilidade de reatribuir a carteira de uma aplicação de renda fixa, que deixava a
+carteira impossível de esvaziar. As três estão fechadas.
+
+O que ainda falta é o dado REAL: valores, datas e casos de borda da carteira de verdade
 (evento corporativo, venda com prejuízo, mês que ultrapassa a isenção de R$ 20 mil,
 aplicação com resgate parcial). Dado sintético confirma que o fluxo roda; dado real é o
 que confronta as regras fiscais com a realidade.
 
-Fazer isso antes do frontend também evita construir telas contra suposições sobre o
-formato das respostas — hoje já estabilizado pela 6d: dinheiro sempre com 2 casas,
-quantidade e preço com 8, taxa com 4.
-
-Em paralelo, o deploy no Render já pode ser criado: o código está pronto e validado
-(6e), falta só o serviço e as variáveis de ambiente — a lista completa está em Deploy.
-Subir antes do frontend também dá o domínio que vai para `CORS_ORIGIN`.
-
-Depois disso: iniciar o frontend (`aloca-web`, Angular), hoje sem nenhum código ainda.
+O deploy no Render está feito e a API responde em `https://aloca-api.onrender.com` — é
+contra ela que o front é validado a cada feature.
 
 ## Organização de módulos (por domínio)
 
@@ -250,10 +249,10 @@ src/
 
 ## Deploy
 
-**Nada foi configurado no Render ainda** — não existe serviço criado nem variável de
-ambiente definida lá. O que mudou: o **código já está pronto** para o deploy (porta,
-host, CORS, SSL, health check e scripts de produção), e o caminho compilado foi
-validado localmente contra o Neon. Falta só criar o serviço.
+**O serviço está no ar** em `https://aloca-api.onrender.com`, com as variáveis
+definidas no painel. O free tier hiberna após ~15 minutos de inatividade: a primeira
+requisição depois disso pode levar 50 segundos ou mais, e o `aloca-web` trata isso com
+estado de carregamento que tolera cold start.
 
 ### Configuração do serviço no Render
 
@@ -380,17 +379,21 @@ no macOS.
 ### DÍVIDA ABERTA — fechar o Swagger em produção
 
 `SWAGGER_ENABLED=true` está definida no Render **de propósito e em caráter
-temporário**: sem front-end, a documentação interativa é a única forma de cadastrar a
-carteira real. Os endpoints seguem protegidos por JWT, mas a superfície da API está
+temporário**. Os endpoints seguem protegidos por JWT, mas a superfície da API está
 pública.
 
-**Gatilho para fechar: quando o `aloca-web` cobrir o cadastro de dados** (transações,
-operações, aplicações de renda fixa). A ação é apagar a variável `SWAGGER_ENABLED` no
-painel do Render — o default fechado volta a valer sozinho, sem deploy de código.
+O gatilho original — "quando o `aloca-web` cobrir o cadastro de dados" — foi atingido em
+18/08/2026 e **não** é mais o critério: o front cadastra transações, operações e
+aplicações, mas ainda não cobre todos os fluxos de cadastro de apoio (custodiante e
+ativo em todas as telas), e a documentação interativa segue sendo a forma de sondar os
+contratos ao construir as features que faltam.
+
+**Gatilho revisado: quando o `aloca-web` estiver completo** — hoje faltam tax-report,
+rebalance, projection e goals. A ação é apagar a variável `SWAGGER_ENABLED` no painel do
+Render; o default fechado volta a valer sozinho, sem deploy de código.
 
 Enquanto estiver ligada, cada boot em produção emite um aviso no log dizendo que é
-medida temporária. Se você está lendo isto e o front-end já cadastra dados, **essa
-variável deveria ter sido apagada** — apague e remova esta seção.
+medida temporária.
 
 Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
