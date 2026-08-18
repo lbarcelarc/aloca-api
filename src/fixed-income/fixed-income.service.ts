@@ -11,6 +11,7 @@ import {
   FixedIncomeApplication,
   FixedIncomeStatus,
 } from './entities/fixed-income-application.entity';
+import { WalletsService } from '../wallets/wallets.service';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { RedeemApplicationDto } from './dto/redeem-application.dto';
 import {
@@ -26,6 +27,7 @@ export class FixedIncomeService {
     private readonly applications: Repository<FixedIncomeApplication>,
     @InjectRepository(Custodian)
     private readonly custodians: Repository<Custodian>,
+    private readonly walletsService: WalletsService,
   ) {}
 
   async create(
@@ -39,9 +41,16 @@ export class FixedIncomeService {
       throw new NotFoundException('Corretora/custodiante não encontrada');
     }
 
+    // Carteira é rótulo organizacional da aplicação; não entra em nenhum
+    // cálculo de resgate, IOF ou IR — ver o docblock de Wallet.
+    const wallet = dto.walletId
+      ? await this.walletsService.findOne(userId, dto.walletId)
+      : await this.walletsService.getDefault(userId);
+
     const application = this.applications.create({
       userId,
       custodianId: dto.custodianId,
+      walletId: wallet.id,
       paperType: dto.paperType,
       indexType: dto.indexType,
       contractedRate: new Decimal(dto.contractedRate),

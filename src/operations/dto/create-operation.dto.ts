@@ -43,6 +43,15 @@ export class CreateOperationDto {
   @IsUUID()
   custodianId: string;
 
+  @ApiPropertyOptional({
+    example: '9c1f2b3a-4d5e-6789-abcd-ef0123456789',
+    description:
+      'Carteira (pote) da posição. Só tem efeito na PRIMEIRA operação do par ativo+custodiante — a partir daí a posição já tem carteira, e mudá-la exige POST /wallets/transfer-position. Omitido, usa a carteira Principal.',
+  })
+  @IsOptional()
+  @IsUUID()
+  walletId?: string;
+
   @ApiProperty({ example: '2026-01-05' })
   @IsDateString()
   operationDate: string;

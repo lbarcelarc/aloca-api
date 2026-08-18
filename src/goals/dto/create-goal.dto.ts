@@ -46,7 +46,7 @@ export class CreateGoalDto {
     enum: GoalSourceType,
     example: GoalSourceType.CLASSE_ATIVO,
     description:
-      'De onde o valor acumulado é lido. PATRIMONIO_TOTAL e CLASSE_ATIVO/CUSTODIANTE leem o patrimônio real; MANUAL usa manualAmount.',
+      'De onde o valor acumulado é lido. PATRIMONIO_TOTAL, CLASSE_ATIVO, CUSTODIANTE e CARTEIRA leem o patrimônio real; MANUAL usa manualAmount.',
   })
   @IsEnum(GoalSourceType)
   sourceType: GoalSourceType;
@@ -67,6 +67,15 @@ export class CreateGoalDto {
   @IsOptional()
   @IsUUID()
   sourceCustodianId?: string;
+
+  @ApiPropertyOptional({
+    example: '9c1f2b3a-4d5e-6789-abcd-ef0123456789',
+    description:
+      'Obrigatório e exclusivo de sourceType = CARTEIRA. É a fonte que garante saldo exclusivo: duas metas em carteiras distintas nunca contam o mesmo dinheiro.',
+  })
+  @IsOptional()
+  @IsUUID()
+  sourceWalletId?: string;
 
   @ApiPropertyOptional({
     example: '12000.00',

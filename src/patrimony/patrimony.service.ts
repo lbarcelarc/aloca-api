@@ -61,6 +61,28 @@ export class PatrimonyService {
     return positionsValue.plus(fixedIncomeValue);
   }
 
+  /**
+   * Patrimônio de uma carteira (pote): posições atribuídas a ela + aplicações
+   * de renda fixa daquela carteira. É o valor que resolve o earmarking — ao
+   * contrário do patrimônio total, dois potes distintos nunca contam o mesmo
+   * real duas vezes, porque uma posição pertence a exatamente uma carteira.
+   */
+  async getTotalByWallet(userId: string, walletId: string): Promise<Decimal> {
+    const [positions, applications] = await Promise.all([
+      this.portfolioService.listPositions(userId, false, walletId),
+      this.fixedIncomeApplications.find({
+        where: { userId, walletId, status: FixedIncomeStatus.ATIVA },
+      }),
+    ]);
+
+    const positionsValue = positions.reduce(
+      (acc, p) => acc.plus(p.totalCost),
+      new Decimal(0),
+    );
+
+    return positionsValue.plus(this.sumFixedIncomeAtModelPrice(applications));
+  }
+
   /** Patrimônio lastreado numa corretora/custodiante específico (posições + renda fixa daquele custodiante). */
   async getTotalByCustodian(
     userId: string,
@@ -72,13 +94,20 @@ export class PatrimonyService {
         where: { userId, custodianId, status: FixedIncomeStatus.ATIVA },
       }),
     ]);
-    const today = new Date().toISOString().slice(0, 10);
 
     const positionsValue = positions
       .filter((p) => p.custodian.id === custodianId)
       .reduce((acc, p) => acc.plus(p.totalCost), new Decimal(0));
 
-    const fixedIncomeValue = applications.reduce((acc, app) => {
+    return positionsValue.plus(this.sumFixedIncomeAtModelPrice(applications));
+  }
+
+  /** Soma "a mercado-modelo" de um conjunto já filtrado de aplicações. */
+  private sumFixedIncomeAtModelPrice(
+    applications: FixedIncomeApplication[],
+  ): Decimal {
+    const today = new Date().toISOString().slice(0, 10);
+    return applications.reduce((acc, app) => {
       const result = calculateRedemption({
         paperType: app.paperType,
         principal: app.principal,
@@ -88,8 +117,6 @@ export class PatrimonyService {
       });
       return acc.plus(result.grossValue);
     }, new Decimal(0));
-
-    return positionsValue.plus(fixedIncomeValue);
   }
 
   async getCompositionByClass(userId: string): Promise<CompositionEntry[]> {

@@ -7,6 +7,12 @@ import {
  * Constrói o conjunto de chaves "assetId|operationDate" em que houve compra
  * E venda do mesmo ativo no mesmo dia — sinal de day trade, independente de
  * corretora (uma compra na corretora A e venda na B no mesmo dia ainda conta).
+ *
+ * DECISÃO DE DESENHO (Fase 6b) — é independente de carteira pela mesma
+ * razão, e com mais força: se nem a corretora (que é um fato) quebra a
+ * detecção, um rótulo organizacional não pode quebrá-la. Comprar e vender o
+ * mesmo ativo no mesmo dia é day trade ainda que o usuário tenha registrado
+ * as pontas em potes diferentes. Não acrescente walletId a esta chave.
  */
 export function buildDayTradeSet(operations: Operation[]): Set<string> {
   const groups = new Map<string, { hasBuy: boolean; hasSell: boolean }>();

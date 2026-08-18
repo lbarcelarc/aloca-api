@@ -24,13 +24,15 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 
 ## Estado atual do projeto (atualizado em 18/08/2026)
 
-Fases 1 a 6a completas e commitadas em `origin/main`: fundação (auth e-mail/senha,
+Fases 1 a 6b completas em `main`: fundação (auth e-mail/senha,
 transações, orçamento), carteira (assets/custodians/operations/portfolio), fiscal
 completo (ações, cripto, renda fixa, relatório consolidado), rebalanceamento, projeção
-patrimonial + Monte Carlo + AI Insights, metas financeiras. 241 testes passando.
+patrimonial + Monte Carlo + AI Insights, metas financeiras, carteiras.
+263 testes passando (mais 5 de constraint que só rodam com `TEST_DATABASE_URL`).
 
 Fase 6a commitada em `a0eb770`, com a migration `Phase6aGoals1787100341220` já aplicada
-no Neon (7 de 7 migrations executadas).
+no Neon. **As duas migrations da Fase 6b ainda NÃO foram aplicadas** — o schema do Neon
+está na 7ª de 9.
 
 O banco do `DATABASE_URL` está **vazio** (0 usuários, 0 operations, 0 custodians,
 0 transactions) — schema em dia, sem dado nenhum. Mudança estrutural que exigiria
@@ -51,7 +53,13 @@ backfill custa praticamente zero enquanto isso for verdade; conferir antes de as
   `MANUAL` para dinheiro não modelado) — nunca por relançamento manual de aporte.
   `EM_ANDAMENTO -> ATINGIDA` é promovido na própria leitura e congela `achievedAt` +
   `achievedAmount`; meta atingida não consulta mais a fonte, então nunca "desatinge".
-- **6b — Múltiplas contas/carteiras:** estrutural, exige desenho de entity nova.
+- **6b — Carteiras (wallets):** implementada. Carteira é um pote com saldo exclusivo,
+  eixo ORGANIZACIONAL ortogonal ao `Custodian`, que é eixo FACTUAL. Um par
+  (`assetId`, `custodianId`) pertence a exatamente uma carteira — invariante garantido
+  por unique index em `position_wallet_assignments`, não por disciplina de código. É ele
+  que permite `tax` e `position-calculator` seguirem ignorando `walletId` por completo.
+  Renda fixa leva `walletId` direto na linha (aplicação é indivisível). Toda conta nasce
+  com a carteira "Principal", criada na mesma transação do cadastro.
 - **6c — Auditoria:** log de edição, priorizar módulos fiscal/portfolio.
 - **6d — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
   projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
@@ -68,6 +76,7 @@ src/
 ├── transactions/    # fluxo de caixa, parcelas, recorrências
 ├── budgets/         # orçamento por categoria
 ├── goals/           # metas financeiras
+├── wallets/         # carteiras (potes) e atribuição de posições
 ├── assets/          # cadastro de ativos (ticker, classe, moeda)
 ├── operations/      # compra/venda, eventos corporativos
 ├── portfolio/        # preço médio, custódia, rentabilidade
@@ -118,6 +127,22 @@ src/
 - Prejuízo em uma classe de ativo (ex: cripto) não compensa lucro em outra (ex: ações).
 - Compra e venda do mesmo ativo no mesmo dia é sinalizada automaticamente como day
   trade (tributação 20%) e tratada em saldo separado do swing trade (15%).
+
+**Carteiras (wallets)**
+
+- Carteira nunca entra em cálculo fiscal nem em validação de custódia. Apuração e
+  custódia são fatos; carteira é rótulo que o usuário dá ao próprio dinheiro. Há
+  comentários de decisão em `wallets/entities/wallet.entity.ts`,
+  `operations/utils/position-calculator.util.ts`, `tax/tax.service.ts` e
+  `tax/utils/day-trade.util.ts` — **não são omissões a corrigir**.
+- Preço médio jamais é segregado por carteira. Filtrar por carteira seleciona posições
+  inteiras (o par pertence a uma só), nunca reparte uma posição por dentro.
+- Transferir posição entre carteiras é troca de rótulo: uma linha alterada, nenhuma
+  operação criada, nenhum evento tributável.
+- Apagar carteira com conteúdo é recusado (nunca move patrimônio silenciosamente); a
+  carteira Principal não é removível.
+- `AllocationTarget` segue no nível do usuário — metas de alocação por carteira ficaram
+  fora da 6b de propósito, como mudança isolada para depois.
 
 **Rebalanceamento**
 

@@ -11,6 +11,7 @@ import {
 import Decimal from 'decimal.js';
 import { User } from '../../users/entities/user.entity';
 import { Custodian } from '../../custodians/entities/custodian.entity';
+import { Wallet } from '../../wallets/entities/wallet.entity';
 import { AssetClass } from '../../assets/entities/asset.entity';
 import { DecimalTransformer } from '../../common/database/transformers/decimal.transformer';
 
@@ -23,6 +24,7 @@ export enum GoalSourceType {
   PATRIMONIO_TOTAL = 'PATRIMONIO_TOTAL',
   CLASSE_ATIVO = 'CLASSE_ATIVO',
   CUSTODIANTE = 'CUSTODIANTE',
+  CARTEIRA = 'CARTEIRA',
   MANUAL = 'MANUAL',
 }
 
@@ -72,6 +74,13 @@ export class Goal {
   @ManyToOne(() => Custodian, { onDelete: 'RESTRICT', nullable: true })
   @JoinColumn({ name: 'sourceCustodianId' })
   sourceCustodian: Custodian | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  sourceWalletId: string | null;
+
+  @ManyToOne(() => Wallet, { onDelete: 'RESTRICT', nullable: true })
+  @JoinColumn({ name: 'sourceWalletId' })
+  sourceWallet: Wallet | null;
 
   /** Só usado quando sourceType = MANUAL. */
   @Column({

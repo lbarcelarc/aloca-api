@@ -10,6 +10,7 @@ import {
   FixedIncomeStatus,
 } from './entities/fixed-income-application.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
+import { WalletsService } from '../wallets/wallets.service';
 
 describe('FixedIncomeService', () => {
   let service: FixedIncomeService;
@@ -65,6 +66,13 @@ describe('FixedIncomeService', () => {
           useValue: applicationsRepo,
         },
         { provide: getRepositoryToken(Custodian), useValue: custodiansRepo },
+        {
+          provide: WalletsService,
+          useValue: {
+            getDefault: jest.fn().mockResolvedValue({ id: 'wallet-default' }),
+            findOne: jest.fn().mockResolvedValue({ id: 'wallet-1' }),
+          },
+        },
       ],
     }).compile();
 

@@ -7,6 +7,8 @@ import { Goal, GoalSourceType, GoalStatus } from './entities/goal.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
 import { PatrimonyService } from '../patrimony/patrimony.service';
 import { AssetClass } from '../assets/entities/asset.entity';
+import { Wallet } from '../wallets/entities/wallet.entity';
+import { WalletsService } from '../wallets/wallets.service';
 
 const dec = (v: string) => new Decimal(v);
 
@@ -23,6 +25,8 @@ function goal(partial: Partial<Goal> = {}): Goal {
     sourceAssetClass: AssetClass.RENDA_FIXA,
     sourceCustodianId: null,
     sourceCustodian: null,
+    sourceWalletId: null,
+    sourceWallet: null,
     manualAmount: null,
     status: GoalStatus.EM_ANDAMENTO,
     achievedAt: null,
@@ -43,10 +47,12 @@ describe('GoalsService', () => {
     delete: jest.Mock;
   };
   let custodiansRepo: { findOne: jest.Mock };
+  let walletsService: { findOne: jest.Mock };
   let patrimonyService: {
     getCurrentTotal: jest.Mock;
     getCompositionByClass: jest.Mock;
     getTotalByCustodian: jest.Mock;
+    getTotalByWallet: jest.Mock;
   };
 
   const userId = 'user-1';
@@ -67,10 +73,14 @@ describe('GoalsService', () => {
       delete: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     custodiansRepo = { findOne: jest.fn() };
+    walletsService = {
+      findOne: jest.fn().mockResolvedValue({ id: 'wallet-1', name: 'Reserva' }),
+    };
     patrimonyService = {
       getCurrentTotal: jest.fn(),
       getCompositionByClass: jest.fn(),
       getTotalByCustodian: jest.fn(),
+      getTotalByWallet: jest.fn(),
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -79,6 +89,7 @@ describe('GoalsService', () => {
         { provide: getRepositoryToken(Goal), useValue: goalsRepo },
         { provide: getRepositoryToken(Custodian), useValue: custodiansRepo },
         { provide: PatrimonyService, useValue: patrimonyService },
+        { provide: WalletsService, useValue: walletsService },
       ],
     }).compile();
 
@@ -262,6 +273,67 @@ describe('GoalsService', () => {
       expect(result.progress.percentage).toBe('0.00');
     });
 
+    it('meta CARTEIRA lê o saldo daquela carteira, e só dele', async () => {
+      goalsRepo.findOne.mockResolvedValue(
+        goal({
+          sourceType: GoalSourceType.CARTEIRA,
+          sourceAssetClass: null,
+          sourceWalletId: 'wallet-A',
+          sourceWallet: { id: 'wallet-A', name: 'Reserva' } as Wallet,
+          targetAmount: dec('60000.00'),
+        }),
+      );
+      patrimonyService.getTotalByWallet.mockResolvedValue(dec('24500.00'));
+
+      const result = await service.findOne(userId, 'goal-1');
+
+      expect(patrimonyService.getTotalByWallet).toHaveBeenCalledWith(
+        userId,
+        'wallet-A',
+      );
+      expect(result.progress.currentAmount).toBe('24500.00');
+      expect(result.source.walletName).toBe('Reserva');
+
+      // Não pergunta patrimônio total nem de outra fonte — é o que garante
+      // que o dinheiro de outra carteira não entre nesta meta.
+      expect(patrimonyService.getCurrentTotal).not.toHaveBeenCalled();
+      expect(patrimonyService.getCompositionByClass).not.toHaveBeenCalled();
+      expect(patrimonyService.getTotalByCustodian).not.toHaveBeenCalled();
+    });
+
+    it('duas metas em carteiras distintas não contam o mesmo dinheiro', async () => {
+      goalsRepo.find.mockResolvedValue([
+        goal({
+          id: 'goal-A',
+          sourceType: GoalSourceType.CARTEIRA,
+          sourceAssetClass: null,
+          sourceWalletId: 'wallet-A',
+          targetAmount: dec('100000.00'),
+        }),
+        goal({
+          id: 'goal-B',
+          sourceType: GoalSourceType.CARTEIRA,
+          sourceAssetClass: null,
+          sourceWalletId: 'wallet-B',
+          targetAmount: dec('100000.00'),
+        }),
+      ]);
+      patrimonyService.getTotalByWallet.mockImplementation(
+        (_userId: string, walletId: string) =>
+          Promise.resolve(
+            walletId === 'wallet-A' ? dec('30000.00') : dec('12000.00'),
+          ),
+      );
+
+      const results = await service.findAll(userId);
+
+      expect(results[0].progress.currentAmount).toBe('30000.00');
+      expect(results[1].progress.currentAmount).toBe('12000.00');
+      // Cada carteira é consultada uma vez: são fontes distintas, nunca o
+      // mesmo saldo contado duas vezes (era o problema do PATRIMONIO_TOTAL).
+      expect(patrimonyService.getTotalByWallet).toHaveBeenCalledTimes(2);
+    });
+
     it('meta MANUAL usa o valor da própria linha', async () => {
       goalsRepo.findOne.mockResolvedValue(
         goal({
@@ -326,6 +398,31 @@ describe('GoalsService', () => {
           targetAmount: '1000.00',
           sourceType: GoalSourceType.CUSTODIANTE,
           sourceCustodianId: '63ad6111-e315-4edb-8b2a-93873fa44835',
+        }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('exige sourceWalletId quando sourceType = CARTEIRA', async () => {
+      await expect(
+        service.create(userId, {
+          name: 'Meta',
+          targetAmount: '1000.00',
+          sourceType: GoalSourceType.CARTEIRA,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('recusa carteira de outro usuário como fonte', async () => {
+      walletsService.findOne.mockRejectedValue(
+        new NotFoundException('Carteira não encontrada'),
+      );
+
+      await expect(
+        service.create(userId, {
+          name: 'Meta',
+          targetAmount: '1000.00',
+          sourceType: GoalSourceType.CARTEIRA,
+          sourceWalletId: '63ad6111-e315-4edb-8b2a-93873fa44835',
         }),
       ).rejects.toBeInstanceOf(NotFoundException);
     });

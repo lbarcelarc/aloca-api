@@ -14,6 +14,12 @@ export class GoalSourceDto {
 
   @ApiPropertyOptional({ nullable: true, example: 'XP' })
   custodianName?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  walletId?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 'Reserva de emergência' })
+  walletName?: string | null;
 }
 
 export class GoalProgressDto {

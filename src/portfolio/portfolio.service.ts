@@ -8,6 +8,7 @@ import {
   calculatePosition,
   Position,
 } from '../operations/utils/position-calculator.util';
+import { WalletsService } from '../wallets/wallets.service';
 
 export interface PortfolioPosition extends Position {
   asset: Asset;
@@ -23,6 +24,7 @@ export class PortfolioService {
     private readonly assets: Repository<Asset>,
     @InjectRepository(Custodian)
     private readonly custodians: Repository<Custodian>,
+    private readonly walletsService: WalletsService,
   ) {}
 
   async getPosition(
@@ -47,9 +49,18 @@ export class PortfolioService {
     return { asset, custodian, ...position };
   }
 
+  /**
+   * O filtro por carteira (walletId) age sobre as POSIÇÕES JÁ CALCULADAS,
+   * nunca sobre as operations que alimentam calculatePosition. Filtrar
+   * operações por carteira antes do cálculo fragmentaria preço médio por um
+   * rótulo organizacional — exatamente o que o desenho da Fase 6b evita.
+   * Como um par (ativo + custodiante) pertence a uma única carteira, filtrar
+   * depois é equivalente e seguro.
+   */
   async listPositions(
     userId: string,
     includeZero = false,
+    walletId?: string,
   ): Promise<PortfolioPosition[]> {
     const pairs = await this.operations
       .createQueryBuilder('o')
@@ -60,8 +71,22 @@ export class PortfolioService {
       .addGroupBy('o.custodianId')
       .getRawMany<{ assetId: string; custodianId: string }>();
 
+    const walletPairs = walletId
+      ? new Set(
+          (await this.walletsService.listAssignments(userId, walletId)).map(
+            (a) => `${a.assetId}|${a.custodianId}`,
+          ),
+        )
+      : null;
+
     const positions: PortfolioPosition[] = [];
     for (const pair of pairs) {
+      if (
+        walletPairs &&
+        !walletPairs.has(`${pair.assetId}|${pair.custodianId}`)
+      ) {
+        continue;
+      }
       const position = await this.getPosition(
         userId,
         pair.assetId,

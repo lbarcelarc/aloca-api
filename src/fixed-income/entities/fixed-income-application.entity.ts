@@ -12,6 +12,7 @@ import {
 import Decimal from 'decimal.js';
 import { User } from '../../users/entities/user.entity';
 import { Custodian } from '../../custodians/entities/custodian.entity';
+import { Wallet } from '../../wallets/entities/wallet.entity';
 import { DecimalTransformer } from '../../common/database/transformers/decimal.transformer';
 
 export enum FixedIncomePaperType {
@@ -33,6 +34,7 @@ export enum FixedIncomeStatus {
 
 @Entity('fixed_income_applications')
 @Index('ix_fixed_income_user_status', ['userId', 'status'])
+@Index('ix_fixed_income_user_wallet', ['userId', 'walletId', 'status'])
 export class FixedIncomeApplication {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -50,6 +52,20 @@ export class FixedIncomeApplication {
   @ManyToOne(() => Custodian, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'custodianId' })
   custodian: Custodian;
+
+  /**
+   * Carteira (pote) à qual a aplicação pertence. Eixo organizacional, sem
+   * efeito em custódia ou apuração — ver o docblock de Wallet. Aplicação de
+   * renda fixa é indivisível, então leva walletId direto na linha (ao
+   * contrário de posições de renda variável, cuja carteira vive em
+   * position_wallet_assignments, por par ativo+custodiante).
+   */
+  @Column({ type: 'uuid' })
+  walletId: string;
+
+  @ManyToOne(() => Wallet, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'walletId' })
+  wallet: Wallet;
 
   @Column({ type: 'enum', enum: FixedIncomePaperType })
   paperType: FixedIncomePaperType;

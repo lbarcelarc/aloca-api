@@ -9,6 +9,7 @@ import Decimal from 'decimal.js';
 import { Goal, GoalSourceType, GoalStatus } from './entities/goal.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
 import { PatrimonyService } from '../patrimony/patrimony.service';
+import { WalletsService } from '../wallets/wallets.service';
 import { CreateGoalDto } from './dto/create-goal.dto';
 import { UpdateGoalDto } from './dto/update-goal.dto';
 import { GoalResponseDto } from './dto/goal-response.dto';
@@ -22,6 +23,7 @@ export class GoalsService {
     @InjectRepository(Custodian)
     private readonly custodians: Repository<Custodian>,
     private readonly patrimonyService: PatrimonyService,
+    private readonly walletsService: WalletsService,
   ) {}
 
   async create(userId: string, dto: CreateGoalDto): Promise<GoalResponseDto> {
@@ -46,6 +48,10 @@ export class GoalsService {
         dto.sourceType === GoalSourceType.CUSTODIANTE
           ? (dto.sourceCustodianId ?? null)
           : null,
+      sourceWalletId:
+        dto.sourceType === GoalSourceType.CARTEIRA
+          ? (dto.sourceWalletId ?? null)
+          : null,
       manualAmount:
         dto.sourceType === GoalSourceType.MANUAL
           ? new Decimal(dto.manualAmount as string)
@@ -62,7 +68,7 @@ export class GoalsService {
   async findAll(userId: string): Promise<GoalResponseDto[]> {
     const goals = await this.goals.find({
       where: { userId },
-      relations: ['sourceCustodian'],
+      relations: ['sourceCustodian', 'sourceWallet'],
       order: { createdAt: 'ASC' },
     });
 
@@ -158,7 +164,7 @@ export class GoalsService {
   private async getOwned(userId: string, id: string): Promise<Goal> {
     const goal = await this.goals.findOne({
       where: { id, userId },
-      relations: ['sourceCustodian'],
+      relations: ['sourceCustodian', 'sourceWallet'],
     });
     if (!goal) throw new NotFoundException('Meta não encontrada');
     return goal;
@@ -168,19 +174,26 @@ export class GoalsService {
     userId: string,
     dto: CreateGoalDto,
   ): Promise<void> {
-    const { sourceType, sourceAssetClass, sourceCustodianId, manualAmount } =
-      dto;
+    const {
+      sourceType,
+      sourceAssetClass,
+      sourceCustodianId,
+      sourceWalletId,
+      manualAmount,
+    } = dto;
 
     const required: Record<GoalSourceType, unknown> = {
       [GoalSourceType.PATRIMONIO_TOTAL]: undefined,
       [GoalSourceType.CLASSE_ATIVO]: sourceAssetClass,
       [GoalSourceType.CUSTODIANTE]: sourceCustodianId,
+      [GoalSourceType.CARTEIRA]: sourceWalletId,
       [GoalSourceType.MANUAL]: manualAmount,
     };
     const fieldNames: Record<GoalSourceType, string> = {
       [GoalSourceType.PATRIMONIO_TOTAL]: '',
       [GoalSourceType.CLASSE_ATIVO]: 'sourceAssetClass',
       [GoalSourceType.CUSTODIANTE]: 'sourceCustodianId',
+      [GoalSourceType.CARTEIRA]: 'sourceWalletId',
       [GoalSourceType.MANUAL]: 'manualAmount',
     };
 
@@ -197,6 +210,7 @@ export class GoalsService {
       [
         [GoalSourceType.CLASSE_ATIVO, sourceAssetClass, 'sourceAssetClass'],
         [GoalSourceType.CUSTODIANTE, sourceCustodianId, 'sourceCustodianId'],
+        [GoalSourceType.CARTEIRA, sourceWalletId, 'sourceWalletId'],
         [GoalSourceType.MANUAL, manualAmount, 'manualAmount'],
       ] as const
     ).filter(([type, value]) => value !== undefined && type !== sourceType);
@@ -215,6 +229,11 @@ export class GoalsService {
         throw new NotFoundException('Corretora/custodiante não encontrada');
       }
     }
+
+    if (sourceType === GoalSourceType.CARTEIRA) {
+      // findOne já lança NotFoundException se a carteira não for do usuário.
+      await this.walletsService.findOne(userId, sourceWalletId as string);
+    }
   }
 
   /** Lê o valor acumulado da fonte da meta. Não é chamado para meta ATINGIDA. */
@@ -223,7 +242,7 @@ export class GoalsService {
     goal: Goal,
     cache?: Map<string, Promise<Decimal>>,
   ): Promise<Decimal> {
-    const key = `${goal.sourceType}:${goal.sourceAssetClass ?? goal.sourceCustodianId ?? ''}`;
+    const key = `${goal.sourceType}:${goal.sourceAssetClass ?? goal.sourceCustodianId ?? goal.sourceWalletId ?? ''}`;
 
     const compute = (): Promise<Decimal> => {
       switch (goal.sourceType) {
@@ -233,6 +252,11 @@ export class GoalsService {
           return this.patrimonyService.getTotalByCustodian(
             userId,
             goal.sourceCustodianId as string,
+          );
+        case GoalSourceType.CARTEIRA:
+          return this.patrimonyService.getTotalByWallet(
+            userId,
+            goal.sourceWalletId as string,
           );
         case GoalSourceType.CLASSE_ATIVO:
           return this.patrimonyService
@@ -306,6 +330,8 @@ export class GoalsService {
         assetClass: goal.sourceAssetClass,
         custodianId: goal.sourceCustodianId,
         custodianName: goal.sourceCustodian?.name ?? null,
+        walletId: goal.sourceWalletId,
+        walletName: goal.sourceWallet?.name ?? null,
       },
       status: goal.status,
       achievedAt: goal.achievedAt,

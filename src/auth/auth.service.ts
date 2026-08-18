@@ -7,12 +7,13 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import type { StringValue } from 'ms';
-import { Repository, IsNull } from 'typeorm';
+import { DataSource, Repository, IsNull } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
 import { UsersService } from '../users/users.service';
 import { RefreshToken } from './entities/refresh-token.entity';
 import { RegisterDto } from './dto/register.dto';
+import { WalletsService } from '../wallets/wallets.service';
 import { LoginDto } from './dto/login.dto';
 
 const BCRYPT_ROUNDS = 12;
@@ -30,6 +31,8 @@ export class AuthService {
     private readonly configService: ConfigService,
     @InjectRepository(RefreshToken)
     private readonly refreshTokens: Repository<RefreshToken>,
+    private readonly walletsService: WalletsService,
+    private readonly dataSource: DataSource,
   ) {}
 
   async register(dto: RegisterDto, meta?: { userAgent?: string; ip?: string }) {
@@ -39,10 +42,18 @@ export class AuthService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
-    const user = await this.usersService.create({
-      email: dto.email,
-      name: dto.name,
-      passwordHash,
+
+    // Usuário e carteira Principal nascem juntos, na mesma transação: como
+    // walletId é obrigatório em toda aplicação de renda fixa e em toda
+    // atribuição de posição, um usuário sem carteira não conseguiria
+    // registrar nada. Não existe estado intermediário válido.
+    const user = await this.dataSource.transaction(async (manager) => {
+      const created = await this.usersService.create(
+        { email: dto.email, name: dto.name, passwordHash },
+        manager,
+      );
+      await this.walletsService.createDefault(created.id, manager);
+      return created;
     });
 
     const tokens = await this.issueTokenPair(user.id, user.email, meta);

@@ -6,6 +6,7 @@ import { OperationsService } from './operations.service';
 import { Operation, OperationType } from './entities/operation.entity';
 import { Asset, AssetClass } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
+import { WalletsService } from '../wallets/wallets.service';
 
 describe('OperationsService', () => {
   let service: OperationsService;
@@ -53,6 +54,14 @@ describe('OperationsService', () => {
         { provide: getRepositoryToken(Operation), useValue: operationsRepo },
         { provide: getRepositoryToken(Asset), useValue: assetsRepo },
         { provide: getRepositoryToken(Custodian), useValue: custodiansRepo },
+        {
+          provide: WalletsService,
+          useValue: {
+            ensureAssignment: jest
+              .fn()
+              .mockResolvedValue({ walletId: 'wallet-default' }),
+          },
+        },
       ],
     }).compile();
 

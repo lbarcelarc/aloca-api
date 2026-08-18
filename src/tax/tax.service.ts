@@ -185,6 +185,17 @@ export class TaxService {
   }
 }
 
+/**
+ * DECISÃO DE DESENHO (Fase 6b) — o agrupamento é por (assetId, custodianId)
+ * e NÃO inclui walletId, por decisão explícita. Não acrescente carteira a
+ * esta chave.
+ *
+ * Apuração de IR é fato perante a Receita; carteira é rótulo que o usuário
+ * dá ao próprio dinheiro. Incluir walletId aqui repartiria a base de custo
+ * das vendas por um critério que não existe para o Fisco, produzindo
+ * apuração errada. Pela mesma razão, a isenção mensal (20k ações / 35k
+ * cripto) é apurada sobre o total do usuário no mês, jamais por carteira.
+ */
 function groupByAssetCustodianPair(operations: Operation[]): Operation[][] {
   const byPair = new Map<string, Operation[]>();
   for (const op of operations) {

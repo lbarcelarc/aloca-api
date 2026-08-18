@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { User } from './entities/user.entity';
 
 @Injectable()
@@ -28,16 +28,25 @@ export class UsersService {
     return this.usersRepository.findOne({ where: { id } });
   }
 
-  create(data: {
-    email: string;
-    name: string;
-    passwordHash: string;
-  }): Promise<User> {
-    const user = this.usersRepository.create({
+  /**
+   * Aceita um EntityManager para participar de uma transação externa — o
+   * cadastro cria usuário e carteira Principal atomicamente (ver
+   * AuthService.register).
+   */
+  create(
+    data: {
+      email: string;
+      name: string;
+      passwordHash: string;
+    },
+    manager?: EntityManager,
+  ): Promise<User> {
+    const repo = manager ? manager.getRepository(User) : this.usersRepository;
+    const user = repo.create({
       email: data.email.toLowerCase(),
       name: data.name,
       passwordHash: data.passwordHash,
     });
-    return this.usersRepository.save(user);
+    return repo.save(user);
   }
 }

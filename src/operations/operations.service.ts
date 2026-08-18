@@ -9,6 +9,7 @@ import Decimal from 'decimal.js';
 import { Operation, OperationType } from './entities/operation.entity';
 import { Asset } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
+import { WalletsService } from '../wallets/wallets.service';
 import { CreateOperationDto } from './dto/create-operation.dto';
 import { FindOperationsQueryDto } from './dto/find-operations-query.dto';
 import {
@@ -25,6 +26,7 @@ export class OperationsService {
     private readonly assets: Repository<Asset>,
     @InjectRepository(Custodian)
     private readonly custodians: Repository<Custodian>,
+    private readonly walletsService: WalletsService,
   ) {}
 
   async create(userId: string, dto: CreateOperationDto): Promise<Operation> {
@@ -65,6 +67,18 @@ export class OperationsService {
       throw error;
     }
 
+    // A atribuição de carteira acontece depois da validação de custódia, de
+    // propósito: a carteira é rótulo do par, e não deve ser criada para uma
+    // operação que vai ser recusada. dto.walletId só vale na primeira
+    // operação do par — depois disso, trocar de carteira é transferência
+    // explícita (ver WalletsService.ensureAssignment).
+    await this.walletsService.ensureAssignment(
+      userId,
+      dto.assetId,
+      dto.custodianId,
+      dto.walletId,
+    );
+
     return this.operations.save(candidate);
   }
 
@@ -85,6 +99,18 @@ export class OperationsService {
     }
     if (query.type) {
       qb.andWhere('o.type = :type', { type: query.type });
+    }
+    if (query.walletId) {
+      // A carteira vive no par (ativo + custodiante), não na operação —
+      // filtrar por ela é filtrar pelas posições atribuídas àquela carteira.
+      qb.andWhere(
+        `EXISTS (SELECT 1 FROM position_wallet_assignments a
+                  WHERE a."userId" = o."userId"
+                    AND a."assetId" = o."assetId"
+                    AND a."custodianId" = o."custodianId"
+                    AND a."walletId" = :walletId)`,
+        { walletId: query.walletId },
+      );
     }
 
     return qb.getMany();

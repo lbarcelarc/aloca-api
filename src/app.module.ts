@@ -9,6 +9,7 @@ import { UsersModule } from './users/users.module';
 import { TransactionsModule } from './transactions/transactions.module';
 import { BudgetsModule } from './budgets/budgets.module';
 import { GoalsModule } from './goals/goals.module';
+import { WalletsModule } from './wallets/wallets.module';
 import { AssetsModule } from './assets/assets.module';
 import { CustodiansModule } from './custodians/custodians.module';
 import { OperationsModule } from './operations/operations.module';
@@ -33,6 +34,7 @@ import { MarketDataModule } from './market-data/market-data.module';
     TransactionsModule,
     BudgetsModule,
     GoalsModule,
+    WalletsModule,
     AssetsModule,
     CustodiansModule,
     OperationsModule,
