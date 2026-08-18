@@ -145,8 +145,9 @@ export class WalletsService {
       throw new ConflictException(
         `Carteira "${wallet.name}" ainda tem ${partes.join(' e ')}. ` +
           'Transfira o conteúdo para outra carteira antes de removê-la ' +
-          '(POST /wallets/transfer-position para posições; alterar a ' +
-          'carteira da aplicação, no caso de renda fixa).',
+          '(POST /wallets/transfer-position para posições; ' +
+          'POST /fixed-income/applications/{id}/transfer-wallet para ' +
+          'aplicações de renda fixa).',
       );
     }
 

@@ -167,9 +167,13 @@ describe('WalletsService', () => {
       walletsRepo.findOne.mockResolvedValue(wallet({}));
       fixedIncomeRepo.count.mockResolvedValue(2);
 
-      await expect(service.remove(userId, 'wallet-1')).rejects.toBeInstanceOf(
-        ConflictException,
-      );
+      const promise = service.remove(userId, 'wallet-1');
+
+      await expect(promise).rejects.toBeInstanceOf(ConflictException);
+      // A instrução precisa apontar para uma ação que exista: até 18/08/2026
+      // a mensagem mandava "alterar a carteira da aplicação", que não tinha
+      // endpoint nenhum — beco sem saída para quem seguia a orientação.
+      await expect(promise).rejects.toThrow(/transfer-wallet/);
       expect(walletsRepo.softDelete).not.toHaveBeenCalled();
     });
 
