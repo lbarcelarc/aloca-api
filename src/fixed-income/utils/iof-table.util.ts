@@ -2,11 +2,9 @@ import Decimal from 'decimal.js';
 
 /**
  * Tabela regressiva de IOF sobre rendimento de renda fixa (Anexo do Decreto
- * 6.306/2007). Índice 0 = dia 1 (96%) até índice 28 = dia 29 (3%). A partir
- * do dia 30, isenção total (0%).
- *
- * Reproduzida de memória a partir da tabela oficial — recomenda-se conferir
- * os valores contra a fonte oficial antes de depender deles em produção.
+ * 6.306/2007, conferida contra a tabela oficial — fonte Banco do Brasil).
+ * Índice 0 = dia 1 (96%) até índice 28 = dia 29 (3%). A partir do dia 30,
+ * isenção total (0%). Validada integralmente em iof-table.util.spec.ts.
  */
 const IOF_REGRESSIVE_TABLE: number[] = [
   96,
