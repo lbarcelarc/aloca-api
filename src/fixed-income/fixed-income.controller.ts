@@ -86,7 +86,9 @@ export class FixedIncomeController {
   })
   @ApiResponse({
     status: 400,
-    description: 'Data de resgate anterior ou igual à data de aplicação.',
+    description:
+      'Aplicação já resgatada (encerrada, não simula), ou data de resgate ' +
+      'anterior ou igual à data de aplicação.',
   })
   simulateRedemption(
     @CurrentUser() user: AuthenticatedUser,

@@ -85,6 +85,7 @@ export class FixedIncomeService {
     dto: RedeemApplicationDto,
   ): Promise<RedemptionResult> {
     const application = await this.findOne(id, userId);
+    this.assertNotRedeemed(application, 'simular resgate');
     this.assertRedeemableDate(application, dto.redemptionDate);
 
     return calculateRedemption({
@@ -103,9 +104,7 @@ export class FixedIncomeService {
   ): Promise<FixedIncomeApplication> {
     const application = await this.findOne(id, userId);
 
-    if (application.status === FixedIncomeStatus.RESGATADA) {
-      throw new BadRequestException('Esta aplicação já foi resgatada');
-    }
+    this.assertNotRedeemed(application, 'resgatar');
     this.assertRedeemableDate(application, dto.redemptionDate);
 
     const result = calculateRedemption({
@@ -128,15 +127,37 @@ export class FixedIncomeService {
 
   async remove(id: string, userId: string): Promise<void> {
     const application = await this.findOne(id, userId);
-    if (application.status === FixedIncomeStatus.RESGATADA) {
-      throw new BadRequestException(
-        'Não é possível excluir uma aplicação já resgatada',
-      );
-    }
+    this.assertNotRedeemed(application, 'excluir');
     // softRemove(entity) em vez de softDelete({id}): exclusão por critério não
     // emite evento de entity e não geraria log de auditoria (ver
     // audit/audit.subscriber.ts).
     await this.applications.softRemove(application);
+  }
+
+  /**
+   * Aplicação RESGATADA está encerrada: o dinheiro já saiu do papel na
+   * redemptionDate, com IOF e IR apurados e gravados. Qualquer operação que
+   * projete rendimento a partir de principal + applicationDate devolve, para
+   * ela, um número que não corresponde a nada — foi o que
+   * simulate-redemption fazia até 18/08/2026, respondendo rendimento futuro
+   * sobre aplicação já resgatada. Guarda única para simular, resgatar e
+   * excluir, para que endpoint novo sobre a aplicação não volte a esquecê-la.
+   */
+  private assertNotRedeemed(
+    application: FixedIncomeApplication,
+    acao: string,
+  ): void {
+    if (application.status !== FixedIncomeStatus.RESGATADA) {
+      return;
+    }
+
+    const quando = application.redemptionDate
+      ? ` em ${application.redemptionDate}`
+      : '';
+    throw new BadRequestException(
+      `Esta aplicação já foi resgatada${quando} e está encerrada: ` +
+        `não é possível ${acao}.`,
+    );
   }
 
   private assertRedeemableDate(

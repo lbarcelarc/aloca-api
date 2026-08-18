@@ -121,6 +121,25 @@ describe('FixedIncomeService', () => {
     expect(applicationsRepo.save).not.toHaveBeenCalled();
   });
 
+  it('recusa simular resgate de aplicação já resgatada', async () => {
+    applicationsRepo.findOne.mockResolvedValueOnce({
+      ...activeApplication,
+      status: FixedIncomeStatus.RESGATADA,
+      redemptionDate: '2026-08-18',
+    });
+
+    await expect(
+      service.simulateRedemption(activeApplication.id, userId, {
+        redemptionDate: '2026-09-01',
+      }),
+    ).rejects.toThrow(
+      new BadRequestException(
+        'Esta aplicação já foi resgatada em 2026-08-18 e está encerrada: ' +
+          'não é possível simular resgate.',
+      ),
+    );
+  });
+
   it('registra o resgate: muda status e grava os valores calculados', async () => {
     applicationsRepo.findOne.mockResolvedValueOnce({ ...activeApplication });
 
