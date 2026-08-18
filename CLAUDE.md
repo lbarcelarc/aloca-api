@@ -24,48 +24,63 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 
 ## Estado atual do projeto (atualizado em 18/08/2026)
 
-Fases 1 a 6b completas em `main`: fundação (auth e-mail/senha,
+Fases 1 a 6b completas e pushadas em `origin/main`: fundação (auth e-mail/senha,
 transações, orçamento), carteira (assets/custodians/operations/portfolio), fiscal
 completo (ações, cripto, renda fixa, relatório consolidado), rebalanceamento, projeção
-patrimonial + Monte Carlo + AI Insights, metas financeiras, carteiras.
-263 testes passando (mais 5 de constraint que só rodam com `TEST_DATABASE_URL`).
+patrimonial + Monte Carlo + AI Insights, metas financeiras (6a), carteiras (6b).
 
-Fase 6a commitada em `a0eb770`, com a migration `Phase6aGoals1787100341220` já aplicada
-no Neon. **As duas migrations da Fase 6b ainda NÃO foram aplicadas** — o schema do Neon
-está na 7ª de 9.
+268 testes passando: 263 unitários + 5 de constraint de banco, estes últimos só com
+`TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`).
+
+Schema do Neon em dia: 9 de 9 migrations aplicadas, a última sendo
+`Phase6bGoalsWalletSource1787186422200`. Conferir com
+`npm run typeorm -- migration:show` antes de assumir.
 
 O banco do `DATABASE_URL` está **vazio** (0 usuários, 0 operations, 0 custodians,
-0 transactions) — schema em dia, sem dado nenhum. Mudança estrutural que exigiria
-backfill custa praticamente zero enquanto isso for verdade; conferir antes de assumir.
+0 wallets, 0 transactions) — schema completo, sem dado nenhum. Duas consequências: (1)
+mudança estrutural que exigiria backfill ainda custa quase zero; (2) nenhum fluxo foi
+exercitado ponta a ponta com dado real, só por teste unitário.
 
 **Lacunas confirmadas por diagnóstico (não assumir, checar de novo se depender disso):**
 
-- Não existe entity `Account`/carteira separada — hoje "corretora" é modelada só como
-  `Custodian` (módulo `custodians`, com `operations` e `fixed-income` referenciando).
-  "Múltiplas carteiras" (Fase 6b) é conceito novo, não uma extensão de algo existente.
-- Não existe audit log em nenhum módulo.
+- Não existe audit log em nenhum módulo (6c despriorizada — ver roadmap).
 - Não existe nenhuma infraestrutura de e-mail/notificação (nem dependência, nem stub).
 
-## Roadmap — Fase 6 (em andamento)
+## Roadmap — Fase 6 (concluída no que era prioritário)
 
-- **6a — Metas financeiras (goals):** implementada. Meta lê o valor acumulado de uma
+- **6a — Metas financeiras (goals): CONCLUÍDA.** Meta lê o valor acumulado de uma
   fonte (`PATRIMONIO_TOTAL`, `CLASSE_ATIVO`, `CUSTODIANTE` via `PatrimonyService`, ou
   `MANUAL` para dinheiro não modelado) — nunca por relançamento manual de aporte.
   `EM_ANDAMENTO -> ATINGIDA` é promovido na própria leitura e congela `achievedAt` +
   `achievedAmount`; meta atingida não consulta mais a fonte, então nunca "desatinge".
-- **6b — Carteiras (wallets):** implementada. Carteira é um pote com saldo exclusivo,
-  eixo ORGANIZACIONAL ortogonal ao `Custodian`, que é eixo FACTUAL. Um par
+- **6b — Múltiplas carteiras (wallets): CONCLUÍDA.** Carteira é um pote com saldo
+  exclusivo, eixo ORGANIZACIONAL ortogonal ao `Custodian`, que é eixo FACTUAL. Um par
   (`assetId`, `custodianId`) pertence a exatamente uma carteira — invariante garantido
   por unique index em `position_wallet_assignments`, não por disciplina de código. É ele
   que permite `tax` e `position-calculator` seguirem ignorando `walletId` por completo.
   Renda fixa leva `walletId` direto na linha (aplicação é indivisível). Toda conta nasce
   com a carteira "Principal", criada na mesma transação do cadastro.
-- **6c — Auditoria:** log de edição, priorizar módulos fiscal/portfolio.
+- **6c — Auditoria: DESPRIORIZADA.** Log de edição tem valor baixo em uso pessoal de
+  usuário único: o "quem alterou" é sempre a mesma pessoa, e o "o quê" já está no
+  histórico de operations e nas migrations. Reavaliar se o projeto virar multiusuário ou
+  se surgir necessidade real de reconstruir o passado de uma apuração fiscal.
 - **6d — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
   projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
 
-Depois da Fase 6: iniciar o frontend (`aloca-web`, Angular), hoje sem nenhum código
-ainda.
+## Próximo passo
+
+**Cadastrar dados reais via Swagger (`/api/docs`), antes de iniciar o frontend.** O
+backend inteiro foi validado por teste unitário contra repositórios mockados; nenhum
+fluxo rodou ponta a ponta com dado de verdade, e o banco está vazio. Cadastrar a
+carteira real (custodiantes, ativos, operações, aplicações de renda fixa, transações) é
+o que exercita as regras contra a realidade — preço médio, apuração de IR, atribuição de
+posição a carteira — e faz aparecer o que teste com mock não pega.
+
+Fazer isso antes do frontend também evita construir telas contra suposições sobre o
+formato das respostas: com dado real na API, o contrato do `aloca-web` se desenha a
+partir do que ele de fato devolve.
+
+Depois disso: iniciar o frontend (`aloca-web`, Angular), hoje sem nenhum código ainda.
 
 ## Organização de módulos (por domínio)
 
