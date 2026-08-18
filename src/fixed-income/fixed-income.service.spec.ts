@@ -19,7 +19,7 @@ describe('FixedIncomeService', () => {
     save: jest.Mock;
     find: jest.Mock;
     findOne: jest.Mock;
-    softDelete: jest.Mock;
+    softRemove: jest.Mock;
   };
   let custodiansRepo: { findOne: jest.Mock };
 
@@ -54,7 +54,7 @@ describe('FixedIncomeService', () => {
       ),
       find: jest.fn(),
       findOne: jest.fn(),
-      softDelete: jest.fn(),
+      softRemove: jest.fn(),
     };
     custodiansRepo = { findOne: jest.fn().mockResolvedValue(custodian) };
 
@@ -166,5 +166,13 @@ describe('FixedIncomeService', () => {
     await expect(service.remove(activeApplication.id, userId)).rejects.toThrow(
       BadRequestException,
     );
+  });
+
+  it('exclui a aplicação carregada, e não por critério (exclusão por critério não gera auditoria)', async () => {
+    applicationsRepo.findOne.mockResolvedValueOnce(activeApplication);
+
+    await service.remove(activeApplication.id, userId);
+
+    expect(applicationsRepo.softRemove).toHaveBeenCalledWith(activeApplication);
   });
 });

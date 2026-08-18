@@ -123,8 +123,11 @@ export class OperationsService {
   }
 
   async remove(id: string, userId: string): Promise<void> {
-    await this.findOne(id, userId);
-    await this.operations.softDelete({ id, userId });
+    const operation = await this.findOne(id, userId);
+    // softRemove(entity) em vez de softDelete({id}): exclusão por critério é
+    // query builder puro, não emite evento de entity e portanto não geraria
+    // log de auditoria (ver audit/audit.subscriber.ts).
+    await this.operations.softRemove(operation);
   }
 
   /** Busca as operations de um par (assetId, custodianId), prontas para calculatePosition. */

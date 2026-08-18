@@ -158,7 +158,11 @@ export class GoalsService {
 
   async remove(userId: string, id: string): Promise<void> {
     const goal = await this.getOwned(userId, id);
-    await this.goals.delete({ id: goal.id, userId });
+    // remove(entity) em vez de delete({id}): exclusão por critério não emite
+    // evento de entity e não geraria log de auditoria — e aqui o delete é
+    // definitivo, então o log é a única memória do que existiu (ver
+    // audit/audit.subscriber.ts).
+    await this.goals.remove(goal);
   }
 
   private async getOwned(userId: string, id: string): Promise<Goal> {
@@ -303,6 +307,12 @@ export class GoalsService {
         goal.status === GoalStatus.EM_ANDAMENTO &&
         current.greaterThanOrEqualTo(goal.targetAmount)
       ) {
+        // Este save acontece dentro de uma LEITURA, e é por isso que um
+        // GET de meta pode gerar linha de auditoria com action UPDATE
+        // (status, achievedAt, achievedAmount). Não é bug: a promoção é
+        // mudança de estado real, disparada pela leitura da fonte, e é
+        // justamente o tipo de evento que se quer conseguir explicar depois
+        // ("quando e com quanto essa meta foi atingida").
         goal.status = GoalStatus.ATINGIDA;
         goal.achievedAt = new Date();
         goal.achievedAmount = current;

@@ -29,11 +29,12 @@ transações, orçamento), carteira (assets/custodians/operations/portfolio), fi
 completo (ações, cripto, renda fixa, relatório consolidado), rebalanceamento, projeção
 patrimonial + Monte Carlo + AI Insights, metas financeiras (6a), carteiras (6b).
 
-268 testes passando: 263 unitários + 5 de constraint de banco, estes últimos só com
-`TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`).
+289 testes: 284 unitários passando + 5 de constraint de banco, estes últimos só com
+`TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
+suíte reporta 284 passando e 5 skipped.
 
-Schema do Neon em dia: 9 de 9 migrations aplicadas, a última sendo
-`Phase6bGoalsWalletSource1787186422200`. Conferir com
+Schema do Neon em dia: 10 de 10 migrations aplicadas, a última sendo
+`Phase6cAuditLog1787200114300`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 O banco do `DATABASE_URL` está **vazio** (0 usuários, 0 operations, 0 custodians,
@@ -43,7 +44,8 @@ exercitado ponta a ponta com dado real, só por teste unitário.
 
 **Lacunas confirmadas por diagnóstico (não assumir, checar de novo se depender disso):**
 
-- Não existe audit log em nenhum módulo (6c despriorizada — ver roadmap).
+- Auditoria existe apenas para as 5 entities da allow-list `AuditedEntity` (6c — ver
+  roadmap); cadastro de apoio e alteração de alvo de alocação não têm histórico.
 - Não existe nenhuma infraestrutura de e-mail/notificação (nem dependência, nem stub).
 
 ## Roadmap — Fase 6 (concluída no que era prioritário)
@@ -60,10 +62,23 @@ exercitado ponta a ponta com dado real, só por teste unitário.
   que permite `tax` e `position-calculator` seguirem ignorando `walletId` por completo.
   Renda fixa leva `walletId` direto na linha (aplicação é indivisível). Toda conta nasce
   com a carteira "Principal", criada na mesma transação do cadastro.
-- **6c — Auditoria: DESPRIORIZADA.** Log de edição tem valor baixo em uso pessoal de
-  usuário único: o "quem alterou" é sempre a mesma pessoa, e o "o quê" já está no
-  histórico de operations e nas migrations. Reavaliar se o projeto virar multiusuário ou
-  se surgir necessidade real de reconstruir o passado de uma apuração fiscal.
+- **6c — Auditoria (audit): CONCLUÍDA.** Escopo deliberadamente estreito: registra
+  mudança em dado que afeta cálculo financeiro, para responder "o que aconteceu com esse
+  registro" quando um número parecer errado — não é compliance. Auditadas: `Operation`,
+  `FixedIncomeApplication`, `Transaction`, `PositionWalletAssignment`, `Goal`. Fora:
+  cadastros de apoio (`Asset`, `Custodian`, `Category`, `Wallet`),
+  `TaxMonthlyAssessment` (cache derivado, reescrito a cada consulta do relatório) e
+  `AllocationTarget` (recomendação recalculada do alvo atual). A allow-list é o enum
+  `AuditedEntity`; a ressalva sobre `Asset` está em `assets/dto/update-asset.dto.ts`,
+  onde quem for editá-lo vai encontrar. Dois pontos do desenho que não são detalhe: (1)
+  captura por `EntitySubscriberInterface`, não por chamada em cada service — garantia
+  estrutural, mesma escolha da 6b; (2) o log **não** é gravado na transação do negócio:
+  o subscriber enfileira no `queryRunner` e grava em `afterTransactionCommit` por outra
+  conexão, porque no Postgres um insert que falha aborta a transação inteira — engolir o
+  erro dentro dela não protegeria o commit do negócio. Consequência: exclusão de
+  registro auditado precisa ser `softRemove(entity)`/`remove(entity)`; `softDelete({id})`
+  e `delete({id})` por critério não emitem evento de entity e passariam batido. Não tem
+  `actorUserId` (exigiria contexto de request; sem sentido com usuário único).
 - **6d — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
   projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
 
@@ -91,6 +106,7 @@ src/
 ├── transactions/    # fluxo de caixa, parcelas, recorrências
 ├── budgets/         # orçamento por categoria
 ├── goals/           # metas financeiras
+├── audit/           # log de alteração das entities que afetam cálculo
 ├── wallets/         # carteiras (potes) e atribuição de posições
 ├── assets/          # cadastro de ativos (ticker, classe, moeda)
 ├── operations/      # compra/venda, eventos corporativos
@@ -159,6 +175,21 @@ src/
 - `AllocationTarget` segue no nível do usuário — metas de alocação por carteira ficaram
   fora da 6b de propósito, como mudança isolada para depois.
 
+**Auditoria (audit)**
+
+- Auditoria nunca derruba a operação principal: falha de gravação vira log de erro, não
+  exceção. Isso só é verdade porque a gravação acontece fora da transação de negócio —
+  se voltar para dentro dela, o requisito deixa de ser cumprível (ver 6c no roadmap).
+- Nunca registrar dado sensível, mesmo que a entity entre na allow-list: além de `User`
+  e `RefreshToken` estarem fora dela, campos com `password`/`token`/`secret`/`hash`/
+  `salt` no nome são barrados no diff (`audit/utils/audit-diff.util.ts`).
+- `UPDATE` registra só os campos que mudaram; `CREATE` e `DELETE` registram o registro
+  inteiro (estado inicial e final). Diff vazio não gera linha.
+- Valor monetário no `changes` é string (`Decimal.toString()`), nunca número — jsonb com
+  float perderia exatidão, que é o oposto do ponto de existir auditoria.
+- Excluir registro auditado é `softRemove(entity)`/`remove(entity)`, nunca
+  `softDelete({id})`/`delete({id})` — exclusão por critério não emite evento de entity.
+
 **Rebalanceamento**
 
 - Soma o novo aporte ao patrimônio total atual antes de aplicar as porcentagens-alvo.
@@ -205,8 +236,8 @@ produção que use o CLI do TypeORM (que está em `dependencies`) contra o build
 typeorm migration:run -d dist/common/database/data-source.js
 ```
 
-Estado do schema em produção (Neon): 7 migrations aplicadas, a última sendo
-`Phase6aGoals1787100341220`, executada em 18/08/2026. Conferir com
+Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
+`Phase6cAuditLog1787200114300`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer
@@ -217,3 +248,5 @@ Estado do schema em produção (Neon): 7 migrations aplicadas, a última sendo
 - Não implementar venda automática no rebalanceamento.
 - Não misturar apuração fiscal entre classes de ativo diferentes.
 - Não commitar `.env`, chaves de API ou connection strings.
+- Não gravar log de auditoria dentro da transação de negócio, e não excluir registro
+  auditado com `softDelete`/`delete` por critério.

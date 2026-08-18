@@ -133,7 +133,10 @@ export class FixedIncomeService {
         'Não é possível excluir uma aplicação já resgatada',
       );
     }
-    await this.applications.softDelete({ id, userId });
+    // softRemove(entity) em vez de softDelete({id}): exclusão por critério não
+    // emite evento de entity e não geraria log de auditoria (ver
+    // audit/audit.subscriber.ts).
+    await this.applications.softRemove(application);
   }
 
   private assertRedeemableDate(

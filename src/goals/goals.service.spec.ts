@@ -44,7 +44,7 @@ describe('GoalsService', () => {
     findOne: jest.Mock;
     create: jest.Mock;
     save: jest.Mock;
-    delete: jest.Mock;
+    remove: jest.Mock;
   };
   let custodiansRepo: { findOne: jest.Mock };
   let walletsService: { findOne: jest.Mock };
@@ -70,7 +70,7 @@ describe('GoalsService', () => {
       findOne: jest.fn(),
       create: jest.fn((data: Partial<Goal>) => goal(data)),
       save: jest.fn((entity: Goal) => Promise.resolve(entity)),
-      delete: jest.fn().mockResolvedValue({ affected: 1 }),
+      remove: jest.fn((entity: Goal) => Promise.resolve(entity)),
     };
     custodiansRepo = { findOne: jest.fn() };
     walletsService = {
@@ -484,5 +484,14 @@ describe('GoalsService', () => {
     await expect(service.findOne(userId, 'goal-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('exclui a meta carregada, e não por critério (exclusão por critério não gera auditoria)', async () => {
+    const existing = goal({ id: 'goal-1' });
+    goalsRepo.findOne.mockResolvedValue(existing);
+
+    await service.remove(userId, 'goal-1');
+
+    expect(goalsRepo.remove).toHaveBeenCalledWith(existing);
   });
 });

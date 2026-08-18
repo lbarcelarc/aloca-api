@@ -15,7 +15,7 @@ describe('OperationsService', () => {
     save: jest.Mock;
     find: jest.Mock;
     findOne: jest.Mock;
-    softDelete: jest.Mock;
+    softRemove: jest.Mock;
     createQueryBuilder: jest.Mock;
   };
   let assetsRepo: { findOne: jest.Mock };
@@ -42,7 +42,7 @@ describe('OperationsService', () => {
       ),
       find: jest.fn().mockResolvedValue([]),
       findOne: jest.fn(),
-      softDelete: jest.fn(),
+      softRemove: jest.fn(),
       createQueryBuilder: jest.fn(),
     };
     assetsRepo = { findOne: jest.fn().mockResolvedValue(asset) };
@@ -182,5 +182,14 @@ describe('OperationsService', () => {
 
     expect((result.bonusQuantity as Decimal).toString()).toBe('10');
     expect(result.bonusCostValue).toBeNull();
+  });
+
+  it('exclui a operação carregada, e não por critério (exclusão por critério não gera auditoria)', async () => {
+    const operation = { id: 'op-1', userId } as Operation;
+    operationsRepo.findOne.mockResolvedValueOnce(operation);
+
+    await service.remove('op-1', userId);
+
+    expect(operationsRepo.softRemove).toHaveBeenCalledWith(operation);
   });
 });

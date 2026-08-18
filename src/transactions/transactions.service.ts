@@ -224,7 +224,10 @@ export class TransactionsService {
         'Não é possível excluir uma transação já paga',
       );
     }
-    await this.transactions.softDelete({ id, userId });
+    // softRemove(entity) em vez de softDelete({id}): exclusão por critério não
+    // emite evento de entity e não geraria log de auditoria (ver
+    // audit/audit.subscriber.ts).
+    await this.transactions.softRemove(tx);
   }
 
   private assertEditable(tx: Transaction): void {

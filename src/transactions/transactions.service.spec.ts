@@ -13,7 +13,7 @@ describe('TransactionsService', () => {
     save: jest.Mock;
     findOne: jest.Mock;
     find: jest.Mock;
-    softDelete: jest.Mock;
+    softRemove: jest.Mock;
     createQueryBuilder: jest.Mock;
   };
   let categoriesRepo: { findOne: jest.Mock };
@@ -50,7 +50,7 @@ describe('TransactionsService', () => {
       ),
       findOne: jest.fn(),
       find: jest.fn(),
-      softDelete: jest.fn(),
+      softRemove: jest.fn(),
       createQueryBuilder: jest.fn(),
     };
     categoriesRepo = { findOne: jest.fn().mockResolvedValue(category) };
@@ -183,5 +183,18 @@ describe('TransactionsService', () => {
     await expect(service.remove('tx-1', userId)).rejects.toThrow(
       BadRequestException,
     );
+  });
+
+  it('exclui a transação carregada, e não por critério (exclusão por critério não gera auditoria)', async () => {
+    const tx = {
+      id: 'tx-1',
+      userId,
+      status: TransactionStatus.PENDING,
+    } as Transaction;
+    transactionsRepo.findOne.mockResolvedValueOnce(tx);
+
+    await service.remove('tx-1', userId);
+
+    expect(transactionsRepo.softRemove).toHaveBeenCalledWith(tx);
   });
 });
