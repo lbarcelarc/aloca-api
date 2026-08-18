@@ -6,6 +6,9 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 export interface JwtPayload {
   sub: string;
   email: string;
+  /** Identificador único do token; garante que dois tokens emitidos no mesmo
+   * segundo nunca sejam idênticos (ver `AuthService.issueTokenPair`). */
+  jti?: string;
 }
 
 export interface AuthenticatedUser {

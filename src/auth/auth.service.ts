@@ -9,7 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import type { StringValue } from 'ms';
 import { DataSource, Repository, IsNull } from 'typeorm';
 import * as bcrypt from 'bcrypt';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { UsersService } from '../users/users.service';
 import { RefreshToken } from './entities/refresh-token.entity';
 import { RegisterDto } from './dto/register.dto';
@@ -133,18 +133,29 @@ export class AuthService {
     const accessExpiresIn = this.configService.getOrThrow<string>(
       'JWT_ACCESS_EXPIRES_IN',
     );
-    const accessToken = await this.jwtService.signAsync(payload, {
-      secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
-      expiresIn: accessExpiresIn as StringValue,
-    });
+    // `jti` distinto por token emitido. Sem ele o payload seria só
+    // `{ sub, email, iat, exp }`, e `iat`/`exp` têm granularidade de segundo:
+    // dois tokens emitidos para o mesmo usuário no mesmo segundo saíam
+    // byte-idênticos. No refresh token isso derrubava a renovação com 500 —
+    // o insert do hash batia na unique `uq_refresh_tokens_token_hash`.
+    const accessToken = await this.jwtService.signAsync(
+      { ...payload, jti: randomUUID() },
+      {
+        secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        expiresIn: accessExpiresIn as StringValue,
+      },
+    );
 
     const refreshExpiresIn = this.configService.getOrThrow<string>(
       'JWT_REFRESH_EXPIRES_IN',
     );
-    const refreshToken = await this.jwtService.signAsync(payload, {
-      secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
-      expiresIn: refreshExpiresIn as StringValue,
-    });
+    const refreshToken = await this.jwtService.signAsync(
+      { ...payload, jti: randomUUID() },
+      {
+        secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
+        expiresIn: refreshExpiresIn as StringValue,
+      },
+    );
 
     const entity = this.refreshTokens.create({
       userId,

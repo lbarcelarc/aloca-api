@@ -31,9 +31,9 @@ Insights, metas financeiras (6a), carteiras (6b), auditoria (6c), consistência 
 resposta (6d), preparação para deploy (6e — código pronto, serviço no Render ainda não
 criado; ver Deploy).
 
-315 testes: 310 unitários passando + 5 de constraint de banco, estes últimos só com
+319 testes: 314 unitários passando + 5 de constraint de banco, estes últimos só com
 `TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 310 passando e 5 skipped.
+suíte reporta 314 passando e 5 skipped.
 
 Schema do Neon em dia: 10 de 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
@@ -163,6 +163,11 @@ src/
 
 - Todo repositório/query filtra automaticamente por `userId` (multi-tenant desde a base
   — nunca confiar em filtro manual esquecível em cada endpoint).
+- Todo JWT emitido carrega `jti` único (`AuthService.issueTokenPair`). Sem ele o payload
+  seria só `{ sub, email, iat, exp }`, e `iat`/`exp` têm granularidade de segundo: dois
+  tokens do mesmo usuário emitidos no mesmo segundo saíam byte-idênticos, e o refresh
+  batia na unique `uq_refresh_tokens_token_hash` devolvendo 500 (visto em produção em
+  18/08/2026, coberto por `auth/auth.service.spec.ts`).
 - Toda rota de escrita valida DTO de entrada com class-validator.
 - Nenhum valor monetário como `number` puro do JS — usar `Decimal` ou inteiro em
   centavos. Erro de ponto flutuante é inaceitável em cálculo financeiro.
