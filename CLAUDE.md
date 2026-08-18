@@ -252,11 +252,20 @@ validado localmente contra o Neon. Falta só criar o serviço.
 
 ### Configuração do serviço no Render
 
+Está versionada em **`render.yaml`** (Blueprint), para não depender de campo digitado no
+painel. Ressalva: serviço criado à mão **não** passa a seguir o arquivo — ou se cria via
+"New > Blueprint", ou se copiam os valores para os campos.
+
 | Campo | Valor |
 | --- | --- |
+| Root directory | `.` (a raiz — ver o erro EUSAGE abaixo) |
 | Build command | `npm ci --include=dev && npm run build` |
 | Start command | `npm run start:render` |
 | Health check path | `/health` |
+
+Versão do Node fixada em duas frentes: `.node-version` (`22`, que é o que o Render lê) e
+`engines.node` (`>=20`, que documenta o piso de compatibilidade sem travar o
+desenvolvimento local em uma versão específica).
 
 `--include=dev` não é detalhe: com `NODE_ENV=production` definida (e ela precisa
 estar), `npm ci` pularia as devDependencies, e `nest build` é `@nestjs/cli`, que é dev.
@@ -311,6 +320,24 @@ lista as 10 migrations aplicadas a partir do build.
 - **Swagger fica FECHADO por default em produção**, e só abre com
   `SWAGGER_ENABLED=true` — expor a superfície da API tem que ser ato deliberado, não
   omissão. Fora de produção o default é aberto.
+
+### Quando o build falha com `npm error code EUSAGE`
+
+O `npm ci` imprime o **texto de ajuda inteiro** depois de qualquer erro de uso, e esse
+rodapé (`aliases: clean-install…` / `Run "npm help ci"`) é idêntico para todas as
+causas. Ler o fim do log não diagnostica nada: **a causa está nas 4 primeiras linhas**,
+logo após `npm error code EUSAGE`.
+
+| Primeira linha | Causa real |
+| --- | --- |
+| `The npm ci command can only install with an existing package-lock.json…` | O npm rodou **onde o lock não está** — quase sempre Root Directory apontando para subpasta |
+| `…package.json and package-lock.json… are in sync` + `Missing: X from lock file` | Lock dessincronizado: rodar `npm install` e commitar o lock |
+| A mesma da primeira, mas o comando tinha `--include dev` | Espaço em vez de `=`: o npm lê `dev` como nome de pacote |
+
+Verificado em 18/08/2026: o lock está commitado em `origin/main` (406 KB,
+`lockfileVersion: 3`), em sincronia (`npm ci --dry-run` limpo em clone novo) e com os
+binários de Linux presentes. Ou seja, se o build falhar por EUSAGE, o problema está na
+configuração do serviço, não no repositório.
 
 ### DÍVIDA ABERTA — fechar o Swagger em produção
 

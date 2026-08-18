@@ -1,0 +1,59 @@
+# Blueprint do Render. Existe para a configuração do serviço ficar versionada e
+# revisável, em vez de digitada em campos do painel — onde um espaço a mais em
+# `--include dev` derruba o build sem deixar rastro no repositório.
+#
+# ATENÇÃO: serviço criado à mão no painel NÃO passa a seguir este arquivo. Ele
+# vale para serviços criados via Blueprint ("New > Blueprint"). Se o serviço
+# atual foi criado manualmente, ou se aplica o Blueprint, ou se copiam os
+# valores abaixo para os campos correspondentes.
+services:
+  - type: web
+    name: aloca-api
+    runtime: node
+    plan: free
+    region: oregon
+
+    # Explícito de propósito: se o Root Directory apontar para uma subpasta,
+    # o npm roda onde não existe package-lock.json e `npm ci` falha com EUSAGE
+    # ("can only install with an existing package-lock.json") — erro que parece
+    # problema de flag e não é.
+    rootDir: .
+
+    # --include=dev (com '=', nunca espaço): NODE_ENV=production faz o npm
+    # pular devDependencies, e `nest build` é @nestjs/cli, que é dev. Sem a
+    # flag o build quebra antes de existir dist/.
+    buildCommand: npm ci --include=dev && npm run build
+
+    # migration:run:prod && start:prod — migration no start, não no build,
+    # porque o free tier hiberna e volta a subir sozinho. Ver seção Deploy do
+    # CLAUDE.md.
+    startCommand: npm run start:render
+
+    # Não consulta o banco de propósito — ver comentário no app.controller.
+    healthCheckPath: /health
+
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Temporário: expõe /api/docs para cadastrar a carteira real sem
+      # front-end. Apagar quando o aloca-web cobrir o cadastro (ver DÍVIDA
+      # ABERTA no CLAUDE.md).
+      - key: SWAGGER_ENABLED
+        value: 'true'
+      # sync: false = valor definido no painel, nunca no repositório.
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: JWT_ACCESS_EXPIRES_IN
+        sync: false
+      - key: JWT_REFRESH_EXPIRES_IN
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      # Definir quando o front existir; ausente, nenhuma origem cross-site é
+      # aceita (ver buildCorsOptions).
+      - key: CORS_ORIGIN
+        sync: false
