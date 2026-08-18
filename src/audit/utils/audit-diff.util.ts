@@ -2,6 +2,12 @@ import Decimal from 'decimal.js';
 
 export type AuditChanges = Record<string, { before: unknown; after: unknown }>;
 
+/** Campo auditável e a escala da coluna correspondente, quando numérica. */
+export interface AuditField {
+  name: string;
+  scale?: number;
+}
+
 /**
  * Campos que nunca entram no log, mesmo que a entity seja auditada. É a
  * segunda barreira contra vazar dado sensível: a primeira é a allow-list de
@@ -45,18 +51,18 @@ export function isSensitiveField(field: string): boolean {
  * `new Decimal(...)` sem mudar de valor.
  */
 export function buildAuditChanges(
-  fields: string[],
+  fields: AuditField[],
   before: Record<string, unknown> | null,
   after: Record<string, unknown> | null,
 ): AuditChanges {
   const changes: AuditChanges = {};
 
-  for (const field of fields) {
+  for (const { name: field, scale } of fields) {
     if (IGNORED_FIELDS.includes(field)) continue;
     if (isSensitiveField(field)) continue;
 
-    const previous = normalize(before?.[field]);
-    const next = normalize(after?.[field]);
+    const previous = normalize(before?.[field], scale);
+    const next = normalize(after?.[field], scale);
 
     // Cobre também o campo nulo dos dois lados (Operation tem muita coluna
     // nula por tipo de operação): nulo == nulo, não vira linha no log.
@@ -68,9 +74,15 @@ export function buildAuditChanges(
   return changes;
 }
 
-function normalize(value: unknown): unknown {
+function normalize(value: unknown, scale?: number): unknown {
   if (value === undefined || value === null) return null;
-  if (Decimal.isDecimal(value)) return value.toString();
+  // Quantiza pela escala da COLUNA antes de comparar e de gravar: é o mesmo
+  // toFixed(scale) que o DecimalTransformer aplica ao gravar, então o log
+  // guarda o valor que a coluna guarda — e um valor não arredondado em
+  // memória não vira alteração fantasma contra o valor lido do banco.
+  if (Decimal.isDecimal(value)) {
+    return scale === undefined ? value.toString() : value.toFixed(scale);
+  }
   if (value instanceof Date) return value.toISOString();
   // Colunas do projeto são escalares; isto é rede de segurança para um jsonb
   // futuro — serializado, nunca "[object Object]".

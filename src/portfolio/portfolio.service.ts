@@ -10,9 +10,20 @@ import {
 } from '../operations/utils/position-calculator.util';
 import { WalletsService } from '../wallets/wallets.service';
 
-export interface PortfolioPosition extends Position {
+/**
+ * Classe (e não interface) pelo mesmo motivo de Position: a escala de saída
+ * é declarada na classe e só sobrevive em instância. Herdar de Position traz
+ * as escalas declaradas lá (quantidade 8, preço 8, custo 2).
+ */
+export class PortfolioPosition extends Position {
   asset: Asset;
   custodian: Custodian;
+
+  constructor(asset: Asset, custodian: Custodian, position: Position) {
+    super(position.quantity, position.avgPrice, position.totalCost);
+    this.asset = asset;
+    this.custodian = custodian;
+  }
 }
 
 @Injectable()
@@ -46,7 +57,7 @@ export class PortfolioService {
     });
     const position = calculatePosition(operations);
 
-    return { asset, custodian, ...position };
+    return new PortfolioPosition(asset, custodian, position);
   }
 
   /**

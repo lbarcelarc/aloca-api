@@ -24,14 +24,15 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 
 ## Estado atual do projeto (atualizado em 18/08/2026)
 
-Fases 1 a 6b completas e pushadas em `origin/main`: fundação (auth e-mail/senha,
-transações, orçamento), carteira (assets/custodians/operations/portfolio), fiscal
-completo (ações, cripto, renda fixa, relatório consolidado), rebalanceamento, projeção
-patrimonial + Monte Carlo + AI Insights, metas financeiras (6a), carteiras (6b).
+Fases 1 a 6d completas: fundação (auth e-mail/senha, transações, orçamento), carteira
+(assets/custodians/operations/portfolio), fiscal completo (ações, cripto, renda fixa,
+relatório consolidado), rebalanceamento, projeção patrimonial + Monte Carlo + AI
+Insights, metas financeiras (6a), carteiras (6b), auditoria (6c), consistência de
+resposta (6d).
 
-289 testes: 284 unitários passando + 5 de constraint de banco, estes últimos só com
+300 testes: 295 unitários passando + 5 de constraint de banco, estes últimos só com
 `TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 284 passando e 5 skipped.
+suíte reporta 295 passando e 5 skipped.
 
 Schema do Neon em dia: 10 de 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
@@ -79,21 +80,45 @@ exercitado ponta a ponta com dado real, só por teste unitário.
   registro auditado precisa ser `softRemove(entity)`/`remove(entity)`; `softDelete({id})`
   e `delete({id})` por critério não emitem evento de entity e passariam batido. Não tem
   `actorUserId` (exigiria contexto de request; sem sentido com usuário único).
-- **6d — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
-  projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
+- **6d — Consistência de resposta: CONCLUÍDA.** Duas correções que o smoke test da 6c
+  fez aparecer. (1) A API respondia valor que não estava no banco: o
+  `DecimalTransformer` grava `toFixed(scale)`, mas a entity em memória seguia com o
+  Decimal cru, então um resgate respondia `6711.228402754947482` para uma coluna que
+  guardou `6711.23`. (2) Valor monetário saía sem escala (`"500"`, não `"500.00"`),
+  empurrando decisão de formato para o front. Ambas resolvidas pelo MESMO mecanismo, o
+  `DecimalSerializerInterceptor` global: toda resposta sai com escala fixa, resolvida
+  por `@ResponseScale` (objeto calculado) → `scale` da coluna (entity) → 2 casas
+  (default de dinheiro). Como é o mesmo `toFixed(scale)` da gravação e o arredondamento
+  do decimal.js é o do `numeric` do Postgres, a resposta passa a ser igual à linha
+  gravada — **por construção, não por releitura** (a ressalva completa está no docblock
+  do interceptor: um DEFAULT ou trigger futuro que altere valor gravado escaparia
+  disso). Reload por service foi descartado: +1 SELECT por escrita, espalharia código e
+  não corrigiria a auditoria; `save({ reload: true })` é no-op no Postgres, que suporta
+  RETURNING. A auditoria recebeu a mesma correção na origem: `buildAuditChanges`
+  quantiza pela escala da coluna antes de comparar e gravar, o que também previne UPDATE
+  fantasma entre valor cru em memória e valor lido do banco.
+- **6e (ex-6d) — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail
+  no projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
 
 ## Próximo passo
 
-**Cadastrar dados reais via Swagger (`/api/docs`), antes de iniciar o frontend.** O
-backend inteiro foi validado por teste unitário contra repositórios mockados; nenhum
-fluxo rodou ponta a ponta com dado de verdade, e o banco está vazio. Cadastrar a
-carteira real (custodiantes, ativos, operações, aplicações de renda fixa, transações) é
-o que exercita as regras contra a realidade — preço médio, apuração de IR, atribuição de
-posição a carteira — e faz aparecer o que teste com mock não pega.
+**Cadastrar a carteira REAL via Swagger (`/api/docs`), antes de iniciar o frontend.**
+
+O que já foi feito, e o que isso não substitui: a API rodou ponta a ponta com dado
+sintético duas vezes (smoke test HTTP contra o Neon, ao fim da 6c e da 6d), cobrindo
+cadastro → parcelamento → orçamento → compra/venda → carteiras → renda fixa → fiscal →
+metas → rebalanceamento → projeção → AI Insights → auditoria, com limpeza total ao
+final. Foi isso que fez aparecer os dois defeitos corrigidos na 6d. O banco do
+`DATABASE_URL` segue vazio.
+
+O que falta é o dado REAL: valores, datas e casos de borda da carteira de verdade
+(evento corporativo, venda com prejuízo, mês que ultrapassa a isenção de R$ 20 mil,
+aplicação com resgate parcial). Dado sintético confirma que o fluxo roda; dado real é o
+que confronta as regras fiscais com a realidade.
 
 Fazer isso antes do frontend também evita construir telas contra suposições sobre o
-formato das respostas: com dado real na API, o contrato do `aloca-web` se desenha a
-partir do que ele de fato devolve.
+formato das respostas — hoje já estabilizado pela 6d: dinheiro sempre com 2 casas,
+quantidade e preço com 8, taxa com 4.
 
 Depois disso: iniciar o frontend (`aloca-web`, Angular), hoje sem nenhum código ainda.
 
@@ -116,7 +141,8 @@ src/
 ├── projection/        # juros compostos + Monte Carlo
 ├── ai-insights/       # integração com LLM (Groq — gpt-oss-20b)
 ├── market-data/       # CRON de cotação, integração com Redis
-└── common/            # interceptors, pipes, decorators compartilhados
+└── common/            # compartilhados: serialization/ (escala fixa em toda
+                      resposta), database/, repositories/
 ```
 
 ## Convenções de código
@@ -250,3 +276,7 @@ Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
 - Não commitar `.env`, chaves de API ou connection strings.
 - Não gravar log de auditoria dentro da transação de negócio, e não excluir registro
   auditado com `softDelete`/`delete` por critério.
+- Não formatar valor monetário no service novo (`toFixed` na borda) nem devolver
+  `Decimal` cru esperando que o front formate: a escala sai do
+  `DecimalSerializerInterceptor`. Objeto calculado que devolva `Decimal` precisa ser
+  CLASSE com `@ResponseScale` — espalhar em objeto literal perde a declaração.

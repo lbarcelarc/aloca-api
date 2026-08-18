@@ -1,5 +1,11 @@
 import Decimal from 'decimal.js';
 import { Operation, OperationType } from '../entities/operation.entity';
+import {
+  MONEY_SCALE,
+  PRICE_SCALE,
+  QUANTITY_SCALE,
+  ResponseScale,
+} from '../../common/serialization/response-scale.decorator';
 
 /**
  * DECISÃO DE DESENHO (Fase 6b) — este arquivo IGNORA walletId por decisão,
@@ -20,10 +26,30 @@ import { Operation, OperationType } from '../entities/operation.entity';
  * precisa saber que carteiras existem.
  */
 
-export interface Position {
+/**
+ * Classe, e não interface, porque a escala de saída é declarada por
+ * propriedade e o interceptor só enxerga a declaração em INSTÂNCIA — objeto
+ * literal perde o constructor. Quem montar posição a partir daqui precisa
+ * devolver a instância (não espalhar em `{ ...position }`).
+ *
+ * `avgPrice` sai com 8 casas: não é coluna, é valor derivado, e a escala
+ * acompanha a de `unitPrice` para permitir conferência manual do preço médio.
+ */
+export class Position {
+  @ResponseScale(QUANTITY_SCALE)
   quantity: Decimal;
+
+  @ResponseScale(PRICE_SCALE)
   avgPrice: Decimal;
+
+  @ResponseScale(MONEY_SCALE)
   totalCost: Decimal;
+
+  constructor(quantity: Decimal, avgPrice: Decimal, totalCost: Decimal) {
+    this.quantity = quantity;
+    this.avgPrice = avgPrice;
+    this.totalCost = totalCost;
+  }
 }
 
 export interface PositionTimelineEntry {
@@ -46,7 +72,7 @@ function snapshot(quantity: Decimal, totalCost: Decimal): Position {
   const avgPrice = quantity.isZero()
     ? new Decimal(0)
     : totalCost.dividedBy(quantity);
-  return { quantity, avgPrice, totalCost };
+  return new Position(quantity, avgPrice, totalCost);
 }
 
 /** Aplica o efeito de uma única operação sobre uma posição, retornando a nova posição. */

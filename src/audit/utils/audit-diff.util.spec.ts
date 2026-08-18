@@ -4,7 +4,12 @@ import { buildAuditChanges, isSensitiveField } from './audit-diff.util';
 describe('buildAuditChanges', () => {
   it('registra só os campos que mudaram, com o valor antes e depois', () => {
     const changes = buildAuditChanges(
-      ['status', 'amount', 'description', 'paidAt'],
+      [
+        { name: 'status' },
+        { name: 'amount', scale: 2 },
+        { name: 'description' },
+        { name: 'paidAt' },
+      ],
       {
         status: 'PENDING',
         amount: new Decimal('150.00'),
@@ -31,7 +36,7 @@ describe('buildAuditChanges', () => {
     // Dois objetos Decimal diferentes com o mesmo valor: comparação crua
     // marcaria como alteração, o que sujaria o log a cada save.
     const changes = buildAuditChanges(
-      ['unitPrice'],
+      [{ name: 'unitPrice', scale: 8 }],
       { unitPrice: new Decimal('32.7') },
       { unitPrice: new Decimal('32.70') },
     );
@@ -41,24 +46,55 @@ describe('buildAuditChanges', () => {
 
   it('serializa valor monetário como string, nunca como número', () => {
     const changes = buildAuditChanges(
-      ['principal'],
+      [{ name: 'principal', scale: 2 }],
       { principal: new Decimal('1000.00') },
       { principal: new Decimal('1234.56') },
     );
 
-    // `1000`, e não `1000.00`: o normalizador preserva o valor exato, não
-    // formata. Forçar escala aqui (toFixed) truncaria quantidade de cripto,
-    // que tem 8 casas.
+    // Agora com a escala da coluna (numeric(18,2)): o log guarda o que a
+    // coluna guarda. Quantidade de cripto não sofre com isso porque a escala
+    // vem da própria coluna (8 casas), não de um valor fixo.
     expect(changes.principal).toEqual({
-      before: '1000',
+      before: '1000.00',
       after: '1234.56',
     });
     expect(typeof changes.principal.after).toBe('string');
   });
 
+  it('não vê alteração entre o valor não arredondado em memória e o valor lido do banco', () => {
+    // Cenário do resgate de renda fixa: o cálculo produz mais casas do que a
+    // coluna numeric(18,2) guarda. Se o mesmo registro for salvo duas vezes
+    // na mesma request — a primeira com o valor cru, a segunda depois de
+    // recarregar do banco —, o diff comparava 6711.228402754947482 contra
+    // 6711.23 e registraria alteração de um valor que nunca mudou no banco.
+    const emMemoria = new Decimal('6711.228402754947482');
+    const noBanco = new Decimal('6711.23');
+
+    const changes = buildAuditChanges(
+      [{ name: 'grossRedemptionValue', scale: 2 }],
+      { grossRedemptionValue: noBanco },
+      { grossRedemptionValue: emMemoria },
+    );
+
+    expect(changes).toEqual({});
+  });
+
+  it('quantidade de cripto não é truncada — a escala vem da coluna (8 casas)', () => {
+    const changes = buildAuditChanges(
+      [{ name: 'quantity', scale: 8 }],
+      { quantity: new Decimal('0.00000001') },
+      { quantity: new Decimal('0.00000002') },
+    );
+
+    expect(changes.quantity).toEqual({
+      before: '0.00000001',
+      after: '0.00000002',
+    });
+  });
+
   it('ignora createdAt, updatedAt e deletedAt', () => {
     const changes = buildAuditChanges(
-      ['createdAt', 'updatedAt', 'deletedAt'],
+      [{ name: 'createdAt' }, { name: 'updatedAt' }, { name: 'deletedAt' }],
       { createdAt: new Date(0), updatedAt: new Date(0), deletedAt: null },
       {
         createdAt: new Date(0),
@@ -72,7 +108,13 @@ describe('buildAuditChanges', () => {
 
   it('nunca registra campo sensível, mesmo que o valor tenha mudado', () => {
     const changes = buildAuditChanges(
-      ['email', 'passwordHash', 'refreshToken', 'tokenHash', 'apiSecret'],
+      [
+        { name: 'email' },
+        { name: 'passwordHash' },
+        { name: 'refreshToken' },
+        { name: 'tokenHash' },
+        { name: 'apiSecret' },
+      ],
       {
         email: 'antigo@exemplo.com',
         passwordHash: '$2b$10$antigo',

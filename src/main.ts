@@ -1,10 +1,19 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { DataSource } from 'typeorm';
 import { AppModule } from './app.module';
+import { DecimalSerializerInterceptor } from './common/serialization/decimal-serializer.interceptor';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  // Toda resposta sai com escala fixa (dinheiro 2, quantidade/preço 8, taxa
+  // 4) — ver o docblock do interceptor, inclusive a ressalva sobre DEFAULT
+  // e trigger no banco.
+  app.useGlobalInterceptors(
+    new DecimalSerializerInterceptor(app.get(DataSource)),
+  );
 
   app.useGlobalPipes(
     new ValidationPipe({

@@ -102,7 +102,10 @@ export class AuditSubscriber implements EntitySubscriberInterface {
 
   private capture(
     event: {
-      metadata: { targetName: string; columns: { propertyName: string }[] };
+      metadata: {
+        targetName: string;
+        columns: { propertyName: string; scale?: number }[];
+      };
       queryRunner: QueryRunner;
     },
     action: AuditAction,
@@ -118,7 +121,13 @@ export class AuditSubscriber implements EntitySubscriberInterface {
       const entityId = source?.id as string | undefined;
       if (!userId || !entityId) return;
 
-      const fields = event.metadata.columns.map((c) => c.propertyName);
+      // A escala vai junto com o nome: o diff quantiza o Decimal pela escala
+      // da coluna antes de comparar, para o log guardar o valor que a coluna
+      // guarda (e não o valor em memória, que pode ter mais casas).
+      const fields = event.metadata.columns.map((c) => ({
+        name: c.propertyName,
+        scale: c.scale,
+      }));
       const changes: AuditChanges = buildAuditChanges(fields, before, after);
 
       // Nada mudou de fato (ex.: renomear carteira para o mesmo nome, ou

@@ -3,6 +3,10 @@ import { FixedIncomePaperType } from '../entities/fixed-income-application.entit
 import { daysElapsed as calculateDaysElapsed } from './days-elapsed.util';
 import { iofRateForDays } from './iof-table.util';
 import { irRateForDays } from './ir-table.util';
+import {
+  MONEY_SCALE,
+  ResponseScale,
+} from '../../common/serialization/response-scale.decorator';
 
 export interface RedemptionInput {
   paperType: FixedIncomePaperType;
@@ -13,15 +17,49 @@ export interface RedemptionInput {
   redemptionDate: string;
 }
 
-export interface RedemptionResult {
+/**
+ * Classe (e não interface) porque a escala de saída é declarada por
+ * propriedade e o interceptor só a enxerga em instância — ver
+ * common/serialization/response-scale.decorator.ts. Valores em dinheiro saem
+ * com 2 casas, iguais às colunas que os recebem no resgate efetivo; as
+ * ALÍQUOTAS (iofRate, irRate) saem com 2 casas por serem percentuais.
+ */
+export class RedemptionResult {
   daysElapsed: number;
+
+  @ResponseScale(MONEY_SCALE)
   grossYield: Decimal;
+
+  @ResponseScale(MONEY_SCALE)
   grossValue: Decimal;
+
+  @ResponseScale(MONEY_SCALE)
   iofRate: Decimal;
+
+  @ResponseScale(MONEY_SCALE)
   iofWithheld: Decimal;
+
+  @ResponseScale(MONEY_SCALE)
   irRate: Decimal;
+
+  @ResponseScale(MONEY_SCALE)
   irWithheld: Decimal;
+
+  @ResponseScale(MONEY_SCALE)
   netValue: Decimal;
+
+  constructor(fields: {
+    daysElapsed: number;
+    grossYield: Decimal;
+    grossValue: Decimal;
+    iofRate: Decimal;
+    iofWithheld: Decimal;
+    irRate: Decimal;
+    irWithheld: Decimal;
+    netValue: Decimal;
+  }) {
+    Object.assign(this, fields);
+  }
 }
 
 const DAYS_IN_YEAR = new Decimal(365);
@@ -49,7 +87,7 @@ export function calculateRedemption(input: RedemptionInput): RedemptionResult {
   const grossValue = input.principal.plus(grossYield);
 
   if (TAX_EXEMPT_PAPER_TYPES.includes(input.paperType)) {
-    return {
+    return new RedemptionResult({
       daysElapsed: days,
       grossYield,
       grossValue,
@@ -58,7 +96,7 @@ export function calculateRedemption(input: RedemptionInput): RedemptionResult {
       irRate: new Decimal(0),
       irWithheld: new Decimal(0),
       netValue: grossValue,
-    };
+    });
   }
 
   const iofRate = iofRateForDays(days);
@@ -71,7 +109,7 @@ export function calculateRedemption(input: RedemptionInput): RedemptionResult {
 
   const netValue = grossValue.minus(iofWithheld).minus(irWithheld);
 
-  return {
+  return new RedemptionResult({
     daysElapsed: days,
     grossYield,
     grossValue,
@@ -80,5 +118,5 @@ export function calculateRedemption(input: RedemptionInput): RedemptionResult {
     irRate,
     irWithheld,
     netValue,
-  };
+  });
 }

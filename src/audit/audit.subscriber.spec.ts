@@ -13,22 +13,23 @@ import type {
 import { AuditSubscriber } from './audit.subscriber';
 import { AuditAction } from './entities/audit-log.entity';
 
-const OPERATION_FIELDS = [
-  'id',
-  'userId',
-  'assetId',
-  'custodianId',
-  'type',
-  'operationDate',
-  'quantity',
-  'unitPrice',
-  'fees',
-  'bonusQuantity',
-  'totalAmount',
-  'notes',
-  'createdAt',
-  'updatedAt',
-  'deletedAt',
+/** Nome da coluna + escala, como o metadata do TypeORM entrega. */
+const OPERATION_FIELDS: { propertyName: string; scale?: number }[] = [
+  { propertyName: 'id' },
+  { propertyName: 'userId' },
+  { propertyName: 'assetId' },
+  { propertyName: 'custodianId' },
+  { propertyName: 'type' },
+  { propertyName: 'operationDate' },
+  { propertyName: 'quantity', scale: 8 },
+  { propertyName: 'unitPrice', scale: 8 },
+  { propertyName: 'fees', scale: 2 },
+  { propertyName: 'bonusQuantity', scale: 8 },
+  { propertyName: 'totalAmount', scale: 2 },
+  { propertyName: 'notes' },
+  { propertyName: 'createdAt' },
+  { propertyName: 'updatedAt' },
+  { propertyName: 'deletedAt' },
 ];
 
 function operation(partial: Record<string, unknown> = {}) {
@@ -53,10 +54,7 @@ function operation(partial: Record<string, unknown> = {}) {
 }
 
 function metadata(targetName = 'Operation', fields = OPERATION_FIELDS) {
-  return {
-    targetName,
-    columns: fields.map((propertyName) => ({ propertyName })),
-  };
+  return { targetName, columns: fields };
 }
 
 function runner(isTransactionActive = false): QueryRunner {
@@ -113,9 +111,9 @@ describe('AuditSubscriber', () => {
       custodianId: { before: null, after: 'custodian-1' },
       type: { before: null, after: 'BUY' },
       operationDate: { before: null, after: '2026-08-10' },
-      quantity: { before: null, after: '100' },
-      unitPrice: { before: null, after: '32.7' },
-      fees: { before: null, after: '4.9' },
+      quantity: { before: null, after: '100.00000000' },
+      unitPrice: { before: null, after: '32.70000000' },
+      fees: { before: null, after: '4.90' },
     });
   });
 
@@ -135,7 +133,7 @@ describe('AuditSubscriber', () => {
     const row = onlyRow(insert);
     expect(row.action).toBe(AuditAction.UPDATE);
     expect(row.changes).toEqual({
-      unitPrice: { before: '32.7', after: '33.1' },
+      unitPrice: { before: '32.70000000', after: '33.10000000' },
       notes: { before: null, after: 'Corrigido pelo extrato da corretora' },
     });
   });
@@ -157,8 +155,11 @@ describe('AuditSubscriber', () => {
       string,
       { before: unknown; after: unknown }
     >;
-    expect(changes.quantity).toEqual({ before: '100', after: null });
-    expect(changes.unitPrice).toEqual({ before: '32.7', after: null });
+    expect(changes.quantity).toEqual({ before: '100.00000000', after: null });
+    expect(changes.unitPrice).toEqual({
+      before: '32.70000000',
+      after: null,
+    });
     expect(changes.type).toEqual({ before: 'BUY', after: null });
     // deletedAt não entra: é redundante com action = DELETE.
     expect(changes.deletedAt).toBeUndefined();
@@ -201,11 +202,47 @@ describe('AuditSubscriber', () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  it('salvar duas vezes na mesma request não gera UPDATE quando só o arredondamento difere', async () => {
+    // Cenário que a quantização por escala de coluna previne: um service
+    // salva a entity com o valor cru do cálculo (mais casas do que a coluna
+    // guarda), recarrega do banco (que arredondou) e salva de novo. Sem
+    // quantização, o segundo save registraria alteração de um valor que
+    // nunca mudou no banco.
+    const { subscriber, insert } = setup();
+    const cru = new Decimal('45.123456789');
+    const persistido = new Decimal('45.12345679'); // numeric(18,8)
+
+    await subscriber.afterInsert({
+      metadata: metadata(),
+      entity: operation({ unitPrice: cru }),
+      queryRunner: runner(),
+    } as unknown as InsertEvent<ObjectLiteral>);
+
+    expect(onlyRow(insert).changes).toMatchObject({
+      unitPrice: { before: null, after: '45.12345679' },
+    });
+    insert.mockClear();
+
+    await subscriber.afterUpdate({
+      metadata: metadata(),
+      databaseEntity: operation({ unitPrice: persistido }),
+      entity: operation({ unitPrice: cru }),
+      queryRunner: runner(),
+    } as unknown as UpdateEvent<ObjectLiteral>);
+
+    expect(insert).not.toHaveBeenCalled();
+  });
+
   it('ignora entity fora da allow-list', async () => {
     const { subscriber, insert } = setup();
 
     await subscriber.afterInsert({
-      metadata: metadata('Asset', ['id', 'userId', 'ticker', 'name']),
+      metadata: metadata('Asset', [
+        { propertyName: 'id' },
+        { propertyName: 'userId' },
+        { propertyName: 'ticker' },
+        { propertyName: 'name' },
+      ]),
       entity: { id: 'asset-1', userId: 'user-1', ticker: 'PETR4', name: 'PN' },
       queryRunner: runner(),
     } as unknown as InsertEvent<ObjectLiteral>);
