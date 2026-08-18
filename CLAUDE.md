@@ -31,9 +31,9 @@ Insights, metas financeiras (6a), carteiras (6b), auditoria (6c), consistência 
 resposta (6d), preparação para deploy (6e — código pronto, serviço no Render ainda não
 criado; ver Deploy).
 
-310 testes: 305 unitários passando + 5 de constraint de banco, estes últimos só com
+315 testes: 310 unitários passando + 5 de constraint de banco, estes últimos só com
 `TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 305 passando e 5 skipped.
+suíte reporta 310 passando e 5 skipped.
 
 Schema do Neon em dia: 10 de 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
@@ -102,8 +102,11 @@ exercitado ponta a ponta com dado real, só por teste unitário.
   host `0.0.0.0` explícito, CORS por `CORS_ORIGIN` (lista explícita, nunca `*` com
   credenciais; sem a variável em produção não libera origem nenhuma), SSL do Neon com
   verificação de certificado ligada e centralizada, `GET /health` sem autenticação e sem
-  banco, e scripts de produção que não dependem de `ts-node`. Validado localmente com
-  build compilado e `NODE_ENV=production`. Falta criar o serviço no Render — ver Deploy.
+  banco, e scripts de produção que não dependem de `ts-node`. Swagger com default
+  fechado em produção, aberto só por `SWAGGER_ENABLED=true` — hoje ligado por decisão
+  temporária, com prazo e gatilho registrados em "DÍVIDA ABERTA" na seção Deploy.
+  Validado localmente com build compilado e `NODE_ENV=production`. Falta criar o serviço
+  no Render — ver Deploy.
 - **6f — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
   projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
 
@@ -289,6 +292,7 @@ lista as 10 migrations aplicadas a partir do build.
 | `CORS_ORIGIN` | Origens do front, separadas por vírgula (ex: `https://aloca.vercel.app`) | Opcional tecnicamente. **Ausente em produção = nenhuma origem cross-site aceita** (`origin: false`, com aviso no log), nunca `*`. Definir quando o `aloca-web` existir |
 | `NODE_ENV` | `production` | Desliga o `logging` do TypeORM (senão cada query vai para o log do Render) e ativa o modo restrito do CORS |
 | `PORT` | Injetada pelo Render | Não definir manualmente |
+| `SWAGGER_ENABLED` | Expõe `/api/docs` | **Default fechado em produção.** Só a string exata `true` abre (`1`/`yes`/`TRUE` não abrem). Hoje está `true` no Render — ver a dívida logo abaixo |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | Escotilha, **não definir** | Só para destravar sem redeploy se o Neon mudar a cadeia de certificados — ver `common/database/postgres-ssl.ts` |
 
 ### Decisões do código de deploy
@@ -304,9 +308,24 @@ lista as 10 migrations aplicadas a partir do build.
   transforma indisponibilidade momentânea do Neon em reinício em loop. Serve também de
   alvo para o wake-up externo que vai tirar o serviço da hibernação quando o CRON de
   cotação existir.
-- **Swagger fica exposto em `/api/docs`.** É o que permite cadastrar a carteira real sem
-  front-end. Os endpoints seguem protegidos por JWT; se um dia incomodar, fechar por
-  variável de ambiente.
+- **Swagger fica FECHADO por default em produção**, e só abre com
+  `SWAGGER_ENABLED=true` — expor a superfície da API tem que ser ato deliberado, não
+  omissão. Fora de produção o default é aberto.
+
+### DÍVIDA ABERTA — fechar o Swagger em produção
+
+`SWAGGER_ENABLED=true` está definida no Render **de propósito e em caráter
+temporário**: sem front-end, a documentação interativa é a única forma de cadastrar a
+carteira real. Os endpoints seguem protegidos por JWT, mas a superfície da API está
+pública.
+
+**Gatilho para fechar: quando o `aloca-web` cobrir o cadastro de dados** (transações,
+operações, aplicações de renda fixa). A ação é apagar a variável `SWAGGER_ENABLED` no
+painel do Render — o default fechado volta a valer sozinho, sem deploy de código.
+
+Enquanto estiver ligada, cada boot em produção emite um aviso no log dizendo que é
+medida temporária. Se você está lendo isto e o front-end já cadastra dados, **essa
+variável deveria ter sido apagada** — apague e remova esta seção.
 
 Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
