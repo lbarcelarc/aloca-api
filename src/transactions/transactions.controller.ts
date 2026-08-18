@@ -10,6 +10,12 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
@@ -20,12 +26,28 @@ import { UpdateTransactionSeriesDto } from './dto/update-transaction-series.dto'
 import { MarkTransactionPaidDto } from './dto/mark-paid.dto';
 import { FindTransactionsQueryDto } from './dto/find-transactions-query.dto';
 
+@ApiTags('transactions')
+@ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)
 @Controller('transactions')
 export class TransactionsController {
   constructor(private readonly transactionsService: TransactionsService) {}
 
   @Post()
+  @ApiOperation({
+    summary: 'Cria uma transação (opcionalmente parcelada)',
+    description:
+      'Quando installmentTotal > 1, gera N registros vinculados por parentTransactionId — a última parcela absorve o resíduo de arredondamento.',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Transação (ou lista de parcelas) criada.',
+  })
+  @ApiResponse({ status: 404, description: 'Categoria não encontrada.' })
+  @ApiResponse({
+    status: 400,
+    description: 'Tipo da transação não corresponde ao tipo da categoria.',
+  })
   create(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateTransactionDto,
@@ -34,6 +56,11 @@ export class TransactionsController {
   }
 
   @Get()
+  @ApiOperation({ summary: 'Lista transações, com filtros opcionais' })
+  @ApiResponse({
+    status: 200,
+    description: 'Lista de transações, ordenada por vencimento.',
+  })
   findAll(
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: FindTransactionsQueryDto,
@@ -42,6 +69,9 @@ export class TransactionsController {
   }
 
   @Get(':id')
+  @ApiOperation({ summary: 'Busca uma transação pelo id' })
+  @ApiResponse({ status: 200, description: 'Transação encontrada.' })
+  @ApiResponse({ status: 404, description: 'Transação não encontrada.' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -50,6 +80,20 @@ export class TransactionsController {
   }
 
   @Patch(':id')
+  @ApiOperation({
+    summary: 'Edita uma única transação/parcela',
+    description: 'Só permitido enquanto o status for PENDING.',
+  })
+  @ApiResponse({ status: 200, description: 'Transação atualizada.' })
+  @ApiResponse({
+    status: 404,
+    description: 'Transação ou categoria não encontrada.',
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Transação não está PENDING, ou tipo da categoria não corresponde ao tipo da transação.',
+  })
   update(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -59,6 +103,16 @@ export class TransactionsController {
   }
 
   @Patch(':id/series')
+  @ApiOperation({
+    summary: 'Edita em lote a parcela indicada e as futuras da mesma série',
+    description:
+      'Só afeta parcelas PENDING — parcelas pagas ou canceladas nunca são tocadas.',
+  })
+  @ApiResponse({ status: 200, description: 'Parcelas atualizadas.' })
+  @ApiResponse({
+    status: 404,
+    description: 'Transação ou categoria não encontrada.',
+  })
   updateSeries(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -68,6 +122,13 @@ export class TransactionsController {
   }
 
   @Patch(':id/pay')
+  @ApiOperation({ summary: 'Marca uma transação PENDING como paga' })
+  @ApiResponse({ status: 200, description: 'Transação marcada como PAID.' })
+  @ApiResponse({ status: 404, description: 'Transação não encontrada.' })
+  @ApiResponse({
+    status: 400,
+    description: 'Só é possível marcar como paga uma transação PENDING.',
+  })
   markPaid(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -77,6 +138,13 @@ export class TransactionsController {
   }
 
   @Patch(':id/cancel')
+  @ApiOperation({ summary: 'Cancela uma transação' })
+  @ApiResponse({ status: 200, description: 'Transação marcada como CANCELED.' })
+  @ApiResponse({ status: 404, description: 'Transação não encontrada.' })
+  @ApiResponse({
+    status: 400,
+    description: 'Não é possível cancelar uma transação já paga.',
+  })
   cancel(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -85,6 +153,13 @@ export class TransactionsController {
   }
 
   @Delete(':id')
+  @ApiOperation({ summary: 'Remove (soft delete) uma transação' })
+  @ApiResponse({ status: 200, description: 'Transação removida.' })
+  @ApiResponse({ status: 404, description: 'Transação não encontrada.' })
+  @ApiResponse({
+    status: 400,
+    description: 'Não é possível excluir uma transação já paga.',
+  })
   remove(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,

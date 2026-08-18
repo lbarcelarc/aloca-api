@@ -8,6 +8,13 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
@@ -15,12 +22,33 @@ import { FixedIncomeService } from './fixed-income.service';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { RedeemApplicationDto } from './dto/redeem-application.dto';
 
+const REDEMPTION_RESULT_EXAMPLE = {
+  daysElapsed: 800,
+  grossYield: '3237.20',
+  grossValue: '13237.20',
+  iofRate: '0',
+  iofWithheld: '0.00',
+  irRate: '15',
+  irWithheld: '485.58',
+  netValue: '12751.62',
+};
+
+@ApiTags('fixed-income')
+@ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)
 @Controller('fixed-income/applications')
 export class FixedIncomeController {
   constructor(private readonly fixedIncomeService: FixedIncomeService) {}
 
   @Post()
+  @ApiOperation({
+    summary: 'Cadastra uma aplicação de renda fixa (CDB/LCI/LCA)',
+  })
+  @ApiOkResponse({ description: 'Aplicação criada com status ATIVA.' })
+  @ApiResponse({
+    status: 404,
+    description: 'Corretora/custodiante não encontrada.',
+  })
   create(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateApplicationDto,
@@ -29,11 +57,16 @@ export class FixedIncomeController {
   }
 
   @Get()
+  @ApiOperation({ summary: 'Lista as aplicações de renda fixa do usuário' })
+  @ApiOkResponse({ description: 'Lista de aplicações, mais recente primeiro.' })
   findAll(@CurrentUser() user: AuthenticatedUser) {
     return this.fixedIncomeService.findAll(user.userId);
   }
 
   @Get(':id')
+  @ApiOperation({ summary: 'Busca uma aplicação pelo id' })
+  @ApiOkResponse({ description: 'Aplicação encontrada.' })
+  @ApiResponse({ status: 404, description: 'Aplicação não encontrada.' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -42,6 +75,19 @@ export class FixedIncomeController {
   }
 
   @Post(':id/simulate-redemption')
+  @ApiOperation({
+    summary: 'Simula o resgate numa data — não persiste nada',
+    description:
+      'Rendimento bruto (juros compostos) -> IOF regressivo (só CDB, só dentro de 30 dias) -> base do IR já líquida de IOF -> IR pela tabela regressiva -> valor líquido. LCI/LCA saem isentas de IOF e IR.',
+  })
+  @ApiOkResponse({
+    description: 'Resultado do cálculo, sem alterar a aplicação.',
+    schema: { example: REDEMPTION_RESULT_EXAMPLE },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Data de resgate anterior ou igual à data de aplicação.',
+  })
   simulateRedemption(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -51,6 +97,17 @@ export class FixedIncomeController {
   }
 
   @Post(':id/redeem')
+  @ApiOperation({
+    summary:
+      'Registra o resgate: persiste os valores calculados e muda o status para RESGATADA',
+  })
+  @ApiOkResponse({
+    description: 'Aplicação atualizada com os valores do resgate.',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Aplicação já resgatada, ou data de resgate inválida.',
+  })
   redeem(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -60,6 +117,14 @@ export class FixedIncomeController {
   }
 
   @Delete(':id')
+  @ApiOperation({
+    summary: 'Remove (soft delete) uma aplicação ainda não resgatada',
+  })
+  @ApiOkResponse({ description: 'Aplicação removida.' })
+  @ApiResponse({
+    status: 400,
+    description: 'Não é possível excluir uma aplicação já resgatada.',
+  })
   remove(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,

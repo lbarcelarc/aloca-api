@@ -1,21 +1,35 @@
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsDateString, IsEnum, IsOptional, IsUUID } from 'class-validator';
 import { TransactionType } from '../entities/category.entity';
 import { TransactionStatus } from '../entities/transaction.entity';
 
 export class FindTransactionsQueryDto {
-  /** Filtra por mês de competência (qualquer dia do mês desejado). */
+  @ApiPropertyOptional({
+    example: '2026-08-01',
+    description:
+      'Filtra por mês de competência (qualquer dia do mês desejado).',
+  })
   @IsOptional()
   @IsDateString()
   month?: string;
 
+  @ApiPropertyOptional({
+    enum: TransactionStatus,
+    example: TransactionStatus.PENDING,
+  })
   @IsOptional()
   @IsEnum(TransactionStatus)
   status?: TransactionStatus;
 
+  @ApiPropertyOptional({
+    enum: TransactionType,
+    example: TransactionType.EXPENSE,
+  })
   @IsOptional()
   @IsEnum(TransactionType)
   type?: TransactionType;
 
+  @ApiPropertyOptional({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
   @IsOptional()
   @IsUUID()
   categoryId?: string;

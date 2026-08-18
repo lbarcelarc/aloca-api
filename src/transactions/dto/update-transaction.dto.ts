@@ -1,3 +1,4 @@
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsDateString,
   IsOptional,
@@ -11,25 +12,33 @@ const MONEY_REGEX = /^\d{1,16}(\.\d{1,2})?$/;
 
 /** Edição de uma única parcela/transação. Bloqueada se já estiver PAID ou CANCELED. */
 export class UpdateTransactionDto {
+  @ApiPropertyOptional({ example: 'Compra do mês (ajustada)', maxLength: 160 })
   @IsOptional()
   @IsString()
   @MaxLength(160)
   description?: string;
 
+  @ApiPropertyOptional({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
   @IsOptional()
   @IsUUID()
   categoryId?: string;
 
+  @ApiPropertyOptional({ example: '150.00' })
   @IsOptional()
   @Matches(MONEY_REGEX, {
     message: 'amount deve ser um valor monetário válido, ex: "123.45"',
   })
   amount?: string;
 
+  @ApiPropertyOptional({ example: '2026-08-15' })
   @IsOptional()
   @IsDateString()
   dueDate?: string;
 
+  @ApiPropertyOptional({
+    example: 'Renegociado com o vendedor',
+    maxLength: 500,
+  })
   @IsOptional()
   @IsString()
   @MaxLength(500)
