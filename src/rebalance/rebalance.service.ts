@@ -107,7 +107,9 @@ export class RebalanceService {
     // N+1 e cobre o caso de o ativo ter gap positivo mas nenhuma posição atual
     const targetedAssets =
       assetTargetIds.size > 0
-        ? await this.assets.find({ where: { id: In([...assetTargetIds]) } })
+        ? await this.assets.find({
+            where: { id: In([...assetTargetIds]), userId },
+          })
         : [];
     const assetById = new Map(targetedAssets.map((a) => [a.id, a]));
 
