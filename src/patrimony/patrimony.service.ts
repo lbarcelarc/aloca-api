@@ -61,6 +61,37 @@ export class PatrimonyService {
     return positionsValue.plus(fixedIncomeValue);
   }
 
+  /** Patrimônio lastreado numa corretora/custodiante específico (posições + renda fixa daquele custodiante). */
+  async getTotalByCustodian(
+    userId: string,
+    custodianId: string,
+  ): Promise<Decimal> {
+    const [positions, applications] = await Promise.all([
+      this.portfolioService.listPositions(userId, false),
+      this.fixedIncomeApplications.find({
+        where: { userId, custodianId, status: FixedIncomeStatus.ATIVA },
+      }),
+    ]);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const positionsValue = positions
+      .filter((p) => p.custodian.id === custodianId)
+      .reduce((acc, p) => acc.plus(p.totalCost), new Decimal(0));
+
+    const fixedIncomeValue = applications.reduce((acc, app) => {
+      const result = calculateRedemption({
+        paperType: app.paperType,
+        principal: app.principal,
+        contractedRate: app.contractedRate,
+        applicationDate: app.applicationDate,
+        redemptionDate: today,
+      });
+      return acc.plus(result.grossValue);
+    }, new Decimal(0));
+
+    return positionsValue.plus(fixedIncomeValue);
+  }
+
   async getCompositionByClass(userId: string): Promise<CompositionEntry[]> {
     const [positions, fixedIncomeValue] = await Promise.all([
       this.portfolioService.listPositions(userId, false),

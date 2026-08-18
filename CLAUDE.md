@@ -13,11 +13,45 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 ## Stack
 
 - NestJS + TypeScript
-- TypeORM + PostgreSQL (hospedado no Neon)
+- TypeORM + PostgreSQL (hospedado no Neon), migrations explícitas (synchronize: false)
 - Redis (Upstash) via BullMQ para cache de cotações e filas com rate limit
 - class-validator + class-transformer em todos os DTOs
-- Decimal.js (ou biblioteca equivalente de ponto fixo) para todo valor monetário
+- Decimal.js para todo valor monetário (exceção documentada: Monte Carlo usa `number`
+  nativo por performance — ver nota em `projection/`, não é ledger contábil)
+- Swagger (@nestjs/swagger) em `/api/docs`, obrigatório em todo endpoint novo
+- Groq (openai/gpt-oss-20b) como único provedor de LLM em `ai-insights`
 - Jest para testes unitários
+
+## Estado atual do projeto (atualizado em 18/08/2026)
+
+Fases 1 a 5 completas e commitadas em `origin/main`: fundação (auth e-mail/senha,
+transações, orçamento), carteira (assets/custodians/operations/portfolio), fiscal
+completo (ações, cripto, renda fixa, relatório consolidado), rebalanceamento, projeção
+patrimonial + Monte Carlo + AI Insights. Fase 6a (goals) implementada, ainda não
+commitada. 241 testes passando.
+
+**Lacunas confirmadas por diagnóstico (não assumir, checar de novo se depender disso):**
+
+- Não existe entity `Account`/carteira separada — hoje "corretora" é modelada só como
+  `Custodian` (módulo `operations`). "Múltiplas contas" (Fase 6b) é conceito novo, não
+  uma extensão de algo existente.
+- Não existe audit log em nenhum módulo.
+- Não existe nenhuma infraestrutura de e-mail/notificação (nem dependência, nem stub).
+
+## Roadmap — Fase 6 (em andamento)
+
+- **6a — Metas financeiras (goals):** implementada. Meta lê o valor acumulado de uma
+  fonte (`PATRIMONIO_TOTAL`, `CLASSE_ATIVO`, `CUSTODIANTE` via `PatrimonyService`, ou
+  `MANUAL` para dinheiro não modelado) — nunca por relançamento manual de aporte.
+  `EM_ANDAMENTO -> ATINGIDA` é promovido na própria leitura e congela `achievedAt` +
+  `achievedAmount`; meta atingida não consulta mais a fonte, então nunca "desatinge".
+- **6b — Múltiplas contas/carteiras:** estrutural, exige desenho de entity nova.
+- **6c — Auditoria:** log de edição, priorizar módulos fiscal/portfolio.
+- **6d — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
+  projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
+
+Depois da Fase 6: iniciar o frontend (`aloca-web`, Angular), hoje sem nenhum código
+ainda.
 
 ## Organização de módulos (por domínio)
 
@@ -34,7 +68,7 @@ src/
 ├── tax/              # apuração de IR — módulo mais delicado do projeto
 ├── rebalance/         # motor de recomendação de compra
 ├── projection/        # juros compostos + Monte Carlo
-├── ai-insights/       # integração com LLM (Gemini/Groq)
+├── ai-insights/       # integração com LLM (Groq — gpt-oss-20b)
 ├── market-data/       # CRON de cotação, integração com Redis
 └── common/            # interceptors, pipes, decorators compartilhados
 ```
