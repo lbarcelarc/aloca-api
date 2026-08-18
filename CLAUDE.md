@@ -333,11 +333,44 @@ logo após `npm error code EUSAGE`.
 | `The npm ci command can only install with an existing package-lock.json…` | O npm rodou **onde o lock não está** — quase sempre Root Directory apontando para subpasta |
 | `…package.json and package-lock.json… are in sync` + `Missing: X from lock file` | Lock dessincronizado: rodar `npm install` e commitar o lock |
 | A mesma da primeira, mas o comando tinha `--include dev` | Espaço em vez de `=`: o npm lê `dev` como nome de pacote |
+| `Missing: @emnapi/... from lock file` (ou outro pacote transitivo) | **Lock gerado por npm de major diferente da do deploy** — ver abaixo |
 
-Verificado em 18/08/2026: o lock está commitado em `origin/main` (406 KB,
-`lockfileVersion: 3`), em sincronia (`npm ci --dry-run` limpo em clone novo) e com os
-binários de Linux presentes. Ou seja, se o build falhar por EUSAGE, o problema está na
-configuração do serviço, não no repositório.
+### O lock precisa ser gerado com npm 10, não com o npm da máquina
+
+Aconteceu em 18/08/2026 e custou várias tentativas de deploy: o build falhava com
+`Missing: @emnapi/core@1.11.3 from lock file`. A aparência era de problema de
+plataforma (lock feito no macOS, deploy no Linux), mas **não era**: com npm 10 o mesmo
+lock falha no macOS também, e com npm 11 ele passa até simulando Linux
+(`npm ci --dry-run --os=linux --cpu=x64`). A variável era a **major do npm**.
+
+O `.node-version` fixa Node 22, que traz npm 10; a máquina de desenvolvimento está em
+Node 25 / npm 11. As duas majors montam árvores diferentes para dependências opcionais
+aninhadas: o npm 11 deixa `@emnapi/*` aninhado sob
+`@unrs/resolver-binding-wasm32-wasi`, enquanto o npm 10 também espera as entradas
+içadas na raiz. Lock gerado pelo npm 11 não tem essas entradas; o npm 10 pede e falha.
+
+A cadeia é toda de desenvolvimento: `jest` → `jest-resolve` → `unrs-resolver` →
+`@unrs/resolver-binding-wasm32-wasi` → `@emnapi/*`. Não dá para resolver na origem sem
+trocar o Jest, e o custo disso é desproporcional.
+
+**Regra:** mexeu em dependência, regenere e verifique o lock com a major do deploy:
+
+```
+npm run lock:regen    # npx npm@10 install --package-lock-only
+npm run lock:verify   # npx npm@10 ci --dry-run --os=linux --cpu=x64
+```
+
+`lock:verify` reproduz exatamente o ambiente do Render e é o teste que faltava: falha
+localmente em segundos, em vez de falhar no deploy. O lock gerado pelo npm 10 funciona
+nas quatro combinações (npm 10 e 11, macOS e Linux) — o contrário não é verdade, e é por
+isso que a geração é fixada na major mais antiga.
+
+Alternativa durável, se um dia incomodar: usar Node 22 também no desenvolvimento, o que
+elimina a divergência na raiz.
+
+Verificado em 18/08/2026: o lock está commitado em `origin/main`, em sincronia nas
+quatro combinações, e `npm ci` + `npm run build` + suíte completa passam em clone limpo
+no macOS.
 
 ### DÍVIDA ABERTA — fechar o Swagger em produção
 

@@ -29,7 +29,9 @@
     "migration:revert": "npm run typeorm -- migration:revert",
     "migration:run:prod": "npm run typeorm:prod -- migration:run",
     "migration:show:prod": "npm run typeorm:prod -- migration:show",
-    "start:render": "npm run migration:run:prod && npm run start:prod"
+    "start:render": "npm run migration:run:prod && npm run start:prod",
+    "lock:regen": "npx -y npm@10 install --package-lock-only",
+    "lock:verify": "npx -y npm@10 ci --dry-run --os=linux --cpu=x64"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
