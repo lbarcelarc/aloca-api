@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
+import Decimal from 'decimal.js';
 import { Wallet } from './entities/wallet.entity';
 import { PositionWalletAssignment } from './entities/position-wallet-assignment.entity';
 import {
@@ -15,6 +16,7 @@ import {
 import { CreateWalletDto } from './dto/create-wallet.dto';
 import { UpdateWalletDto } from './dto/update-wallet.dto';
 import { TransferPositionDto } from './dto/transfer-position.dto';
+import { PatrimonyService } from '../patrimony/patrimony.service';
 
 export const DEFAULT_WALLET_NAME = 'Principal';
 
@@ -27,6 +29,13 @@ export class WalletsService {
     private readonly assignments: Repository<PositionWalletAssignment>,
     @InjectRepository(FixedIncomeApplication)
     private readonly fixedIncomeApplications: Repository<FixedIncomeApplication>,
+    /**
+     * Dependência simples, sem `forwardRef`: Patrimony não conhece este
+     * service. Ele lê a tabela de atribuições direto e aplica a lente de
+     * carteira sobre posições já calculadas (wallet-lens.util.ts), o que
+     * mantém o grafo Wallets → Patrimony → Portfolio acíclico.
+     */
+    private readonly patrimonyService: PatrimonyService,
   ) {}
 
   /**
@@ -58,11 +67,29 @@ export class WalletsService {
     return this.wallets.save(wallet);
   }
 
-  findAll(userId: string): Promise<Wallet[]> {
-    return this.wallets.find({
+  /**
+   * `includeTotals` é opcional de propósito. Sem ele, isto é um SELECT numa
+   * tabela pequena; com ele, cada chamada replaya o ledger inteiro para
+   * reconstruir as posições. Boa parte dos consumidores quer só os nomes das
+   * carteiras (seletor de carteira no cadastro de renda fixa, lista de
+   * destino da transferência) e não deve pagar por esse sweep.
+   *
+   * Quando pedido, carteira sem conteúdo vem com `0.00`, não com o campo
+   * ausente: o front distingue "carteira vazia" de "total não pedido".
+   */
+  async findAll(userId: string, includeTotals = false): Promise<Wallet[]> {
+    const wallets = await this.wallets.find({
       where: { userId },
       order: { isDefault: 'DESC', createdAt: 'ASC' },
     });
+
+    if (!includeTotals) return wallets;
+
+    const totals = await this.patrimonyService.getTotalsByWallet(userId);
+    for (const wallet of wallets) {
+      wallet.totalValue = totals.get(wallet.id) ?? new Decimal(0);
+    }
+    return wallets;
   }
 
   async findOne(userId: string, id: string): Promise<Wallet> {

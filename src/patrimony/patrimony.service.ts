@@ -10,7 +10,11 @@ import {
 import { calculateRedemption } from '../fixed-income/utils/redemption-calculator.util';
 import { PortfolioService } from '../portfolio/portfolio.service';
 import { PositionWalletAssignment } from '../wallets/entities/position-wallet-assignment.entity';
-import { positionsInWallet } from '../wallets/utils/wallet-lens.util';
+import {
+  pairKey,
+  positionsInWallet,
+  walletIdByPair,
+} from '../wallets/utils/wallet-lens.util';
 
 export interface CompositionEntry {
   assetClass: AssetClass;
@@ -94,6 +98,59 @@ export class PatrimonyService {
     );
 
     return positionsValue.plus(this.sumFixedIncomeAtModelPrice(applications));
+  }
+
+  /**
+   * Patrimônio de TODAS as carteiras de uma vez, para a listagem.
+   *
+   * Não é um laço sobre `getTotalByWallet`, e a diferença não é a que
+   * parece à primeira vista. O replay do ledger acontece uma vez por
+   * posição em qualquer um dos dois caminhos — cada par (ativo,
+   * custodiante) pertence a exatamente uma carteira, então nenhuma
+   * posição é recalculada. O que o passe único evita são as queries
+   * repetidas de contorno: `listPositions` levanta os pares do usuário
+   * inteiro antes de filtrar por carteira, e cada chamada refaz também a
+   * leitura das atribuições e das aplicações. No laço isso custa
+   * `3N + 3P` queries para N carteiras e P posições; aqui, `3 + 3P`.
+   *
+   * Carteira sem conteúdo não aparece no mapa — quem chama decide se isso
+   * vira zero na resposta.
+   */
+  async getTotalsByWallet(userId: string): Promise<Map<string, Decimal>> {
+    const [positions, assignments, applications] = await Promise.all([
+      this.portfolioService.listPositions(userId, false),
+      this.assignments.find({ where: { userId } }),
+      this.fixedIncomeApplications.find({
+        where: { userId, status: FixedIncomeStatus.ATIVA },
+      }),
+    ]);
+
+    const walletByPair = walletIdByPair(assignments);
+
+    const totals = new Map<string, Decimal>();
+    const add = (walletId: string, value: Decimal) => {
+      totals.set(
+        walletId,
+        (totals.get(walletId) ?? new Decimal(0)).plus(value),
+      );
+    };
+
+    for (const position of positions) {
+      const walletId = walletByPair.get(
+        pairKey(position.asset.id, position.custodian.id),
+      );
+      // Posição sem atribuição não existe pelo desenho da 6b (toda operation
+      // passa por ensureAssignment), mas somá-la a uma carteira arbitrária
+      // seria pior do que deixá-la fora de um total organizacional.
+      if (!walletId) continue;
+      add(walletId, position.totalCost);
+    }
+
+    for (const application of applications) {
+      add(application.walletId, this.sumFixedIncomeAtModelPrice([application]));
+    }
+
+    return totals;
   }
 
   /** Patrimônio lastreado numa corretora/custodiante específico (posições + renda fixa daquele custodiante). */

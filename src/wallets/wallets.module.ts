@@ -5,6 +5,7 @@ import { PositionWalletAssignment } from './entities/position-wallet-assignment.
 import { FixedIncomeApplication } from '../fixed-income/entities/fixed-income-application.entity';
 import { WalletsService } from './wallets.service';
 import { WalletsController } from './wallets.controller';
+import { PatrimonyModule } from '../patrimony/patrimony.module';
 
 @Module({
   imports: [
@@ -13,6 +14,8 @@ import { WalletsController } from './wallets.controller';
       PositionWalletAssignment,
       FixedIncomeApplication,
     ]),
+    // Só para o total por carteira em GET /wallets?includeTotals=true.
+    PatrimonyModule,
   ],
   providers: [WalletsService],
   controllers: [WalletsController],

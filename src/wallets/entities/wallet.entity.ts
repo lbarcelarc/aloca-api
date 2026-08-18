@@ -9,7 +9,12 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import Decimal from 'decimal.js';
 import { User } from '../../users/entities/user.entity';
+import {
+  MONEY_SCALE,
+  ResponseScale,
+} from '../../common/serialization/response-scale.decorator';
 
 /**
  * Carteira = pote com saldo exclusivo, para separar patrimônio por intenção
@@ -73,4 +78,22 @@ export class Wallet {
   /** Soft delete apenas — atribuições e aplicações referenciam a carteira. */
   @DeleteDateColumn({ type: 'timestamptz' })
   deletedAt: Date | null;
+
+  /**
+   * Patrimônio da carteira. NÃO é coluna: é calculado sob demanda e só vem
+   * preenchido em `GET /wallets?includeTotals=true` — nas demais leituras a
+   * propriedade fica `undefined` e nem aparece na resposta.
+   *
+   * `@ResponseScale` está aqui porque o resolvedor de escala procura primeiro
+   * a declaração e só depois o metadata da coluna; sem coluna, sem a
+   * declaração o valor cairia no default de dinheiro por acaso, e não por
+   * decisão. Declarado junto do campo, evita também a duplicação de uma
+   * classe de view que derivaria da entity com o tempo.
+   *
+   * Base do valor: a mesma de `PatrimonyService.getTotalByWallet` — posições
+   * a CUSTO e renda fixa a mercado-modelo. É base mista, igual à do
+   * `totalPatrimony`; a ressalva está no Swagger do endpoint.
+   */
+  @ResponseScale(MONEY_SCALE)
+  totalValue?: Decimal;
 }

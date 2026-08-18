@@ -24,6 +24,7 @@ import { WalletsService } from './wallets.service';
 import { CreateWalletDto } from './dto/create-wallet.dto';
 import { UpdateWalletDto } from './dto/update-wallet.dto';
 import { TransferPositionDto } from './dto/transfer-position.dto';
+import { FindWalletsQueryDto } from './dto/find-wallets-query.dto';
 
 @ApiTags('wallets')
 @ApiBearerAuth('access-token')
@@ -50,11 +51,24 @@ export class WalletsController {
   @Get()
   @ApiOperation({
     summary: 'Lista as carteiras do usuário',
-    description: 'A carteira Principal vem primeiro.',
+    description:
+      'A carteira Principal vem primeiro. Com "includeTotals=true", cada carteira traz "totalValue" — o patrimônio dela, com posições a CUSTO (não a mercado) e renda fixa a valor de mercado-modelo (juros compostos até hoje). É a mesma base mista do "totalPatrimony" do /ai-insights/summary. Carteira sem conteúdo vem com "0.00".',
+  })
+  @ApiQuery({
+    name: 'includeTotals',
+    required: false,
+    description:
+      'Quando "true", inclui o patrimônio de cada carteira. Custa um replay do ledger — pedir só quando o total for exibido.',
   })
   @ApiResponse({ status: 200, description: 'Lista de carteiras.' })
-  findAll(@CurrentUser() user: AuthenticatedUser) {
-    return this.walletsService.findAll(user.userId);
+  findAll(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: FindWalletsQueryDto,
+  ) {
+    return this.walletsService.findAll(
+      user.userId,
+      query.includeTotals === 'true',
+    );
   }
 
   @Get('assignments')

@@ -8,10 +8,12 @@ import {
 import { WalletsService } from './wallets.service';
 import { Wallet } from './entities/wallet.entity';
 import { PositionWalletAssignment } from './entities/position-wallet-assignment.entity';
+import Decimal from 'decimal.js';
 import {
   FixedIncomeApplication,
   FixedIncomeStatus,
 } from '../fixed-income/entities/fixed-income-application.entity';
+import { PatrimonyService } from '../patrimony/patrimony.service';
 
 function wallet(partial: Partial<Wallet> = {}): Wallet {
   return {
@@ -43,6 +45,7 @@ describe('WalletsService', () => {
     count: jest.Mock;
   };
   let fixedIncomeRepo: { count: jest.Mock };
+  let patrimonyService: { getTotalsByWallet: jest.Mock };
 
   const userId = 'user-1';
 
@@ -65,6 +68,9 @@ describe('WalletsService', () => {
       count: jest.fn().mockResolvedValue(0),
     };
     fixedIncomeRepo = { count: jest.fn().mockResolvedValue(0) };
+    patrimonyService = {
+      getTotalsByWallet: jest.fn().mockResolvedValue(new Map()),
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -78,10 +84,69 @@ describe('WalletsService', () => {
           provide: getRepositoryToken(FixedIncomeApplication),
           useValue: fixedIncomeRepo,
         },
+        { provide: PatrimonyService, useValue: patrimonyService },
       ],
     }).compile();
 
     service = moduleRef.get(WalletsService);
+  });
+
+  describe('findAll', () => {
+    it('não calcula patrimônio quando os totais não são pedidos', async () => {
+      walletsRepo.find.mockResolvedValue([wallet()]);
+
+      const wallets = await service.findAll(userId);
+
+      // O caminho barato precisa continuar barato: é ele que serve o seletor
+      // de carteira do cadastro e a lista de destino da transferência.
+      expect(patrimonyService.getTotalsByWallet).not.toHaveBeenCalled();
+      expect(wallets[0].totalValue).toBeUndefined();
+    });
+
+    it('preenche o total de cada carteira quando pedido', async () => {
+      walletsRepo.find.mockResolvedValue([
+        wallet({ id: 'wallet-1' }),
+        wallet({ id: 'wallet-2', name: 'Aposentadoria' }),
+      ]);
+      patrimonyService.getTotalsByWallet.mockResolvedValue(
+        new Map([
+          ['wallet-1', new Decimal('3805.00')],
+          ['wallet-2', new Decimal('12000.50')],
+        ]),
+      );
+
+      const wallets = await service.findAll(userId, true);
+
+      expect(patrimonyService.getTotalsByWallet).toHaveBeenCalledTimes(1);
+      expect(wallets[0].totalValue!.toFixed(2)).toBe('3805.00');
+      expect(wallets[1].totalValue!.toFixed(2)).toBe('12000.50');
+    });
+
+    it('carteira sem conteúdo vem com zero, não com o campo ausente', async () => {
+      // O front precisa distinguir "carteira vazia" de "total não pedido".
+      walletsRepo.find.mockResolvedValue([wallet({ id: 'wallet-vazia' })]);
+      patrimonyService.getTotalsByWallet.mockResolvedValue(new Map());
+
+      const [carteira] = await service.findAll(userId, true);
+
+      expect(carteira.totalValue).toBeDefined();
+      expect(carteira.totalValue!.toFixed(2)).toBe('0.00');
+    });
+
+    it('um total por carteira: o patrimônio de uma não vaza para a outra', async () => {
+      walletsRepo.find.mockResolvedValue([
+        wallet({ id: 'wallet-1' }),
+        wallet({ id: 'wallet-2' }),
+      ]);
+      patrimonyService.getTotalsByWallet.mockResolvedValue(
+        new Map([['wallet-1', new Decimal('1000.00')]]),
+      );
+
+      const wallets = await service.findAll(userId, true);
+
+      expect(wallets[0].totalValue!.toFixed(2)).toBe('1000.00');
+      expect(wallets[1].totalValue!.toFixed(2)).toBe('0.00');
+    });
   });
 
   describe('remove', () => {

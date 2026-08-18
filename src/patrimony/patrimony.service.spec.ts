@@ -141,6 +141,133 @@ describe('PatrimonyService', () => {
     expect(rendaFixaEntry!.percentage).toBe('100.00');
   });
 
+  describe('getTotalsByWallet', () => {
+    const petr = asset({ id: 'petr', class: AssetClass.ACAO });
+    const btc = asset({ id: 'btc', class: AssetClass.CRIPTO });
+
+    function assignment(
+      assetId: string,
+      custodianId: string,
+      walletId: string,
+    ) {
+      return { assetId, custodianId, walletId };
+    }
+
+    function application(walletId: string, principal: string) {
+      return {
+        id: `app-${walletId}`,
+        walletId,
+        paperType: FixedIncomePaperType.CDB,
+        indexType: FixedIncomeIndexType.PREFIXADO,
+        contractedRate: dec('1.00'),
+        principal: dec(principal),
+        applicationDate: '2025-01-01',
+        status: FixedIncomeStatus.ATIVA,
+      } as FixedIncomeApplication;
+    }
+
+    it('agrupa o custo das posições pela carteira de cada par', async () => {
+      portfolioService.listPositions.mockResolvedValue([
+        position({
+          asset: petr,
+          custodian: { id: 'cor-a' } as Custodian,
+          totalCost: dec('3805.00'),
+        }),
+        position({
+          asset: btc,
+          custodian: { id: 'cor-a' } as Custodian,
+          totalCost: dec('10000.00'),
+        }),
+      ]);
+      assignmentsRepo.find.mockResolvedValue([
+        assignment('petr', 'cor-a', 'w1'),
+        assignment('btc', 'cor-a', 'w2'),
+      ]);
+
+      const totals = await service.getTotalsByWallet(userId);
+
+      expect(totals.get('w1')!.toFixed(2)).toBe('3805.00');
+      expect(totals.get('w2')!.toFixed(2)).toBe('10000.00');
+    });
+
+    it('o mesmo ativo em duas corretoras conta na carteira de cada posição', async () => {
+      // Duas posições distintas do mesmo ativo, em carteiras diferentes: é o
+      // invariante do par (ativo + custodiante) que torna isso possível.
+      portfolioService.listPositions.mockResolvedValue([
+        position({
+          asset: petr,
+          custodian: { id: 'cor-a' } as Custodian,
+          totalCost: dec('3805.00'),
+        }),
+        position({
+          asset: petr,
+          custodian: { id: 'cor-b' } as Custodian,
+          totalCost: dec('2000.00'),
+        }),
+      ]);
+      assignmentsRepo.find.mockResolvedValue([
+        assignment('petr', 'cor-a', 'w1'),
+        assignment('petr', 'cor-b', 'w2'),
+      ]);
+
+      const totals = await service.getTotalsByWallet(userId);
+
+      expect(totals.get('w1')!.toFixed(2)).toBe('3805.00');
+      expect(totals.get('w2')!.toFixed(2)).toBe('2000.00');
+    });
+
+    it('soma renda fixa ativa na carteira da própria aplicação', async () => {
+      fixedIncomeRepo.find.mockResolvedValue([application('w2', '1000.00')]);
+
+      const totals = await service.getTotalsByWallet(userId);
+
+      expect(totals.has('w1')).toBe(false);
+      // Renda fixa entra a mercado-modelo: principal + rendimento até hoje.
+      expect(totals.get('w2')!.greaterThan(1000)).toBe(true);
+    });
+
+    it('só considera aplicação ATIVA, como o resto do serviço', async () => {
+      await service.getTotalsByWallet(userId);
+
+      expect(fixedIncomeRepo.find).toHaveBeenCalledWith({
+        where: { userId, status: FixedIncomeStatus.ATIVA },
+      });
+    });
+
+    it('faz um passe único, não uma leitura por carteira', async () => {
+      assignmentsRepo.find.mockResolvedValue([
+        assignment('petr', 'cor-a', 'w1'),
+        assignment('btc', 'cor-a', 'w2'),
+      ]);
+
+      await service.getTotalsByWallet(userId);
+
+      // Sem walletId: as posições são levantadas uma vez e agrupadas aqui.
+      expect(portfolioService.listPositions).toHaveBeenCalledTimes(1);
+      expect(portfolioService.listPositions).toHaveBeenCalledWith(
+        userId,
+        false,
+      );
+      expect(assignmentsRepo.find).toHaveBeenCalledTimes(1);
+      expect(fixedIncomeRepo.find).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignora posição sem atribuição em vez de somá-la a uma carteira arbitrária', async () => {
+      portfolioService.listPositions.mockResolvedValue([
+        position({
+          asset: petr,
+          custodian: { id: 'cor-z' } as Custodian,
+          totalCost: dec('999.00'),
+        }),
+      ]);
+      assignmentsRepo.find.mockResolvedValue([]);
+
+      const totals = await service.getTotalsByWallet(userId);
+
+      expect(totals.size).toBe(0);
+    });
+  });
+
   it('getTotalByCustodian conta só as posições daquele custodiante', async () => {
     portfolioService.listPositions.mockResolvedValue([
       position({
