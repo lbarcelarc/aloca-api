@@ -2,8 +2,8 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import Decimal from 'decimal.js';
 import { PortfolioService } from '../portfolio/portfolio.service';
-import { WalletsService } from './wallets.service';
 import { PositionWalletAssignment } from './entities/position-wallet-assignment.entity';
+import { positionsInWallet } from './utils/wallet-lens.util';
 import {
   Operation,
   OperationType,
@@ -92,7 +92,6 @@ function assignment(
 describe('Isolamento entre carteira e cálculo de posição', () => {
   let portfolio: PortfolioService;
   let operationsRepo: { find: jest.Mock; createQueryBuilder: jest.Mock };
-  let walletsService: { listAssignments: jest.Mock };
 
   const userId = 'user-1';
 
@@ -113,7 +112,6 @@ describe('Isolamento entre carteira e cálculo de posição', () => {
         ]),
       })),
     };
-    walletsService = { listAssignments: jest.fn().mockResolvedValue([]) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -138,25 +136,22 @@ describe('Isolamento entre carteira e cálculo de posição', () => {
               ),
           },
         },
-        { provide: WalletsService, useValue: walletsService },
       ],
     }).compile();
 
     portfolio = moduleRef.get(PortfolioService);
   });
 
-  it('venda não fragmenta o preço médio, e a carteira não participa do cálculo', async () => {
-    walletsService.listAssignments.mockResolvedValue([
-      assignment('petr4', 'xp', 'wallet-A'),
-    ]);
-
-    const [xp] = await portfolio.listPositions(userId, false, 'wallet-A');
+  it('venda não fragmenta o preço médio, e o cálculo não conhece carteira', async () => {
+    const [xp] = await portfolio.listPositions(userId, false);
 
     expect(xp.quantity.toFixed(0)).toBe('170');
     expect(xp.avgPrice.toFixed(2)).toBe('15.00');
 
     // As operations do par foram lidas SEM qualquer filtro de carteira: o
-    // cálculo de posição não conhece o eixo carteira.
+    // cálculo de posição não conhece o eixo carteira. Depois de 18/08/2026
+    // isso é estrutural, não disciplina: PortfolioService não recebe mais
+    // walletId nem depende de WalletsService.
     const chamadas = operationsRepo.find.mock.calls as Array<
       [{ where: Record<string, unknown> }]
     >;
@@ -169,16 +164,12 @@ describe('Isolamento entre carteira e cálculo de posição', () => {
     }
   });
 
-  it('filtrar por carteira seleciona posições inteiras, sem alterar preço médio', async () => {
+  it('a lente de carteira seleciona posições inteiras, sem alterar preço médio', async () => {
     const todas = await portfolio.listPositions(userId, false);
-    walletsService.listAssignments.mockResolvedValue([
+
+    const daCarteiraA = positionsInWallet(todas, [
       assignment('petr4', 'xp', 'wallet-A'),
     ]);
-    const daCarteiraA = await portfolio.listPositions(
-      userId,
-      false,
-      'wallet-A',
-    );
 
     expect(todas).toHaveLength(2);
     expect(daCarteiraA).toHaveLength(1);
@@ -195,27 +186,17 @@ describe('Isolamento entre carteira e cálculo de posição', () => {
   });
 
   it('transferir a posição de carteira não altera quantidade nem preço médio', async () => {
-    walletsService.listAssignments.mockResolvedValue([
+    const todas = await portfolio.listPositions(userId, false);
+
+    // Transferência = a MESMA posição passa a responder pela carteira B.
+    // Nada é recalculado: muda apenas a linha de atribuição.
+    const [antes] = positionsInWallet(todas, [
       assignment('petr4', 'xp', 'wallet-A'),
     ]);
-    const [antes] = await portfolio.listPositions(userId, false, 'wallet-A');
-
-    // Transferência = a mesma posição passa a responder pela carteira B.
-    walletsService.listAssignments.mockImplementation(
-      (_userId: string, walletId?: string) =>
-        Promise.resolve(
-          walletId === 'wallet-B'
-            ? [assignment('petr4', 'xp', 'wallet-B')]
-            : [],
-        ),
-    );
-
-    const naCarteiraAntiga = await portfolio.listPositions(
-      userId,
-      false,
-      'wallet-A',
-    );
-    const [depois] = await portfolio.listPositions(userId, false, 'wallet-B');
+    const naCarteiraAntiga = positionsInWallet(todas, []);
+    const [depois] = positionsInWallet(todas, [
+      assignment('petr4', 'xp', 'wallet-B'),
+    ]);
 
     expect(naCarteiraAntiga).toHaveLength(0);
     expect(depois.quantity.toFixed(0)).toBe(antes.quantity.toFixed(0));
@@ -224,17 +205,14 @@ describe('Isolamento entre carteira e cálculo de posição', () => {
   });
 
   it('a mesma posição nunca aparece em duas carteiras', async () => {
-    walletsService.listAssignments.mockImplementation(
-      (_userId: string, walletId?: string) =>
-        Promise.resolve(
-          walletId === 'wallet-A'
-            ? [assignment('petr4', 'xp', 'wallet-A')]
-            : [assignment('petr4', 'rico', 'wallet-B')],
-        ),
-    );
+    const todas = await portfolio.listPositions(userId, false);
 
-    const carteiraA = await portfolio.listPositions(userId, false, 'wallet-A');
-    const carteiraB = await portfolio.listPositions(userId, false, 'wallet-B');
+    const carteiraA = positionsInWallet(todas, [
+      assignment('petr4', 'xp', 'wallet-A'),
+    ]);
+    const carteiraB = positionsInWallet(todas, [
+      assignment('petr4', 'rico', 'wallet-B'),
+    ]);
 
     const chave = (p: { asset: Asset; custodian: Custodian }) =>
       `${p.asset.id}|${p.custodian.id}`;

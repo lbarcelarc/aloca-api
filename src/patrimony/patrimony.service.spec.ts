@@ -15,6 +15,7 @@ import {
 } from '../portfolio/portfolio.service';
 import { Asset } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
+import { PositionWalletAssignment } from '../wallets/entities/position-wallet-assignment.entity';
 
 const dec = (v: string) => new Decimal(v);
 
@@ -43,12 +44,14 @@ describe('PatrimonyService', () => {
   let service: PatrimonyService;
   let fixedIncomeRepo: { find: jest.Mock };
   let portfolioService: { listPositions: jest.Mock };
+  let assignmentsRepo: { find: jest.Mock };
 
   const userId = 'user-1';
 
   beforeEach(async () => {
     fixedIncomeRepo = { find: jest.fn().mockResolvedValue([]) };
     portfolioService = { listPositions: jest.fn().mockResolvedValue([]) };
+    assignmentsRepo = { find: jest.fn().mockResolvedValue([]) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -58,6 +61,10 @@ describe('PatrimonyService', () => {
           useValue: fixedIncomeRepo,
         },
         { provide: PortfolioService, useValue: portfolioService },
+        {
+          provide: getRepositoryToken(PositionWalletAssignment),
+          useValue: assignmentsRepo,
+        },
       ],
     }).compile();
 

@@ -9,6 +9,8 @@ import {
 } from '../fixed-income/entities/fixed-income-application.entity';
 import { calculateRedemption } from '../fixed-income/utils/redemption-calculator.util';
 import { PortfolioService } from '../portfolio/portfolio.service';
+import { PositionWalletAssignment } from '../wallets/entities/position-wallet-assignment.entity';
+import { positionsInWallet } from '../wallets/utils/wallet-lens.util';
 
 export interface CompositionEntry {
   assetClass: AssetClass;
@@ -27,6 +29,15 @@ export class PatrimonyService {
     @InjectRepository(FixedIncomeApplication)
     private readonly fixedIncomeApplications: Repository<FixedIncomeApplication>,
     private readonly portfolioService: PortfolioService,
+    /**
+     * Repositório, não `WalletsService`: injetar o service criaria o ciclo
+     * Wallets → Patrimony → Wallets, já que a listagem de carteiras pede os
+     * totais daqui. Ler a tabela de atribuições direto mantém o grafo de
+     * módulos sem ciclo e segue o que o próprio WalletsModule já faz com
+     * FixedIncomeApplication.
+     */
+    @InjectRepository(PositionWalletAssignment)
+    private readonly assignments: Repository<PositionWalletAssignment>,
   ) {}
 
   /** Soma "a mercado-modelo" (calculateRedemption com data de hoje, sem persistir) de todas as aplicações ATIVAS. */
@@ -68,14 +79,16 @@ export class PatrimonyService {
    * real duas vezes, porque uma posição pertence a exatamente uma carteira.
    */
   async getTotalByWallet(userId: string, walletId: string): Promise<Decimal> {
-    const [positions, applications] = await Promise.all([
-      this.portfolioService.listPositions(userId, false, walletId),
+    const [positions, assignments, applications] = await Promise.all([
+      this.portfolioService.listPositions(userId, false),
+      this.assignments.find({ where: { userId, walletId } }),
       this.fixedIncomeApplications.find({
         where: { userId, walletId, status: FixedIncomeStatus.ATIVA },
       }),
     ]);
 
-    const positionsValue = positions.reduce(
+    // A lente age sobre as posições JÁ CALCULADAS — ver wallet-lens.util.ts.
+    const positionsValue = positionsInWallet(positions, assignments).reduce(
       (acc, p) => acc.plus(p.totalCost),
       new Decimal(0),
     );
