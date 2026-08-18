@@ -24,17 +24,23 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 
 ## Estado atual do projeto (atualizado em 18/08/2026)
 
-Fases 1 a 5 completas e commitadas em `origin/main`: fundação (auth e-mail/senha,
+Fases 1 a 6a completas e commitadas em `origin/main`: fundação (auth e-mail/senha,
 transações, orçamento), carteira (assets/custodians/operations/portfolio), fiscal
 completo (ações, cripto, renda fixa, relatório consolidado), rebalanceamento, projeção
-patrimonial + Monte Carlo + AI Insights. Fase 6a (goals) implementada, ainda não
-commitada. 241 testes passando.
+patrimonial + Monte Carlo + AI Insights, metas financeiras. 241 testes passando.
+
+Fase 6a commitada em `a0eb770`, com a migration `Phase6aGoals1787100341220` já aplicada
+no Neon (7 de 7 migrations executadas).
+
+O banco do `DATABASE_URL` está **vazio** (0 usuários, 0 operations, 0 custodians,
+0 transactions) — schema em dia, sem dado nenhum. Mudança estrutural que exigiria
+backfill custa praticamente zero enquanto isso for verdade; conferir antes de assumir.
 
 **Lacunas confirmadas por diagnóstico (não assumir, checar de novo se depender disso):**
 
 - Não existe entity `Account`/carteira separada — hoje "corretora" é modelada só como
-  `Custodian` (módulo `operations`). "Múltiplas contas" (Fase 6b) é conceito novo, não
-  uma extensão de algo existente.
+  `Custodian` (módulo `custodians`, com `operations` e `fixed-income` referenciando).
+  "Múltiplas carteiras" (Fase 6b) é conceito novo, não uma extensão de algo existente.
 - Não existe audit log em nenhum módulo.
 - Não existe nenhuma infraestrutura de e-mail/notificação (nem dependência, nem stub).
 
@@ -125,6 +131,43 @@ src/
   em PostgreSQL ou Redis.
 - CRON depende de trigger externo (cron-job.org / GitHub Actions) batendo num endpoint
   HTTP, já que o serviço pode hibernar por inatividade no free tier.
+
+## Deploy
+
+**Nada foi configurado no Render ainda** — não existe serviço criado, variável de
+ambiente definida nem build/start command salvo. O que está abaixo é a configuração
+pretendida, não o estado atual.
+
+Start command no Render:
+
+```
+npm run migration:run && npm run start:prod
+```
+
+Migration no **start**, não no build. No free tier o serviço hiberna por inatividade e
+volta a subir sozinho: se a migration rodasse só no build, um restart por hibernação
+traria o processo de pé contra um schema possivelmente desatualizado. `migration:run` é
+idempotente (TypeORM pula o que já está na tabela `migrations`), então repetir a cada
+boot não custa nada além de uma consulta.
+
+Consequência disso: uma migration que falhe derruba o start do serviço inteiro, e não
+só a feature nova. É o comportamento desejado — subir a API contra um schema errado é
+pior —, mas significa que migration quebrada em produção vira indisponibilidade total.
+
+**Pendência que bloqueia esse start command como está.** `migration:run` chama o script
+`typeorm`, que roda via `ts-node` contra `src/common/database/data-source.ts` — e
+`ts-node`, `typescript` e `tsconfig-paths` estão em `devDependencies`. O Render instala
+com as dev podadas em produção, então o comando falharia no boot e, pelo encadeamento
+acima, derrubaria o serviço inteiro. Antes de configurar o Render, criar um script de
+produção que use o CLI do TypeORM (que está em `dependencies`) contra o build:
+
+```
+typeorm migration:run -d dist/common/database/data-source.js
+```
+
+Estado do schema em produção (Neon): 7 migrations aplicadas, a última sendo
+`Phase6aGoals1787100341220`, executada em 18/08/2026. Conferir com
+`npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer
 
