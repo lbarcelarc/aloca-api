@@ -24,15 +24,16 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 
 ## Estado atual do projeto (atualizado em 18/08/2026)
 
-Fases 1 a 6d completas: fundação (auth e-mail/senha, transações, orçamento), carteira
+Fases 1 a 6e completas: fundação (auth e-mail/senha, transações, orçamento), carteira
 (assets/custodians/operations/portfolio), fiscal completo (ações, cripto, renda fixa,
 relatório consolidado), rebalanceamento, projeção patrimonial + Monte Carlo + AI
 Insights, metas financeiras (6a), carteiras (6b), auditoria (6c), consistência de
-resposta (6d).
+resposta (6d), preparação para deploy (6e — código pronto, serviço no Render ainda não
+criado; ver Deploy).
 
-300 testes: 295 unitários passando + 5 de constraint de banco, estes últimos só com
+310 testes: 305 unitários passando + 5 de constraint de banco, estes últimos só com
 `TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 295 passando e 5 skipped.
+suíte reporta 305 passando e 5 skipped.
 
 Schema do Neon em dia: 10 de 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
@@ -97,8 +98,14 @@ exercitado ponta a ponta com dado real, só por teste unitário.
   RETURNING. A auditoria recebeu a mesma correção na origem: `buildAuditChanges`
   quantiza pela escala da coluna antes de comparar e gravar, o que também previne UPDATE
   fantasma entre valor cru em memória e valor lido do banco.
-- **6e (ex-6d) — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail
-  no projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
+- **6e — Preparação para deploy: CONCLUÍDA (código).** Porta por `PORT` com fallback,
+  host `0.0.0.0` explícito, CORS por `CORS_ORIGIN` (lista explícita, nunca `*` com
+  credenciais; sem a variável em produção não libera origem nenhuma), SSL do Neon com
+  verificação de certificado ligada e centralizada, `GET /health` sem autenticação e sem
+  banco, e scripts de produção que não dependem de `ts-node`. Validado localmente com
+  build compilado e `NODE_ENV=production`. Falta criar o serviço no Render — ver Deploy.
+- **6f — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
+  projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
 
 ## Próximo passo
 
@@ -119,6 +126,10 @@ que confronta as regras fiscais com a realidade.
 Fazer isso antes do frontend também evita construir telas contra suposições sobre o
 formato das respostas — hoje já estabilizado pela 6d: dinheiro sempre com 2 casas,
 quantidade e preço com 8, taxa com 4.
+
+Em paralelo, o deploy no Render já pode ser criado: o código está pronto e validado
+(6e), falta só o serviço e as variáveis de ambiente — a lista completa está em Deploy.
+Subir antes do frontend também dá o domínio que vai para `CORS_ORIGIN`.
 
 Depois disso: iniciar o frontend (`aloca-web`, Angular), hoje sem nenhum código ainda.
 
@@ -141,8 +152,8 @@ src/
 ├── projection/        # juros compostos + Monte Carlo
 ├── ai-insights/       # integração com LLM (Groq — gpt-oss-20b)
 ├── market-data/       # CRON de cotação, integração com Redis
-└── common/            # compartilhados: serialization/ (escala fixa em toda
-                      resposta), database/, repositories/
+└── common/            # compartilhados: config/ (CORS), serialization/ (escala
+                      fixa em toda resposta), database/, repositories/
 ```
 
 ## Convenções de código
@@ -231,36 +242,71 @@ src/
 
 ## Deploy
 
-**Nada foi configurado no Render ainda** — não existe serviço criado, variável de
-ambiente definida nem build/start command salvo. O que está abaixo é a configuração
-pretendida, não o estado atual.
+**Nada foi configurado no Render ainda** — não existe serviço criado nem variável de
+ambiente definida lá. O que mudou: o **código já está pronto** para o deploy (porta,
+host, CORS, SSL, health check e scripts de produção), e o caminho compilado foi
+validado localmente contra o Neon. Falta só criar o serviço.
 
-Start command no Render:
+### Configuração do serviço no Render
 
-```
-npm run migration:run && npm run start:prod
-```
+| Campo | Valor |
+| --- | --- |
+| Build command | `npm ci --include=dev && npm run build` |
+| Start command | `npm run start:render` |
+| Health check path | `/health` |
 
-Migration no **start**, não no build. No free tier o serviço hiberna por inatividade e
-volta a subir sozinho: se a migration rodasse só no build, um restart por hibernação
-traria o processo de pé contra um schema possivelmente desatualizado. `migration:run` é
-idempotente (TypeORM pula o que já está na tabela `migrations`), então repetir a cada
-boot não custa nada além de uma consulta.
+`--include=dev` não é detalhe: com `NODE_ENV=production` definida (e ela precisa
+estar), `npm ci` pularia as devDependencies, e `nest build` é `@nestjs/cli`, que é dev.
+Sem a flag, o build quebra antes de existir `dist/`.
+
+`start:render` é `migration:run:prod && start:prod`. A migration roda no **start**, não
+no build: no free tier o serviço hiberna por inatividade e volta a subir sozinho: se a
+migration rodasse só no build, um restart por hibernação traria o processo de pé contra
+um schema possivelmente desatualizado. `migration:run` é idempotente (TypeORM pula o que
+já está na tabela `migrations`), então repetir a cada boot não custa nada além de uma
+consulta.
 
 Consequência disso: uma migration que falhe derruba o start do serviço inteiro, e não
 só a feature nova. É o comportamento desejado — subir a API contra um schema errado é
 pior —, mas significa que migration quebrada em produção vira indisponibilidade total.
 
-**Pendência que bloqueia esse start command como está.** `migration:run` chama o script
-`typeorm`, que roda via `ts-node` contra `src/common/database/data-source.ts` — e
-`ts-node`, `typescript` e `tsconfig-paths` estão em `devDependencies`. O Render instala
-com as dev podadas em produção, então o comando falharia no boot e, pelo encadeamento
-acima, derrubaria o serviço inteiro. Antes de configurar o Render, criar um script de
-produção que use o CLI do TypeORM (que está em `dependencies`) contra o build:
+**A pendência do ts-node foi resolvida.** `migration:run` (dev) segue via `ts-node`
+contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
+dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
+`reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
+lista as 10 migrations aplicadas a partir do build.
 
-```
-typeorm migration:run -d dist/common/database/data-source.js
-```
+### Variáveis de ambiente (todas obrigatórias, salvo indicação)
+
+| Variável | Para quê | Observação |
+| --- | --- | --- |
+| `DATABASE_URL` | Conexão com o Neon | Com `sslmode=require`. Sem ela o boot morre com erro explícito (`getOrThrow`) |
+| `JWT_ACCESS_SECRET` | Assina o access token | |
+| `JWT_REFRESH_SECRET` | Assina o refresh token | Precisa ser diferente do de access |
+| `JWT_ACCESS_EXPIRES_IN` | Validade do access token (ex: `15m`) | **Falha só no primeiro login, não no boot** — `getOrThrow` dentro do método. Esquecer significa serviço "saudável" que dá 500 em `/auth/login` |
+| `JWT_REFRESH_EXPIRES_IN` | Validade do refresh token (ex: `7d`) | Mesma armadilha da anterior |
+| `GROQ_API_KEY` | LLM do `ai-insights` | `getOrThrow` no boot: sem ela o serviço não sobe |
+| `CORS_ORIGIN` | Origens do front, separadas por vírgula (ex: `https://aloca.vercel.app`) | Opcional tecnicamente. **Ausente em produção = nenhuma origem cross-site aceita** (`origin: false`, com aviso no log), nunca `*`. Definir quando o `aloca-web` existir |
+| `NODE_ENV` | `production` | Desliga o `logging` do TypeORM (senão cada query vai para o log do Render) e ativa o modo restrito do CORS |
+| `PORT` | Injetada pelo Render | Não definir manualmente |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | Escotilha, **não definir** | Só para destravar sem redeploy se o Neon mudar a cadeia de certificados — ver `common/database/postgres-ssl.ts` |
+
+### Decisões do código de deploy
+
+- **Host `0.0.0.0`** explícito no `listen`. O default do Express já liga em todas as
+  interfaces, mas deploy não deve depender de default implícito: ligado só no loopback,
+  o roteador do Render veria a porta fechada.
+- **SSL com verificação ligada.** Era `rejectUnauthorized: false`, que aceita qualquer
+  certificado. Testado contra o endpoint real do Neon: a cadeia valida contra o CA store
+  do Node, sem certificado extra e sem nada do ambiente local. A configuração vive em um
+  só lugar (`postgresSslOptions`), usada pela aplicação e pelo CLI de migration.
+- **`/health` não consulta o banco**, de propósito: health check dependente do Postgres
+  transforma indisponibilidade momentânea do Neon em reinício em loop. Serve também de
+  alvo para o wake-up externo que vai tirar o serviço da hibernação quando o CRON de
+  cotação existir.
+- **Swagger fica exposto em `/api/docs`.** É o que permite cadastrar a carteira real sem
+  front-end. Os endpoints seguem protegidos por JWT; se um dia incomodar, fechar por
+  variável de ambiente.
 
 Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
