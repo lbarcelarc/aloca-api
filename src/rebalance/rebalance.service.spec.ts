@@ -5,15 +5,10 @@ import { RebalanceService } from './rebalance.service';
 import { AllocationTarget } from './entities/allocation-target.entity';
 import { Asset, AssetClass } from '../assets/entities/asset.entity';
 import {
-  FixedIncomeApplication,
-  FixedIncomeIndexType,
-  FixedIncomePaperType,
-  FixedIncomeStatus,
-} from '../fixed-income/entities/fixed-income-application.entity';
-import {
   PortfolioService,
   PortfolioPosition,
 } from '../portfolio/portfolio.service';
+import { PatrimonyService } from '../patrimony/patrimony.service';
 import { Custodian } from '../custodians/entities/custodian.entity';
 
 const dec = (v: string) => new Decimal(v);
@@ -59,16 +54,18 @@ describe('RebalanceService.simulate', () => {
   let service: RebalanceService;
   let targetsRepo: { find: jest.Mock };
   let assetsRepo: { find: jest.Mock; findOne: jest.Mock };
-  let fixedIncomeRepo: { find: jest.Mock };
   let portfolioService: { listPositions: jest.Mock };
+  let patrimonyService: { getFixedIncomeCurrentValue: jest.Mock };
 
   const userId = 'user-1';
 
   beforeEach(async () => {
     targetsRepo = { find: jest.fn() };
     assetsRepo = { find: jest.fn().mockResolvedValue([]), findOne: jest.fn() };
-    fixedIncomeRepo = { find: jest.fn().mockResolvedValue([]) };
     portfolioService = { listPositions: jest.fn().mockResolvedValue([]) };
+    patrimonyService = {
+      getFixedIncomeCurrentValue: jest.fn().mockResolvedValue(new Decimal(0)),
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -78,11 +75,8 @@ describe('RebalanceService.simulate', () => {
           useValue: targetsRepo,
         },
         { provide: getRepositoryToken(Asset), useValue: assetsRepo },
-        {
-          provide: getRepositoryToken(FixedIncomeApplication),
-          useValue: fixedIncomeRepo,
-        },
         { provide: PortfolioService, useValue: portfolioService },
+        { provide: PatrimonyService, useValue: patrimonyService },
       ],
     }).compile();
 
@@ -248,23 +242,13 @@ describe('RebalanceService.simulate', () => {
       }),
     ]);
     // posição grande e sem meta própria, só pra compor um patrimônio total alto —
-    // garante um gap positivo pra renda fixa independente da data exata "hoje"
-    // usada na valoração a mercado-modelo do CDB (taxa baixa, pouco sensível ao tempo)
+    // garante um gap positivo pra renda fixa
     portfolioService.listPositions.mockResolvedValue([
       position({ asset: acao, totalCost: dec('20000.00') }),
     ]);
-    fixedIncomeRepo.find.mockResolvedValue([
-      {
-        id: 'app-1',
-        userId,
-        paperType: FixedIncomePaperType.CDB,
-        indexType: FixedIncomeIndexType.PREFIXADO,
-        contractedRate: dec('1.00'),
-        principal: dec('1000.00'),
-        applicationDate: '2025-01-01',
-        status: FixedIncomeStatus.ATIVA,
-      } as FixedIncomeApplication,
-    ]);
+    patrimonyService.getFixedIncomeCurrentValue.mockResolvedValue(
+      dec('1010.00'),
+    );
 
     const result = await service.simulate(userId, dec('2000.00'));
 

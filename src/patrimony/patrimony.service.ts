@@ -1,0 +1,99 @@
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import Decimal from 'decimal.js';
+import { AssetClass } from '../assets/entities/asset.entity';
+import {
+  FixedIncomeApplication,
+  FixedIncomeStatus,
+} from '../fixed-income/entities/fixed-income-application.entity';
+import { calculateRedemption } from '../fixed-income/utils/redemption-calculator.util';
+import { PortfolioService } from '../portfolio/portfolio.service';
+
+export interface CompositionEntry {
+  assetClass: AssetClass;
+  value: string;
+  percentage: string;
+}
+
+/**
+ * Ponto único de cálculo de patrimônio total e composição por classe —
+ * reaproveitado por rebalance, projection e ai-insights. Antes vivia
+ * duplicado dentro de RebalanceService.
+ */
+@Injectable()
+export class PatrimonyService {
+  constructor(
+    @InjectRepository(FixedIncomeApplication)
+    private readonly fixedIncomeApplications: Repository<FixedIncomeApplication>,
+    private readonly portfolioService: PortfolioService,
+  ) {}
+
+  /** Soma "a mercado-modelo" (calculateRedemption com data de hoje, sem persistir) de todas as aplicações ATIVAS. */
+  async getFixedIncomeCurrentValue(userId: string): Promise<Decimal> {
+    const applications = await this.fixedIncomeApplications.find({
+      where: { userId, status: FixedIncomeStatus.ATIVA },
+    });
+    const today = new Date().toISOString().slice(0, 10);
+
+    return applications.reduce((acc, app) => {
+      const result = calculateRedemption({
+        paperType: app.paperType,
+        principal: app.principal,
+        contractedRate: app.contractedRate,
+        applicationDate: app.applicationDate,
+        redemptionDate: today,
+      });
+      return acc.plus(result.grossValue);
+    }, new Decimal(0));
+  }
+
+  /** Posições (ações/BDR/cripto) + renda fixa a mercado-modelo. */
+  async getCurrentTotal(userId: string): Promise<Decimal> {
+    const [positions, fixedIncomeValue] = await Promise.all([
+      this.portfolioService.listPositions(userId, false),
+      this.getFixedIncomeCurrentValue(userId),
+    ]);
+    const positionsValue = positions.reduce(
+      (acc, p) => acc.plus(p.totalCost),
+      new Decimal(0),
+    );
+    return positionsValue.plus(fixedIncomeValue);
+  }
+
+  async getCompositionByClass(userId: string): Promise<CompositionEntry[]> {
+    const [positions, fixedIncomeValue] = await Promise.all([
+      this.portfolioService.listPositions(userId, false),
+      this.getFixedIncomeCurrentValue(userId),
+    ]);
+
+    const byClass = new Map<AssetClass, Decimal>();
+    for (const p of positions) {
+      byClass.set(
+        p.asset.class,
+        (byClass.get(p.asset.class) ?? new Decimal(0)).plus(p.totalCost),
+      );
+    }
+    if (fixedIncomeValue.greaterThan(0)) {
+      byClass.set(
+        AssetClass.RENDA_FIXA,
+        (byClass.get(AssetClass.RENDA_FIXA) ?? new Decimal(0)).plus(
+          fixedIncomeValue,
+        ),
+      );
+    }
+
+    const total = [...byClass.values()].reduce(
+      (acc, v) => acc.plus(v),
+      new Decimal(0),
+    );
+
+    return [...byClass.entries()].map(([assetClass, value]) => ({
+      assetClass,
+      value: value.toFixed(2),
+      percentage: total.isZero()
+        ? '0.00'
+        : value.times(100).dividedBy(total).toFixed(2),
+    }));
+  }
+}

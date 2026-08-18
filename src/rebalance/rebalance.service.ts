@@ -9,14 +9,10 @@ import Decimal from 'decimal.js';
 import { AllocationTarget } from './entities/allocation-target.entity';
 import { Asset, AssetClass } from '../assets/entities/asset.entity';
 import {
-  FixedIncomeApplication,
-  FixedIncomeStatus,
-} from '../fixed-income/entities/fixed-income-application.entity';
-import { calculateRedemption } from '../fixed-income/utils/redemption-calculator.util';
-import {
   PortfolioService,
   PortfolioPosition,
 } from '../portfolio/portfolio.service';
+import { PatrimonyService } from '../patrimony/patrimony.service';
 import { CreateAllocationTargetDto } from './dto/create-allocation-target.dto';
 import { UpdateAllocationTargetDto } from './dto/update-allocation-target.dto';
 import {
@@ -38,9 +34,8 @@ export class RebalanceService {
     private readonly targets: Repository<AllocationTarget>,
     @InjectRepository(Asset)
     private readonly assets: Repository<Asset>,
-    @InjectRepository(FixedIncomeApplication)
-    private readonly fixedIncomeApplications: Repository<FixedIncomeApplication>,
     private readonly portfolioService: PortfolioService,
+    private readonly patrimonyService: PatrimonyService,
   ) {}
 
   async create(
@@ -102,9 +97,8 @@ export class RebalanceService {
   ): Promise<RebalanceSimulationResult> {
     const targets = await this.findAll(userId);
     const positions = await this.portfolioService.listPositions(userId, false);
-    const activeApplications = await this.fixedIncomeApplications.find({
-      where: { userId, status: FixedIncomeStatus.ATIVA },
-    });
+    const fixedIncomeValue =
+      await this.patrimonyService.getFixedIncomeCurrentValue(userId);
 
     const assetTargetIds = new Set(
       targets.filter((t) => t.assetId).map((t) => t.assetId!),
@@ -117,8 +111,6 @@ export class RebalanceService {
         : [];
     const assetById = new Map(targetedAssets.map((a) => [a.id, a]));
 
-    const fixedIncomeValue =
-      this.valueFixedIncomeApplications(activeApplications);
     const positionsValue = positions.reduce(
       (acc, p) => acc.plus(p.totalCost),
       new Decimal(0),
@@ -319,22 +311,6 @@ export class RebalanceService {
       );
     }
     return byAsset;
-  }
-
-  private valueFixedIncomeApplications(
-    applications: FixedIncomeApplication[],
-  ): Decimal {
-    const today = new Date().toISOString().slice(0, 10);
-    return applications.reduce((acc, app) => {
-      const result = calculateRedemption({
-        paperType: app.paperType,
-        principal: app.principal,
-        contractedRate: app.contractedRate,
-        applicationDate: app.applicationDate,
-        redemptionDate: today,
-      });
-      return acc.plus(result.grossValue);
-    }, new Decimal(0));
   }
 
   private async findOne(id: string, userId: string): Promise<AllocationTarget> {
