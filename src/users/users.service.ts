@@ -1,7 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { User } from './entities/user.entity';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 
 @Injectable()
 export class UsersService {
@@ -26,6 +31,33 @@ export class UsersService {
 
   findById(id: string): Promise<User | null> {
     return this.usersRepository.findOne({ where: { id } });
+  }
+
+  /**
+   * Edita o perfil. Só `name` e `timezone` — ver o docblock do DTO para por
+   * que `baseCurrency` não é editável.
+   *
+   * PATCH vazio é recusado em vez de virar UPDATE sem efeito: quase sempre
+   * significa que o cliente mandou um campo com nome errado, e o
+   * ValidationPipe (forbidNonWhitelisted) já teria barrado o que ele
+   * conhece. Responder 200 aqui esconderia o engano.
+   */
+  async updateProfile(id: string, dto: UpdateProfileDto): Promise<User> {
+    const user = await this.findById(id);
+    if (!user) {
+      throw new NotFoundException('Usuário não encontrado');
+    }
+
+    if (dto.name === undefined && dto.timezone === undefined) {
+      throw new BadRequestException(
+        'Informe ao menos um campo para atualizar (name ou timezone)',
+      );
+    }
+
+    if (dto.name !== undefined) user.name = dto.name;
+    if (dto.timezone !== undefined) user.timezone = dto.timezone;
+
+    return this.usersRepository.save(user);
   }
 
   /**

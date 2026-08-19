@@ -1,4 +1,4 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -9,6 +9,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { UsersService } from './users.service';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 
 @ApiTags('users')
 @ApiBearerAuth('access-token')
@@ -43,5 +44,31 @@ export class UsersController {
   async me(@CurrentUser() user: AuthenticatedUser) {
     const found = await this.usersService.findById(user.userId);
     return found;
+  }
+
+  @Patch('me')
+  @ApiOperation({
+    summary: 'Edita o perfil do usuário autenticado',
+    description:
+      'Só `name` e `timezone`. `baseCurrency` NÃO é editável: ela não é formatação, é a moeda em que o ledger inteiro já está denominado, e não existe conversão de câmbio no projeto — trocá-la mudaria em silêncio o significado de todo o histórico, inclusive da apuração de IR. Ver o docblock de UpdateProfileDto.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Perfil atualizado (sem o hash de senha).',
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Nenhum campo informado, nome fora de 2-120 caracteres, ou timezone que não é um fuso IANA válido.',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Token de acesso ausente, inválido ou expirado.',
+  })
+  updateMe(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateProfileDto,
+  ) {
+    return this.usersService.updateProfile(user.userId, dto);
   }
 }
