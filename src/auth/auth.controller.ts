@@ -5,13 +5,23 @@ import {
   HttpStatus,
   Post,
   Req,
+  UseGuards,
 } from '@nestjs/common';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { Request } from 'express';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { CurrentUser } from './decorators/current-user.decorator';
+import type { AuthenticatedUser } from './strategies/jwt.strategy';
 
 const AUTH_TOKENS_EXAMPLE = {
   user: {
@@ -97,6 +107,50 @@ export class AuthController {
   })
   logout(@Body() dto: RefreshTokenDto) {
     return this.authService.logout(dto.refreshToken);
+  }
+
+  // Único endpoint de auth atrás do guard: os outros existem justamente
+  // para quem ainda não tem (ou perdeu) o token.
+  @Post('change-password')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Troca a senha do usuário autenticado',
+    description:
+      'Exige a senha atual mesmo com o token válido — sem isso, um access token vazado viraria tomada de conta permanente. ' +
+      'TODOS os refresh tokens do usuário são revogados (as outras sessões caem), e um par NOVO é devolvido para quem chamou não ser deslogado. ' +
+      'Ressalva: o access token já emitido é stateless e continua válido até expirar.',
+  })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Senha alterada. Par de tokens novo — o front deve substituir os que tinha.',
+    schema: {
+      example: {
+        accessToken: AUTH_TOKENS_EXAMPLE.accessToken,
+        refreshToken: AUTH_TOKENS_EXAMPLE.refreshToken,
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Nova senha fora da política, ou igual à senha atual.',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Token ausente/inválido, ou senha atual incorreta.',
+  })
+  changePassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangePasswordDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.changePassword(
+      user.userId,
+      dto,
+      this.extractMeta(req),
+    );
   }
 
   private extractMeta(req: Request) {

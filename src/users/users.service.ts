@@ -29,6 +29,23 @@ export class UsersService {
     });
   }
 
+  /**
+   * Como findById, mas trazendo o hash — a coluna é `select: false`, então
+   * ela só vem quando alguém pede explicitamente. Usado na troca de senha,
+   * que precisa conferir a senha atual.
+   */
+  findByIdWithPassword(id: string): Promise<User | null> {
+    return this.usersRepository
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('user.id = :id', { id })
+      .getOne();
+  }
+
+  async updatePassword(id: string, passwordHash: string): Promise<void> {
+    await this.usersRepository.update({ id }, { passwordHash });
+  }
+
   findById(id: string): Promise<User | null> {
     return this.usersRepository.findOne({ where: { id } });
   }

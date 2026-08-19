@@ -1,6 +1,12 @@
+import {
+  BadRequestException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'crypto';
+import * as bcrypt from 'bcrypt';
 import { QueryFailedError } from 'typeorm';
 import { AuthService } from './auth.service';
 import { RefreshToken } from './entities/refresh-token.entity';
@@ -58,6 +64,25 @@ class FakeRefreshTokenRepository {
       this.saved.push(entity);
     }
     return Promise.resolve(entity);
+  }
+
+  /** Revogação em lote, como o `update` do TypeORM por critério. */
+  update(
+    criteria: { userId?: string; tokenHash?: string },
+    patch: { revokedAt: Date },
+  ): Promise<void> {
+    this.saved
+      .filter(
+        (row) =>
+          (criteria.userId === undefined || row.userId === criteria.userId) &&
+          (criteria.tokenHash === undefined ||
+            row.tokenHash === criteria.tokenHash) &&
+          row.revokedAt == null,
+      )
+      .forEach((row) => {
+        row.revokedAt = patch.revokedAt;
+      });
+    return Promise.resolve();
   }
 
   findOne(options: {
@@ -206,5 +231,151 @@ describe('AuthService — emissão de tokens', () => {
       (row) => row.tokenHash === hashOf(registered.refreshToken),
     );
     expect(consumido?.revokedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe('AuthService.changePassword', () => {
+  let service: AuthService;
+  let refreshTokens: FakeRefreshTokenRepository;
+  let users: {
+    findByIdWithPassword: jest.Mock;
+    updatePassword: jest.Mock;
+    findByEmailWithPassword: jest.Mock;
+  };
+
+  const SENHA_ATUAL = 'S3nhaAtual!23';
+  const SENHA_NOVA = 'S3nhaNova!456';
+  let hashAtual: string;
+
+  beforeAll(async () => {
+    // Um hash real, gerado uma vez: bcrypt com 12 rounds é caro por chamada.
+    hashAtual = await bcrypt.hash(SENHA_ATUAL, 12);
+  });
+
+  beforeEach(() => {
+    refreshTokens = new FakeRefreshTokenRepository();
+
+    const config = {
+      getOrThrow: (key: string) =>
+        ({
+          JWT_ACCESS_SECRET: 'segredo-de-access',
+          JWT_REFRESH_SECRET: 'segredo-de-refresh',
+          JWT_ACCESS_EXPIRES_IN: '15m',
+          JWT_REFRESH_EXPIRES_IN: '30d',
+        })[key],
+    } as unknown as ConfigService;
+
+    users = {
+      findByIdWithPassword: jest
+        .fn()
+        .mockResolvedValue({ ...USER, passwordHash: hashAtual }),
+      updatePassword: jest.fn().mockResolvedValue(undefined),
+      findByEmailWithPassword: jest
+        .fn()
+        .mockResolvedValue({ ...USER, passwordHash: hashAtual }),
+    };
+
+    service = new AuthService(
+      users as never,
+      new JwtService({}),
+      config,
+      refreshTokens as never,
+      { createDefault: () => Promise.resolve(undefined) } as never,
+      {
+        transaction: (work: (m: unknown) => Promise<unknown>) => work({}),
+      } as never,
+    );
+  });
+
+  it('troca a senha quando a senha atual confere', async () => {
+    const tokens = await service.changePassword(USER.id, {
+      currentPassword: SENHA_ATUAL,
+      newPassword: SENHA_NOVA,
+    });
+
+    expect(users.updatePassword).toHaveBeenCalledTimes(1);
+    expect(tokens.accessToken).toBeDefined();
+    expect(tokens.refreshToken).toBeDefined();
+  });
+
+  it('grava um hash bcrypt da senha nova, nunca a senha em claro', async () => {
+    await service.changePassword(USER.id, {
+      currentPassword: SENHA_ATUAL,
+      newPassword: SENHA_NOVA,
+    });
+
+    const [, hashGravado] = users.updatePassword.mock.calls[0] as [
+      string,
+      string,
+    ];
+    expect(hashGravado).not.toContain(SENHA_NOVA);
+    expect(await bcrypt.compare(SENHA_NOVA, hashGravado)).toBe(true);
+  });
+
+  it('recusa com 401 quando a senha atual está errada, sem gravar nada', async () => {
+    await expect(
+      service.changePassword(USER.id, {
+        currentPassword: 'senha-errada-mesmo',
+        newPassword: SENHA_NOVA,
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    expect(users.updatePassword).not.toHaveBeenCalled();
+  });
+
+  it('recusa senha nova igual à atual', async () => {
+    await expect(
+      service.changePassword(USER.id, {
+        currentPassword: SENHA_ATUAL,
+        newPassword: SENHA_ATUAL,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(users.updatePassword).not.toHaveBeenCalled();
+  });
+
+  it('revoga TODAS as sessões antigas e deixa ativa só a emitida agora', async () => {
+    // Duas sessões anteriores, como dois dispositivos logados.
+    await service.login(
+      { email: USER.email, password: SENHA_ATUAL },
+      { userAgent: 'celular' },
+    );
+    await service.login(
+      { email: USER.email, password: SENHA_ATUAL },
+      { userAgent: 'notebook' },
+    );
+    users.findByIdWithPassword.mockResolvedValue({
+      ...USER,
+      passwordHash: hashAtual,
+    });
+
+    const antigos = refreshTokens.saved.map((row) => row.tokenHash);
+
+    const tokens = await service.changePassword(USER.id, {
+      currentPassword: SENHA_ATUAL,
+      newPassword: SENHA_NOVA,
+    });
+
+    const porHash = new Map(refreshTokens.saved.map((r) => [r.tokenHash, r]));
+    for (const hash of antigos) {
+      expect(porHash.get(hash)?.revokedAt).not.toBeNull();
+    }
+
+    // O par novo é emitido DEPOIS da revogação — na ordem inversa ele
+    // nasceria revogado junto com os antigos.
+    const novo = porHash.get(hashOf(tokens.refreshToken));
+    expect(novo).toBeDefined();
+    expect(novo?.revokedAt ?? null).toBeNull();
+  });
+
+  it('usuário inexistente vira 404', async () => {
+    users.findByIdWithPassword.mockResolvedValue(null);
+
+    await expect(
+      service.changePassword(USER.id, {
+        currentPassword: SENHA_ATUAL,
+        newPassword: SENHA_NOVA,
+      }),
+    ).rejects.toThrow(NotFoundException);
   });
 });

@@ -1,6 +1,8 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -15,6 +17,7 @@ import { RefreshToken } from './entities/refresh-token.entity';
 import { RegisterDto } from './dto/register.dto';
 import { WalletsService } from '../wallets/wallets.service';
 import { LoginDto } from './dto/login.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 
 const BCRYPT_ROUNDS = 12;
 
@@ -121,6 +124,69 @@ export class AuthService {
       { revokedAt: new Date() },
     );
     return { success: true };
+  }
+
+  /**
+   * Troca de senha com o usuário já autenticado — não existe recuperação
+   * por e-mail neste projeto (não há infraestrutura de e-mail), então este
+   * é o único caminho.
+   *
+   * A senha atual é exigida mesmo com o access token válido: sem isso, um
+   * token vazado viraria tomada de conta permanente, porque quem o roubou
+   * poderia trocar a senha e trancar o dono do lado de fora.
+   *
+   * TODOS os refresh tokens são revogados, inclusive o de quem chamou. O
+   * motivo mais comum para trocar senha é suspeita de vazamento; se as
+   * sessões antigas sobrevivessem, quem tivesse um refresh token seguiria
+   * entrando por até o prazo de validade dele, e a troca de senha viraria
+   * falsa sensação de segurança. Para não deslogar quem acabou de trocar,
+   * um par NOVO é emitido depois da revogação e devolvido na resposta — o
+   * front só substitui os tokens que já tem.
+   *
+   * Limite conhecido: o access token é JWT stateless e continua válido até
+   * expirar (JWT_ACCESS_EXPIRES_IN, hoje minutos). Revogar refresh token
+   * não o mata. Fechar essa janela exigiria denylist de `jti` em Redis,
+   * que é trabalho próprio e não faz parte disto.
+   */
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+    meta?: { userAgent?: string; ip?: string },
+  ): Promise<TokenPair> {
+    const user = await this.usersService.findByIdWithPassword(userId);
+    if (!user) {
+      throw new NotFoundException('Usuário não encontrado');
+    }
+
+    const currentMatches = await bcrypt.compare(
+      dto.currentPassword,
+      user.passwordHash,
+    );
+    if (!currentMatches) {
+      throw new UnauthorizedException('Senha atual incorreta');
+    }
+
+    if (dto.currentPassword === dto.newPassword) {
+      throw new BadRequestException(
+        'A nova senha deve ser diferente da senha atual',
+      );
+    }
+
+    const passwordHash = await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS);
+    await this.usersService.updatePassword(user.id, passwordHash);
+
+    // Revogar ANTES de emitir: na ordem inversa, o par novo nasceria já
+    // revogado junto com os antigos.
+    await this.revokeAllRefreshTokens(user.id);
+
+    return this.issueTokenPair(user.id, user.email, meta);
+  }
+
+  private async revokeAllRefreshTokens(userId: string): Promise<void> {
+    await this.refreshTokens.update(
+      { userId, revokedAt: IsNull() },
+      { revokedAt: new Date() },
+    );
   }
 
   private async issueTokenPair(
