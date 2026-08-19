@@ -29,14 +29,27 @@ export class AiInsightsService {
     private readonly taxReportService: TaxReportService,
   ) {}
 
-  async getSummary(userId: string): Promise<AiInsightsSummaryResult> {
+  /**
+   * `includeInsight` default false de propósito: a coleta numérica é barata
+   * e serve ao dashboard, enquanto a geração de texto custa token e ~1s de
+   * latência. Quem não pede, não paga — e a chave `insight` nem aparece na
+   * resposta, para não confundir "não pedi" com "o LLM falhou" (null).
+   */
+  async getSummary(
+    userId: string,
+    includeInsight = false,
+  ): Promise<AiInsightsSummaryResult> {
     const data = await this.collectData(userId);
-    const insight = await this.tryGenerateInsight(data);
+    const generatedAt = new Date().toISOString();
+
+    if (!includeInsight) {
+      return { data, generatedAt };
+    }
 
     return {
       data,
-      insight,
-      generatedAt: new Date().toISOString(),
+      insight: await this.tryGenerateInsight(data),
+      generatedAt,
     };
   }
 

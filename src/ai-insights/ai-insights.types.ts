@@ -36,7 +36,13 @@ export interface AiInsightsData {
 
 export interface AiInsightsSummaryResult {
   data: AiInsightsData;
-  /** null quando a chamada ao LLM falha — os dados brutos ainda são retornados. */
-  insight: string | null;
+  /**
+   * Ausente quando o texto não foi pedido (includeInsight != 'true'), que é
+   * o default. Presente e null quando foi pedido mas a chamada ao LLM
+   * falhou — os dados brutos ainda são retornados. A distinção importa: o
+   * front precisa saber se não há texto porque ninguém pediu ou porque o
+   * provedor caiu.
+   */
+  insight?: string | null;
   generatedAt: string;
 }

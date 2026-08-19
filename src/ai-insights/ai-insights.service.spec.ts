@@ -78,7 +78,7 @@ describe('AiInsightsService', () => {
       ],
     });
 
-    const result = await service.getSummary(userId);
+    const result = await service.getSummary(userId, true);
 
     expect(result.insight).toBe('Seu patrimônio está concentrado em ações.');
     expect(result.data.totalPatrimony).toBe('10000.00');
@@ -92,11 +92,44 @@ describe('AiInsightsService', () => {
       new Error('rate limit exceeded'),
     );
 
-    const result = await service.getSummary(userId);
+    const result = await service.getSummary(userId, true);
 
     expect(result.insight).toBeNull();
     expect(result.data.totalPatrimony).toBe('10000.00');
     expect(result.data.compositionByClass).toHaveLength(1);
+  });
+
+  it('default (sem includeInsight): não chama o LLM e omite a chave insight', async () => {
+    const result = await service.getSummary(userId);
+
+    expect(groqClient.chat.completions.create).not.toHaveBeenCalled();
+    // Ausente, não null: null é reservado para "pedi e o LLM falhou".
+    expect('insight' in result).toBe(false);
+    expect(result.data.totalPatrimony).toBe('10000.00');
+    expect(result.generatedAt).toBeDefined();
+  });
+
+  it('includeInsight=true: chama o LLM e traz a chave insight', async () => {
+    groqClient.chat.completions.create.mockResolvedValue({
+      choices: [{ message: { content: 'Texto interpretativo.' } }],
+    });
+
+    const result = await service.getSummary(userId, true);
+
+    expect(groqClient.chat.completions.create).toHaveBeenCalledTimes(1);
+    expect('insight' in result).toBe(true);
+    expect(result.insight).toBe('Texto interpretativo.');
+  });
+
+  it('os dados numéricos são idênticos com e sem o texto', async () => {
+    groqClient.chat.completions.create.mockResolvedValue({
+      choices: [{ message: { content: 'Texto.' } }],
+    });
+
+    const semTexto = await service.getSummary(userId);
+    const comTexto = await service.getSummary(userId, true);
+
+    expect(semTexto.data).toEqual(comTexto.data);
   });
 
   it('só chama RebalanceService.simulate quando o usuário tem metas cadastradas', async () => {
@@ -148,7 +181,7 @@ describe('AiInsightsService', () => {
       choices: [{ message: { content: 'ok' } }],
     });
 
-    await service.getSummary(userId);
+    await service.getSummary(userId, true);
 
     const callArgs = getLastCallArgs();
     const systemMessage = callArgs.messages.find((m) => m.role === 'system');
@@ -161,7 +194,7 @@ describe('AiInsightsService', () => {
       choices: [{ message: { content: 'ok' } }],
     });
 
-    await service.getSummary(userId);
+    await service.getSummary(userId, true);
 
     const callArgs = getLastCallArgs();
     const userMessage = callArgs.messages.find((m) => m.role === 'user');
@@ -176,7 +209,7 @@ describe('AiInsightsService', () => {
       choices: [{ message: { content: 'ok' } }],
     });
 
-    const result = await service.getSummary(userId);
+    const result = await service.getSummary(userId, true);
 
     expect(result.data.taxLastMonth).toBeNull();
     expect(result.insight).toBe('ok');
