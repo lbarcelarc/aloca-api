@@ -22,7 +22,7 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 - Groq (openai/gpt-oss-20b) como único provedor de LLM em `ai-insights`
 - Jest para testes unitários
 
-## Estado atual do projeto (atualizado em 18/08/2026)
+## Estado atual do projeto (atualizado em 19/08/2026)
 
 Fases 1 a 6e completas: fundação (auth e-mail/senha, transações, orçamento), carteira
 (assets/custodians/operations/portfolio), fiscal completo (ações, cripto, renda fixa,
@@ -31,9 +31,9 @@ Insights, metas financeiras (6a), carteiras (6b), auditoria (6c), consistência 
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
-337 testes: 332 unitários passando + 5 de constraint de banco, estes últimos só com
+381 testes: 376 unitários passando + 5 de constraint de banco, estes últimos só com
 `TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 332 passando e 5 skipped.
+suíte reporta 376 passando e 5 skipped.
 
 Schema do Neon em dia: 10 de 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
@@ -50,6 +50,12 @@ HTTP, mas contra valores inventados.
 - Auditoria existe apenas para as 5 entities da allow-list `AuditedEntity` (6c — ver
   roadmap); cadastro de apoio e alteração de alvo de alocação não têm histórico.
 - Não existe nenhuma infraestrutura de e-mail/notificação (nem dependência, nem stub).
+  Consequência prática: **não há recuperação de senha**. Quem esquecer a senha só sai
+  disso por intervenção manual no banco — a troca autenticada (6g) exige a senha atual.
+- **Não existe exclusão de conta** (`DELETE /users/me`). Ver 6h no roadmap: a análise
+  está feita, a decisão não foi tomada e nada foi implementado.
+- O access token não é revogável: revogar refresh token não invalida o access token já
+  emitido, que vale até expirar. Fechar isso exigiria denylist de `jti` em Redis.
 
 ## Roadmap — Fase 6 (concluída no que era prioritário)
 
@@ -110,16 +116,62 @@ HTTP, mas contra valores inventados.
   foi criado e está no ar — ver Deploy.
 - **6f — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
   projeto, desproporcional para o estágio atual (uso pessoal, não multiusuário).
+- **6g — Pendências levantadas pelo frontend: CONCLUÍDA.** Cinco lacunas que só
+  apareceram ao construir o `aloca-web`, cada uma com decisão que não é detalhe:
+  - **Texto do LLM opcional.** `GET /ai-insights/summary` gerava texto em todo
+    carregamento do dashboard, que só usa os números. Agora exige
+    `?includeInsight=true`, e o **default é não gerar** — esquecer o parâmetro cai no
+    caminho barato, nunca no caro (mesma lógica do `SWAGGER_ENABLED`). Só a string
+    exata `true` liga. A chave `insight` é **omitida** quando não pedida; `null` segue
+    significando "pedi e o LLM falhou". A distinção é o contrato: ausente ≠ null.
+  - **`GET /transactions/summary?month=`.** Agregado no banco (`GROUP BY type, status`,
+    `SUM` entrando direto em `Decimal`) porque o front não pode somar dinheiro. Duas
+    regras embutidas: `total` = PENDING + PAID, com **CANCELED no payload mas nunca
+    somado**; e cada parcela conta como uma linha, na competência dela. A rota é
+    declarada **antes** de `@Get(':id')` — depois dele, "summary" cairia no
+    `ParseUUIDPipe` e responderia 400.
+  - **409 em unique violada.** Meta de alocação duplicada vazava 500 genérico. Além da
+    checagem no `RebalanceService.create` (que existe pela mensagem), entrou o
+    `UniqueViolationFilter` global traduzindo `23505` em 409: fecha a janela TOCTOU e
+    garante que **unique nova não volte a vazar 500** sem ninguém lembrar de tratá-la.
+    Só `23505` é interceptado — outro erro de banco segue 500, porque defeito nosso não
+    deve virar 4xx. O `detail` do Postgres nunca entra na resposta (traz os valores da
+    linha). Varredura das 10 uniques: `allocation_targets` era a única desprotegida.
+  - **`PATCH /users/me`** com `name` e `timezone` (validado contra
+    `Intl.supportedValuesOf('timeZone')`). **`baseCurrency` ficou de fora de
+    propósito** — ver "Não fazer".
+  - **`POST /auth/change-password`** exigindo a senha atual mesmo com o token válido
+    (sem isso, access token vazado vira tomada de conta permanente). **Todos** os
+    refresh tokens são revogados, e um par novo é emitido **depois** da revogação e
+    devolvido na resposta: as outras sessões caem, quem trocou não é deslogado. Emitir
+    antes faria o par novo nascer revogado junto.
+- **6h — Exclusão de conta (`DELETE /users/me`): SÓ ANÁLISE, nada implementado.** Dois
+  achados que precisam de decisão antes de qualquer código:
+  1. **`JwtStrategy.validate` não toca no banco.** Soft delete, portanto, não desloga
+     ninguém: um usuário "excluído" segue com acesso total até o token expirar, e
+     nenhum repositório filtra `deletedAt` do usuário. Qualquer opção baseada em marcar
+     exige corrigir isso primeiro.
+  2. **As 14 FKs para `users` são CASCADE** (inclusive `audit_logs`, que morrem junto),
+     mas há **11 FKs `RESTRICT` entre tabelas irmãs**. `RESTRICT` no Postgres é checado
+     imediatamente, não no fim do statement: o cascade pode tentar apagar um
+     `Custodian` antes da `Operation` que o referencia e derrubar o delete inteiro.
+     **Testar contra o banco antes de assumir que é uma linha de código.**
+
+  Recomendação registrada: hard delete imediato, exigindo a senha atual, em transação.
+  Soft delete + purga foi descartado porque a purga dependeria de CRON externo que não
+  existe — viraria "nunca apagado" com aparência de apagado.
 
 ## Próximo passo
 
 **Cadastrar a carteira REAL, e fechar as lacunas que o frontend for encontrando.**
 
-O `aloca-web` (Angular) **existe e está em produção de desenvolvimento**: cobre
-autenticação, carteira de investimentos (ativos, custodiantes, operações, posições),
-fluxo de caixa (categorias, transações com parcelamento, orçamento), renda fixa
-(aplicações, valor de hoje, simulação e registro de resgate) e carteiras (conteúdo,
-transferência de posição). Faltam tax-report, rebalance, projection e goals.
+O `aloca-web` (Angular) **está completo — dez telas**, cobrindo autenticação, carteira
+de investimentos, fluxo de caixa, renda fixa, carteiras, fiscal, rebalanceamento,
+projeção e metas. Foi construindo-o que apareceram as cinco pendências da 6g.
+
+**Uma delas quebra o contrato do front:** `GET /ai-insights/summary` não devolve mais
+`insight` por default. A tela que exibe o texto precisa passar a mandar
+`?includeInsight=true`.
 
 Construir o front contra a API real já pagou por si: apareceram três defeitos que dado
 sintético não pegou — `simulate-redemption` aceitando aplicação RESGATADA (corrigido em
@@ -382,18 +434,16 @@ no macOS.
 temporário**. Os endpoints seguem protegidos por JWT, mas a superfície da API está
 pública.
 
-O gatilho original — "quando o `aloca-web` cobrir o cadastro de dados" — foi atingido em
-18/08/2026 e **não** é mais o critério: o front cadastra transações, operações e
-aplicações, mas ainda não cobre todos os fluxos de cadastro de apoio (custodiante e
-ativo em todas as telas), e a documentação interativa segue sendo a forma de sondar os
-contratos ao construir as features que faltam.
+**GATILHO ATINGIDO EM 19/08/2026 — ação pendente.** O critério era "quando o
+`aloca-web` estiver completo", e ele está: as dez telas cobrem todos os fluxos, e a
+documentação interativa deixou de ser a única forma de cadastrar dado.
 
-**Gatilho revisado: quando o `aloca-web` estiver completo** — hoje faltam tax-report,
-rebalance, projection e goals. A ação é apagar a variável `SWAGGER_ENABLED` no painel do
-Render; o default fechado volta a valer sozinho, sem deploy de código.
+**A ação é apagar a variável `SWAGGER_ENABLED` no painel do Render** — o default
+fechado volta a valer sozinho, sem deploy de código. Não foi feita porque exige acesso
+ao painel. Enquanto não for, a superfície da API segue pública (os endpoints continuam
+protegidos por JWT) e cada boot em produção emite um aviso no log.
 
-Enquanto estiver ligada, cada boot em produção emite um aviso no log dizendo que é
-medida temporária.
+Depois de apagá-la, remover esta seção.
 
 Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
 `Phase6cAuditLog1787200114300`. Conferir com
@@ -407,6 +457,16 @@ Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
 - Não implementar venda automática no rebalanceamento.
 - Não misturar apuração fiscal entre classes de ativo diferentes.
 - Não commitar `.env`, chaves de API ou connection strings.
+- **Não tornar `baseCurrency` editável.** Ela não é campo de formatação: é a moeda em
+  que o ledger inteiro já está denominado, e não existe câmbio, cotação histórica nem
+  conversão em lugar nenhum do código. Trocá-la não converteria nada — faria os mesmos
+  números passarem a significar outra coisa, retroativamente e em silêncio, inclusive
+  na apuração de IR, que é regra brasileira em reais. Multimoeda de verdade é trabalho
+  de câmbio, não um campo no `PATCH /users/me` (a ressalva está em
+  `users/dto/update-profile.dto.ts`).
+- Não fazer o default de um parâmetro cair no caminho CARO. `includeInsight` e
+  `SWAGGER_ENABLED` seguem a mesma regra: a omissão escolhe o lado barato/fechado, e só
+  a string exata `true` liga.
 - Não gravar log de auditoria dentro da transação de negócio, e não excluir registro
   auditado com `softDelete`/`delete` por critério.
 - Não formatar valor monetário no service novo (`toFixed` na borda) nem devolver
