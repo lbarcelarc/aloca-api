@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiOkResponse,
   ApiOperation,
   ApiResponse,
   ApiTags,
@@ -25,6 +26,10 @@ import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { UpdateTransactionSeriesDto } from './dto/update-transaction-series.dto';
 import { MarkTransactionPaidDto } from './dto/mark-paid.dto';
 import { FindTransactionsQueryDto } from './dto/find-transactions-query.dto';
+import {
+  TransactionsSummary,
+  TransactionsSummaryQueryDto,
+} from './dto/transactions-summary.dto';
 
 @ApiTags('transactions')
 @ApiBearerAuth('access-token')
@@ -66,6 +71,29 @@ export class TransactionsController {
     @Query() query: FindTransactionsQueryDto,
   ) {
     return this.transactionsService.findAll(user.userId, query);
+  }
+
+  // ATENÇÃO À ORDEM: precisa vir ANTES de @Get(':id'). O Nest casa as rotas
+  // na ordem de declaração, e depois de ':id' a string "summary" cairia no
+  // ParseUUIDPipe, respondendo 400 em vez de chamar este handler.
+  @Get('summary')
+  @ApiOperation({
+    summary: 'Totais de receitas e despesas do mês, por status',
+    description:
+      'Agregado calculado no banco — existe para o front não precisar somar dinheiro em JS (float é proibido em valor monetário). ' +
+      '`total` é PENDING + PAID: CANCELED vem no payload para a tela poder exibi-lo, mas nunca é somado. ' +
+      'Cada parcela conta como uma linha, na competência dela.',
+  })
+  @ApiOkResponse({
+    description:
+      'Totais por tipo e status, mais o saldo (receitas - despesas).',
+    type: TransactionsSummary,
+  })
+  getSummary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: TransactionsSummaryQueryDto,
+  ) {
+    return this.transactionsService.getSummary(user.userId, query.month);
   }
 
   @Get(':id')

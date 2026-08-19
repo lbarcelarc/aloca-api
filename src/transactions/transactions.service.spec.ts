@@ -197,4 +197,145 @@ describe('TransactionsService', () => {
 
     expect(transactionsRepo.softRemove).toHaveBeenCalledWith(tx);
   });
+  describe('getSummary', () => {
+    /** Query builder encadeável que devolve as linhas cruas do GROUP BY. */
+    const mockRawRows = (
+      rows: Array<{
+        type: TransactionType;
+        status: TransactionStatus;
+        sum: string | null;
+        count: string;
+      }>,
+    ) => {
+      const qb = {
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        groupBy: jest.fn().mockReturnThis(),
+        addGroupBy: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn().mockResolvedValue(rows),
+      };
+      transactionsRepo.createQueryBuilder.mockReturnValue(qb);
+      return qb;
+    };
+
+    it('soma receitas e despesas por status e calcula o saldo', async () => {
+      mockRawRows([
+        {
+          type: TransactionType.INCOME,
+          status: TransactionStatus.PAID,
+          sum: '3500.00',
+          count: '5',
+        },
+        {
+          type: TransactionType.INCOME,
+          status: TransactionStatus.PENDING,
+          sum: '1200.00',
+          count: '2',
+        },
+        {
+          type: TransactionType.EXPENSE,
+          status: TransactionStatus.PAID,
+          sum: '2100.00',
+          count: '7',
+        },
+        {
+          type: TransactionType.EXPENSE,
+          status: TransactionStatus.PENDING,
+          sum: '800.00',
+          count: '3',
+        },
+      ]);
+
+      const result = await service.getSummary(userId, '2026-08-15');
+
+      expect(result.referenceMonth).toBe('2026-08-01');
+      expect(result.income.paid.toFixed(2)).toBe('3500.00');
+      expect(result.income.pending.toFixed(2)).toBe('1200.00');
+      expect(result.income.total.toFixed(2)).toBe('4700.00');
+      expect(result.income.count.paid).toBe(5);
+      expect(result.expense.total.toFixed(2)).toBe('2900.00');
+      expect(result.balance.paid.toFixed(2)).toBe('1400.00');
+      expect(result.balance.pending.toFixed(2)).toBe('400.00');
+      expect(result.balance.total.toFixed(2)).toBe('1800.00');
+    });
+
+    it('CANCELED aparece no payload mas nunca entra no total', async () => {
+      mockRawRows([
+        {
+          type: TransactionType.EXPENSE,
+          status: TransactionStatus.PAID,
+          sum: '100.00',
+          count: '1',
+        },
+        {
+          type: TransactionType.EXPENSE,
+          status: TransactionStatus.CANCELED,
+          sum: '999.00',
+          count: '4',
+        },
+      ]);
+
+      const result = await service.getSummary(userId, '2026-08-01');
+
+      expect(result.expense.canceled.toFixed(2)).toBe('999.00');
+      expect(result.expense.count.canceled).toBe(4);
+      expect(result.expense.total.toFixed(2)).toBe('100.00');
+      expect(result.balance.total.toFixed(2)).toBe('-100.00');
+    });
+
+    it('mês sem movimento devolve zeros, nunca null', async () => {
+      mockRawRows([]);
+
+      const result = await service.getSummary(userId, '2026-08-01');
+
+      expect(result.income.total.toFixed(2)).toBe('0.00');
+      expect(result.expense.pending.toFixed(2)).toBe('0.00');
+      expect(result.expense.count.pending).toBe(0);
+      expect(result.balance.total.toFixed(2)).toBe('0.00');
+    });
+
+    it('sem month: não filtra por competência e referenceMonth é null', async () => {
+      const qb = mockRawRows([]);
+
+      const result = await service.getSummary(userId);
+
+      expect(result.referenceMonth).toBeNull();
+      expect(qb.andWhere).not.toHaveBeenCalled();
+    });
+
+    it('normaliza qualquer dia do mês para o primeiro dia na consulta', async () => {
+      const qb = mockRawRows([]);
+
+      await service.getSummary(userId, '2026-08-27');
+
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        't.competenceDate = :referenceMonth',
+        { referenceMonth: '2026-08-01' },
+      );
+    });
+
+    it('soma centavos sem erro de ponto flutuante', async () => {
+      mockRawRows([
+        {
+          type: TransactionType.INCOME,
+          status: TransactionStatus.PAID,
+          sum: '0.10',
+          count: '1',
+        },
+        {
+          type: TransactionType.EXPENSE,
+          status: TransactionStatus.PAID,
+          sum: '0.20',
+          count: '1',
+        },
+      ]);
+
+      const result = await service.getSummary(userId, '2026-08-01');
+
+      // Em float, 0.10 - 0.20 daria -0.09999999999999998.
+      expect(result.balance.paid.toFixed(2)).toBe('-0.10');
+    });
+  });
 });

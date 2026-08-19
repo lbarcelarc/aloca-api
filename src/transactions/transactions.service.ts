@@ -6,13 +6,23 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import Decimal from 'decimal.js';
-import { Transaction, TransactionStatus } from './entities/transaction.entity';
+import {
+  Transaction,
+  TransactionStatus,
+  TransactionType,
+} from './entities/transaction.entity';
 import { Category } from './entities/category.entity';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { UpdateTransactionSeriesDto } from './dto/update-transaction-series.dto';
 import { MarkTransactionPaidDto } from './dto/mark-paid.dto';
 import { FindTransactionsQueryDto } from './dto/find-transactions-query.dto';
+import {
+  TransactionsSummary,
+  TransactionsSummaryBalance,
+  TransactionsSummaryCounts,
+  TransactionsSummaryTotals,
+} from './dto/transactions-summary.dto';
 import { splitInstallments } from './utils/installment.util';
 import { addMonths, normalizeToFirstOfMonth } from './utils/date.util';
 
@@ -102,6 +112,99 @@ export class TransactionsService {
     }
 
     return qb.getMany();
+  }
+
+  /**
+   * Agregado mensal de receitas e despesas. Existe porque o front não pode
+   * somar dinheiro: `GET /transactions` devolve a lista crua, e somar em JS
+   * significa float — proibido em valor monetário neste projeto.
+   *
+   * Duas regras de negócio embutidas, ambas deliberadas:
+   *
+   * 1. `total` = PENDING + PAID. CANCELED aparece no payload (a tela quer
+   *    poder mostrá-lo) mas nunca é somado: transação cancelada não é
+   *    dinheiro que entrou nem saiu.
+   * 2. Cada parcela conta como uma linha, que é como o parcelamento já vive
+   *    no banco — somar a série inteira aqui contaria meses futuros no mês
+   *    corrente.
+   *
+   * Uma única query com GROUP BY: o SUM sai do Postgres como string e entra
+   * direto em Decimal, sem passar por number em momento nenhum.
+   */
+  async getSummary(
+    userId: string,
+    month?: string,
+  ): Promise<TransactionsSummary> {
+    const referenceMonth = month ? normalizeToFirstOfMonth(month) : null;
+
+    const qb = this.transactions
+      .createQueryBuilder('t')
+      .select('t.type', 'type')
+      .addSelect('t.status', 'status')
+      .addSelect('SUM(t.amount)', 'sum')
+      .addSelect('COUNT(*)', 'count')
+      .where('t.userId = :userId', { userId })
+      .groupBy('t.type')
+      .addGroupBy('t.status');
+
+    if (referenceMonth) {
+      qb.andWhere('t.competenceDate = :referenceMonth', { referenceMonth });
+    }
+
+    const rows = await qb.getRawMany<{
+      type: TransactionType;
+      status: TransactionStatus;
+      sum: string | null;
+      count: string;
+    }>();
+
+    const summary = new TransactionsSummary();
+    summary.referenceMonth = referenceMonth;
+    summary.income = this.buildTotals(rows, TransactionType.INCOME);
+    summary.expense = this.buildTotals(rows, TransactionType.EXPENSE);
+
+    summary.balance = new TransactionsSummaryBalance();
+    summary.balance.pending = summary.income.pending.minus(
+      summary.expense.pending,
+    );
+    summary.balance.paid = summary.income.paid.minus(summary.expense.paid);
+    summary.balance.total = summary.income.total.minus(summary.expense.total);
+
+    return summary;
+  }
+
+  private buildTotals(
+    rows: Array<{
+      type: TransactionType;
+      status: TransactionStatus;
+      sum: string | null;
+      count: string;
+    }>,
+    type: TransactionType,
+  ): TransactionsSummaryTotals {
+    // Grupo ausente (nenhuma linha daquele tipo/status) é zero, nunca null:
+    // a resposta tem sempre a mesma forma, com ou sem movimento no mês.
+    const sumOf = (status: TransactionStatus): Decimal => {
+      const row = rows.find((r) => r.type === type && r.status === status);
+      return new Decimal(row?.sum ?? 0);
+    };
+    const countOf = (status: TransactionStatus): number => {
+      const row = rows.find((r) => r.type === type && r.status === status);
+      return Number(row?.count ?? 0);
+    };
+
+    const totals = new TransactionsSummaryTotals();
+    totals.pending = sumOf(TransactionStatus.PENDING);
+    totals.paid = sumOf(TransactionStatus.PAID);
+    totals.canceled = sumOf(TransactionStatus.CANCELED);
+    totals.total = totals.pending.plus(totals.paid);
+
+    totals.count = new TransactionsSummaryCounts();
+    totals.count.pending = countOf(TransactionStatus.PENDING);
+    totals.count.paid = countOf(TransactionStatus.PAID);
+    totals.count.canceled = countOf(TransactionStatus.CANCELED);
+
+    return totals;
   }
 
   async findOne(id: string, userId: string): Promise<Transaction> {
