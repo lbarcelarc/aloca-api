@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -53,6 +54,7 @@ export class RebalanceService {
 
     const targetPercentage = new Decimal(dto.targetPercentage);
     this.assertValidPercentage(targetPercentage);
+    await this.assertDuplicateAbsent(userId, dto);
     await this.assertSumWithinLimit(userId, targetPercentage);
 
     const target = this.targets.create({
@@ -62,6 +64,45 @@ export class RebalanceService {
       targetPercentage,
     });
     return this.targets.save(target);
+  }
+
+  /**
+   * As uniques parciais `uq_allocation_target_user_asset` e
+   * `uq_allocation_target_user_class` já impedem a duplicata no banco — mas
+   * sozinhas devolviam 500 genérico. Esta checagem existe pela MENSAGEM
+   * (dizer o que colidiu); a garantia continua sendo do índice, e o
+   * UniqueViolationFilter cobre a corrida entre duas requisições que passem
+   * as duas por aqui.
+   *
+   * `update` não precisa da mesma checagem: lá só o percentual muda —
+   * trocar assetId/assetClass seria outra meta, e o DTO não permite.
+   */
+  private async assertDuplicateAbsent(
+    userId: string,
+    dto: CreateAllocationTargetDto,
+  ): Promise<void> {
+    if (dto.assetId) {
+      const existing = await this.targets.findOne({
+        where: { userId, assetId: dto.assetId },
+      });
+      if (existing) {
+        throw new ConflictException(
+          'Já existe uma meta de alocação para esse ativo. Edite a meta ' +
+            'existente em vez de criar outra.',
+        );
+      }
+      return;
+    }
+
+    const existing = await this.targets.findOne({
+      where: { userId, assetClass: dto.assetClass },
+    });
+    if (existing) {
+      throw new ConflictException(
+        `Já existe uma meta de alocação para a classe ${dto.assetClass}. ` +
+          'Edite a meta existente em vez de criar outra.',
+      );
+    }
   }
 
   findAll(userId: string): Promise<AllocationTarget[]> {

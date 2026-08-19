@@ -67,6 +67,11 @@ export class RebalanceController {
       'assetId e assetClass informados juntos (ou nenhum dos dois), percentual fora de (0,100], ou soma das metas passaria de 100%.',
   })
   @ApiResponse({ status: 404, description: 'Ativo não encontrado.' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Já existe meta de alocação para esse ativo ou para essa classe.',
+  })
   createTarget(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateAllocationTargetDto,

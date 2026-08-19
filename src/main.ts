@@ -1,4 +1,4 @@
-import { NestFactory } from '@nestjs/core';
+import { HttpAdapterHost, NestFactory } from '@nestjs/core';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { DataSource } from 'typeorm';
@@ -6,6 +6,7 @@ import { AppModule } from './app.module';
 import { buildCorsOptions } from './common/config/cors.config';
 import { isSwaggerEnabled } from './common/config/swagger.config';
 import { DecimalSerializerInterceptor } from './common/serialization/decimal-serializer.interceptor';
+import { UniqueViolationFilter } from './common/database/unique-violation.filter';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -29,6 +30,14 @@ async function bootstrap() {
       forbidNonWhitelisted: true,
       transform: true,
     }),
+  );
+
+  // Rede de segurança para violação de unique: sem ela, constraint do banco
+  // vira 500 genérico e o cliente não sabe o que colidiu. Precisa do
+  // HttpAdapterHost porque estende BaseExceptionFilter, que delega ao
+  // tratamento padrão do Nest tudo que não é 23505.
+  app.useGlobalFilters(
+    new UniqueViolationFilter(app.get(HttpAdapterHost).httpAdapter),
   );
 
   // Default FECHADO em produção: expor a documentação exige

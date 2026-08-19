@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import Decimal from 'decimal.js';
@@ -52,7 +53,12 @@ function allocationTarget(
 
 describe('RebalanceService.simulate', () => {
   let service: RebalanceService;
-  let targetsRepo: { find: jest.Mock };
+  let targetsRepo: {
+    find: jest.Mock;
+    findOne: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+  };
   let assetsRepo: { find: jest.Mock; findOne: jest.Mock };
   let portfolioService: { listPositions: jest.Mock };
   let patrimonyService: { getFixedIncomeCurrentValue: jest.Mock };
@@ -60,7 +66,12 @@ describe('RebalanceService.simulate', () => {
   const userId = 'user-1';
 
   beforeEach(async () => {
-    targetsRepo = { find: jest.fn() };
+    targetsRepo = {
+      find: jest.fn().mockResolvedValue([]),
+      findOne: jest.fn().mockResolvedValue(null),
+      create: jest.fn((data: unknown) => data),
+      save: jest.fn((data: unknown) => Promise.resolve(data)),
+    };
     assetsRepo = { find: jest.fn().mockResolvedValue([]), findOne: jest.fn() };
     portfolioService = { listPositions: jest.fn().mockResolvedValue([]) };
     patrimonyService = {
@@ -261,5 +272,54 @@ describe('RebalanceService.simulate', () => {
     expect(Number(renderFixaRec!.suggestedAmount)).toBeGreaterThan(0);
     expect(renderFixaRec!.note).toContain('nova aplicação de renda fixa');
     expect(result.alerts).toHaveLength(0);
+  });
+
+  describe('create — duplicata de meta de alocação', () => {
+    it('cria a meta quando ainda não existe uma para a classe', async () => {
+      const result = await service.create(userId, {
+        assetClass: AssetClass.ACAO,
+        targetPercentage: '20.00',
+      });
+
+      expect(targetsRepo.save).toHaveBeenCalled();
+      expect(result).toMatchObject({ assetClass: AssetClass.ACAO });
+    });
+
+    it('recusa com 409 a segunda meta para a mesma classe', async () => {
+      targetsRepo.findOne.mockResolvedValue({ id: 'existente' });
+
+      await expect(
+        service.create(userId, {
+          assetClass: AssetClass.ACAO,
+          targetPercentage: '20.00',
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(targetsRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('recusa com 409 a segunda meta para o mesmo ativo', async () => {
+      assetsRepo.findOne.mockResolvedValue({ id: 'asset-1', userId });
+      targetsRepo.findOne.mockResolvedValue({ id: 'existente' });
+
+      await expect(
+        service.create(userId, {
+          assetId: 'asset-1',
+          targetPercentage: '20.00',
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('a checagem de duplicata é por usuário e por alvo, não global', async () => {
+      assetsRepo.findOne.mockResolvedValue({ id: 'asset-1', userId });
+
+      await service.create(userId, {
+        assetId: 'asset-1',
+        targetPercentage: '10.00',
+      });
+
+      expect(targetsRepo.findOne).toHaveBeenCalledWith({
+        where: { userId, assetId: 'asset-1' },
+      });
+    });
   });
 });
