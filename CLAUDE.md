@@ -43,9 +43,18 @@ saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema do Neon em dia: 13 de 13 migrations aplicadas, as duas últimas sendo
-`DropAuditLogs1787260000000` e `DropAllocationTargets1787260000100`. Conferir com
-`npm run typeorm -- migration:show` antes de assumir.
+Schema do Neon em dia: 15 de 15 migrations aplicadas, as quatro últimas sendo os
+drops do Bloco 1 — `DropAuditLogs1787260000000`,
+`DropAllocationTargets1787260000100`, `DropGoals1787260000200` e
+`DropWallets1787260000300`. Conferir com `npm run typeorm -- migration:show` antes
+de assumir.
+
+Conferido no banco em 20/08/2026, depois do segundo grupo: `goals`, `wallets` e
+`position_wallet_assignments` não existem mais, `fixed_income_applications` não tem
+mais `walletId`, e não sobrou enum, índice, constraint ou sequence com `wallet` ou
+`goal` no nome. As 11 tabelas restantes são `users`, `refresh_tokens`, `categories`,
+`transactions`, `budgets`, `assets`, `custodians`, `operations`,
+`fixed_income_applications`, `tax_monthly_assessments` e `migrations`.
 
 O banco do `DATABASE_URL` tem apenas **dado sintético de teste**: usuários descartáveis
 criados pelos smoke tests e pela validação do `aloca-web` contra a API real. Nenhum dado
@@ -387,7 +396,7 @@ pior —, mas significa que migration quebrada em produção vira indisponibilid
 contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
 dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
 `reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
-lista as 13 migrations aplicadas a partir do build.
+lista as 15 migrations aplicadas a partir do build.
 
 ### Variáveis de ambiente (todas obrigatórias, salvo indicação)
 
@@ -492,9 +501,9 @@ conferido no dia e de novo em 20/08/2026.
 Não é para reabrir sem decisão: expor a superfície da API é ato deliberado, e o
 default fechado existe para que continue sendo.
 
-Estado do schema em produção (Neon): 13 migrations aplicadas, as duas últimas sendo
-`DropAuditLogs1787260000000` e `DropAllocationTargets1787260000100`. Conferir com
-`npm run typeorm -- migration:show` antes de assumir.
+Estado do schema em produção (Neon): 15 migrations aplicadas, as quatro últimas
+sendo os drops do Bloco 1. Conferir com `npm run typeorm -- migration:show` antes de
+assumir.
 
 ## Não fazer
 
