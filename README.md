@@ -13,8 +13,13 @@ O módulo mais sensível é o **fiscal**: apuração de IR conforme as regras da
 Federal brasileira (isenção mensal, day trade x swing trade, tabela regressiva de
 renda fixa, DARF).
 
-Projeto solo, hospedado em infraestrutura gratuita (Render + Neon). O front-end
-(`aloca-web`, Angular) ainda não existe — hoje a API é consumida pelo Swagger.
+Projeto solo, hospedado em infraestrutura gratuita (Render + Neon).
+
+O consumidor é o **[`aloca-web`](https://github.com/lbarcelarc/aloca-web)** (Angular),
+que hoje cobre as dez áreas do produto: fluxo de caixa, carteira, renda fixa,
+carteiras, metas, rebalanceamento, projeção, IR e configurações. O Swagger continua
+sendo a documentação viva da superfície e a fonte de verdade dos contratos para quem
+for integrar.
 
 ---
 
@@ -45,7 +50,7 @@ Projeto solo, hospedado em infraestrutura gratuita (Render + Neon). O front-end
 | Auth | JWT (access + refresh) via `@nestjs/jwt` + Passport, hash com bcrypt | |
 | Docs | Swagger em `/api/docs` | obrigatório em todo endpoint novo |
 | LLM | Groq (`openai/gpt-oss-20b`) | único provedor, só em `ai-insights` |
-| Testes | Jest | 319 testes |
+| Testes | Jest | 381 testes (5 dependem de banco de teste) |
 
 Exceção documentada ao decimal.js: o Monte Carlo usa `number` nativo por
 performance (milhares de trajetórias × centenas de meses). Não é ledger contábil,
@@ -119,8 +124,8 @@ Nunca commitar `.env`, chaves ou connection string.
 ## Autenticação
 
 E-mail e senha, com par de tokens JWT. Todas as rotas exigem
-`Authorization: Bearer <accessToken>`, exceto `GET /`, `GET /health` e as quatro de
-`/auth`.
+`Authorization: Bearer <accessToken>`, exceto `GET /`, `GET /health` e as rotas
+públicas de `/auth` (register, login, refresh, logout).
 
 | Método | Rota | O que faz |
 | --- | --- | --- |
@@ -128,7 +133,20 @@ E-mail e senha, com par de tokens JWT. Todas as rotas exigem
 | `POST` | `/auth/login` | Autentica e devolve o par |
 | `POST` | `/auth/refresh` | Rotaciona o par a partir de um refresh token válido |
 | `POST` | `/auth/logout` | Revoga um refresh token |
+| `POST` | `/auth/change-password` | Troca a senha do usuário autenticado |
 | `GET` | `/users/me` | Perfil do usuário autenticado |
+| `PATCH` | `/users/me` | Edita nome e fuso horário |
+
+**A troca de senha exige a senha atual**, mesmo com o usuário já autenticado:
+access token roubado não pode virar troca de senha. Ela **revoga todos os refresh
+tokens** do usuário e devolve um par novo — quem trocou a senha continua logado
+neste dispositivo, e as outras sessões caem no próximo refresh. A revogação
+acontece antes da emissão, senão o par recém-criado nasceria revogado junto.
+
+`PATCH /users/me` aceita `name` e `timezone` (IANA, validado contra a lista do
+runtime). **`baseCurrency` está fora de propósito**: não é campo de formatação, é
+a moeda em que o ledger inteiro está denominado — mudá-la sem tabela de câmbio
+reinterpretaria todo o histórico.
 
 **Todo JWT emitido carrega um `jti` único** (`AuthService.issueTokenPair`). Sem ele
 o payload seria só `{ sub, email, iat, exp }`, e `iat`/`exp` têm granularidade de
@@ -216,6 +234,7 @@ src/
 | `DELETE` | `/categories/:id` | Soft delete |
 | `POST` | `/transactions` | Cria transação, opcionalmente parcelada |
 | `GET` | `/transactions` | Lista com filtros `month`, `status`, `type`, `categoryId` |
+| `GET` | `/transactions/summary?month=` | Totais do mês por tipo e status, mais o saldo, **agregados no banco** |
 | `GET` | `/transactions/:id` | Busca |
 | `PATCH` | `/transactions/:id` | Edita uma única transação/parcela |
 | `PATCH` | `/transactions/:id/series` | Edita em lote a parcela indicada **e as futuras** da mesma série |
@@ -249,6 +268,7 @@ src/
 | `GET` | `/fixed-income/applications` · `/:id` | Lista / busca |
 | `POST` | `/fixed-income/applications/:id/simulate-redemption` | Simula o resgate numa data — **não persiste nada** |
 | `POST` | `/fixed-income/applications/:id/redeem` | Resgata (total ou parcial), calculando IOF e IR |
+| `POST` | `/fixed-income/applications/:id/transfer-wallet` | Move a aplicação para outra carteira |
 | `DELETE` | `/fixed-income/applications/:id` | Soft delete de aplicação ainda não resgatada |
 
 O cálculo do resgate encadeia: rendimento bruto → IOF (tabela regressiva dos
@@ -276,12 +296,19 @@ Tabela regressiva de IR por dias corridos entre aplicação e resgate:
 | `POST` | `/rebalance/simulate` | Simula um novo aporte contra as metas e devolve as compras recomendadas |
 | `GET` | `/projection/simulate` | Juros compostos: `monthlyContribution`, `annualReturnRate`, `months` |
 | `GET` | `/projection/monte-carlo` | Percentis 10/50/90: `monthlyContribution`, `expectedReturnRate`, `volatility`, `months`, `scenarios` (100–5000, default 1000) |
-| `GET` | `/ai-insights/summary` | Resumo interpretativo de patrimônio, rebalanceamento e fiscal |
+| `GET` | `/ai-insights/summary` | Resumo numérico de patrimônio, rebalanceamento e fiscal. `includeInsight=true` acrescenta o texto do LLM |
 | `POST` `GET` `PATCH` `DELETE` | `/goals` | Metas financeiras, com progresso calculado na leitura |
 | `PATCH` | `/goals/:id/cancel` · `/goals/:id/reopen` | Cancela / reabre |
 
 Retorno esperado e volatilidade do Monte Carlo são **input manual** nesta fase —
 não há histórico suficiente no banco para estimá-los.
+
+**O texto do LLM é opcional e não sai por default.** `GET /ai-insights/summary`
+devolve só os números (~200 ms, zero token); com `includeInsight=true` a resposta
+ganha a chave `insight` e custa uma chamada ao Groq. Quem abre um dashboard não
+necessariamente quer ler interpretação — e a mesma resposta traz os números que o
+texto comenta, para que a frase "isto resume o que você já viu" continue verdadeira.
+Se a geração falhar, a resposta volta sem a chave: os números não dependem dela.
 
 ### Auditoria — `audit`
 
@@ -403,6 +430,11 @@ atual).
   porcentagens-alvo.
 - O motor só sugere **compras** — nunca gera sugestão de venda automática. Venda é
   evento tributável e exige decisão explícita do usuário.
+- Meta de alocação duplicada (mesma classe, ou mesmo ativo) responde **409 com a
+  mensagem dizendo qual meta já existe**. Antes vazava como 500: a violação da
+  unique subia como erro genérico, e quem chamava a API direto via "erro de
+  servidor" onde havia conflito de invariante. A checagem explícita cobre o caso
+  comum, e o handler de unique cobre a corrida entre duas requisições.
 
 ### Infraestrutura
 
@@ -446,15 +478,15 @@ por par (ativo, custodiante).
 ## Testes
 
 ```bash
-npm test          # 314 passando + 5 skipped
+npm test          # 376 passando + 5 skipped
 npm run test:cov  # com cobertura
 ```
 
 Os 5 skipped são testes de **constraint de banco**
 (`wallets/wallet-constraints.spec.ts`): eles só rodam com `TEST_DATABASE_URL`
 definido, porque exercitam o índice único direto no Postgres — o invariante que o
-código depende que exista. Sem a variável a suíte reporta 314 passando e 5 skipped;
-com ela, 319 passando.
+código depende que exista. Sem a variável a suíte reporta 376 passando e 5 skipped;
+com ela, 381 passando.
 
 Regra do projeto: **todo cálculo financeiro** (preço médio, apuração de IR,
 rebalanceamento, resgate, projeção) precisa de teste unitário cobrindo os edge cases
@@ -545,9 +577,12 @@ de falhar no deploy. O lock gerado pelo npm 10 funciona nas quatro combinações
 
 ## Estado atual e limitações
 
-Fases 1 a 6e concluídas: fundação, carteira, fiscal completo, rebalanceamento,
+Fases 1 a 6g concluídas: fundação, carteira, fiscal completo, rebalanceamento,
 projeção + Monte Carlo + AI Insights, metas, carteiras, auditoria, consistência de
-resposta e preparação para deploy.
+resposta, deploy, edição de perfil e troca de senha.
+
+O `aloca-web` consome a API inteira e está publicado. A API deixou de ser um
+serviço sem cliente.
 
 O que **não** existe ainda, e é bom saber antes de procurar:
 
@@ -559,8 +594,13 @@ O que **não** existe ainda, e é bom saber antes de procurar:
   Notificações (6f) estão fora de escopo por ora: desproporcional para uso pessoal.
 - **Auditoria cobre só as 5 entities da allow-list.** Cadastro de apoio e alteração
   de alvo de alocação não têm histórico.
-- **Sem front-end.** O `aloca-web` (Angular) ainda não tem código. Enquanto isso, o
-  Swagger é a interface de cadastro — e é por isso que existe a dívida aberta abaixo.
+- **Excluir a conta não existe.** Não é só um endpoint: envolve decidir o destino
+  do ledger e do log de auditoria. Encerrar todas as sessões a partir da interface
+  também não existe — `logout` revoga um refresh token, e o access token segue
+  válido até expirar, que é o comportamento normal de JWT stateless.
+- **Recuperação de senha por e-mail não existe**, e depende da infraestrutura de
+  e-mail que também não existe. Trocar a senha estando logado, sim
+  (`POST /auth/change-password`).
 - **A API rodou ponta a ponta apenas com dado sintético** (dois smoke tests HTTP
   contra o Neon, ao fim das fases 6c e 6d, cobrindo o fluxo inteiro com limpeza ao
   final). Foi isso que revelou os defeitos de serialização corrigidos na 6d. O banco
@@ -571,13 +611,16 @@ O que **não** existe ainda, e é bom saber antes de procurar:
 ### DÍVIDA ABERTA — fechar o Swagger em produção
 
 `SWAGGER_ENABLED=true` está definida no Render **de propósito e em caráter
-temporário**: sem front-end, a documentação interativa é a única forma de cadastrar
-a carteira real. Os endpoints seguem protegidos por JWT, mas a superfície da API
-está pública. Cada boot em produção emite um aviso no log lembrando disso.
+temporário**: enquanto não havia front-end, a documentação interativa era a única
+forma de cadastrar a carteira real. Os endpoints seguem protegidos por JWT, mas a
+superfície da API está pública. Cada boot em produção emite um aviso no log
+lembrando disso.
 
-**Gatilho para fechar:** quando o `aloca-web` cobrir o cadastro de dados
-(transações, operações, aplicações de renda fixa). A ação é apagar a variável no
-painel do Render — o default fechado volta a valer sozinho, sem deploy de código.
+**O gatilho já foi atingido.** O `aloca-web` cobre o cadastro de transações,
+operações e aplicações de renda fixa, então a justificativa temporária caiu: o
+Swagger em produção agora é só superfície exposta sem contrapartida. A ação é
+apagar `SWAGGER_ENABLED` no painel do Render — o default fechado volta a valer
+sozinho, sem deploy de código.
 
 ---
 
