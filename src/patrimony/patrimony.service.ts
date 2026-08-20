@@ -153,25 +153,6 @@ export class PatrimonyService {
     return totals;
   }
 
-  /** Patrimônio lastreado numa corretora/custodiante específico (posições + renda fixa daquele custodiante). */
-  async getTotalByCustodian(
-    userId: string,
-    custodianId: string,
-  ): Promise<Decimal> {
-    const [positions, applications] = await Promise.all([
-      this.portfolioService.listPositions(userId, false),
-      this.fixedIncomeApplications.find({
-        where: { userId, custodianId, status: FixedIncomeStatus.ATIVA },
-      }),
-    ]);
-
-    const positionsValue = positions
-      .filter((p) => p.custodian.id === custodianId)
-      .reduce((acc, p) => acc.plus(p.totalCost), new Decimal(0));
-
-    return positionsValue.plus(this.sumFixedIncomeAtModelPrice(applications));
-  }
-
   /** Soma "a mercado-modelo" de um conjunto já filtrado de aplicações. */
   private sumFixedIncomeAtModelPrice(
     applications: FixedIncomeApplication[],
