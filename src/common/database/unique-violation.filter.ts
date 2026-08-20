@@ -20,10 +20,6 @@ const UNIQUE_VIOLATION = '23505';
  * depende deste mapa estar completo para transformar 500 em 409.
  */
 const MESSAGES: Record<string, string> = {
-  uq_allocation_target_user_asset:
-    'Já existe uma meta de alocação para esse ativo',
-  uq_allocation_target_user_class:
-    'Já existe uma meta de alocação para essa classe de ativo',
   uq_custodians_user_name: 'Já existe uma corretora/custodiante com esse nome',
   uq_categories_user_name_type: 'Já existe uma categoria com esse nome e tipo',
   uq_assets_user_ticker_class: 'Já existe um ativo com esse ticker e classe',

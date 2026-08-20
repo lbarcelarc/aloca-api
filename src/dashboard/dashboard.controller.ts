@@ -37,10 +37,10 @@ export class DashboardController {
     summary:
       'Números da tela Início: patrimônio, composição e fiscal do mês anterior',
     description:
-      'Fonte única do dashboard. Substitui o campo "data" de GET /ai-insights/summary, que será removido junto com aquele módulo. ' +
+      'Fonte única do dashboard. Substituiu o campo "data" do antigo GET /ai-insights/summary, removido junto com aquele módulo. ' +
       'Não chama LLM e não gasta token. ' +
       'Resposta PLANA (sem o invólucro "data"): o aninhamento existia só para separar os números do irmão "insight". ' +
-      'Não traz alerta de concentração — ele dependia de metas de alocação, que saem com o módulo de rebalanceamento.',
+      'Não traz alerta de concentração — ele dependia de metas de alocação, e o módulo de rebalanceamento foi removido.',
   })
   @ApiOkResponse({
     description:

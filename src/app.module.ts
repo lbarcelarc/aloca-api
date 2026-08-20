@@ -16,7 +16,6 @@ import { OperationsModule } from './operations/operations.module';
 import { PortfolioModule } from './portfolio/portfolio.module';
 import { FixedIncomeModule } from './fixed-income/fixed-income.module';
 import { TaxModule } from './tax/tax.module';
-import { RebalanceModule } from './rebalance/rebalance.module';
 import { ProjectionModule } from './projection/projection.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { MarketDataModule } from './market-data/market-data.module';
@@ -41,7 +40,6 @@ import { MarketDataModule } from './market-data/market-data.module';
     PortfolioModule,
     FixedIncomeModule,
     TaxModule,
-    RebalanceModule,
     ProjectionModule,
     DashboardModule,
     MarketDataModule,

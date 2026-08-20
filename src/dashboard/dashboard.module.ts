@@ -16,10 +16,10 @@ import { DashboardController } from './dashboard.controller';
  * pertence ao módulo do domínio correspondente.
  *
  * Por que não um controller no PatrimonyModule, que seria o palpite óbvio:
- * `PatrimonyService` é núcleo de cálculo sem controller, consumido por
- * rebalance, projection e ai-insights. Dar a ele a montagem do dashboard o
- * faria depender de TaxModule — e, enquanto existiu o campo de rebalance,
- * de RebalanceModule, que por sua vez injeta PatrimonyService: ciclo.
+ * `PatrimonyService` é núcleo de cálculo sem controller, consumido também
+ * por projection. Dar a ele a montagem do dashboard o faria depender de
+ * TaxModule — e, enquanto existiu o campo de rebalance, de RebalanceModule,
+ * que por sua vez injetava PatrimonyService: ciclo.
  *
  * As dependências são de mão única (dashboard → patrimony, tax) e nada
  * depende deste módulo, então removê-lo um dia é apagar uma pasta.

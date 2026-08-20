@@ -36,7 +36,7 @@ describe('UniqueViolationFilter', () => {
     filter.catch(
       queryError({
         code: '23505',
-        constraint: 'uq_allocation_target_user_class',
+        constraint: 'uq_custodians_user_name',
       }),
       host,
     );
@@ -45,7 +45,7 @@ describe('UniqueViolationFilter', () => {
     expect(thrown).toBeInstanceOf(ConflictException);
     expect(thrown.getStatus()).toBe(409);
     expect(thrown.message).toBe(
-      'Já existe uma meta de alocação para essa classe de ativo',
+      'Já existe uma corretora/custodiante com esse nome',
     );
   });
 

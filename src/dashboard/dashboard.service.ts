@@ -16,15 +16,16 @@ export class DashboardService {
   /**
    * Fonte única da tela Início. Nasceu como o campo `data` de
    * `GET /ai-insights/summary` e foi extraída para cá antes da remoção
-   * daquele módulo, para que a remoção não derrubasse o dashboard.
+   * daquele módulo, justamente para que a remoção — já feita — não
+   * derrubasse o dashboard.
    *
    * NÃO TEM alerta de concentração, e a ausência é deliberada. O bloco era
    * alimentado por `RebalanceService.simulate`, onde `excessPercentage` é
    * `percentualAtual − targetPercentage`: o alerta é definido EM RELAÇÃO A UM
-   * `AllocationTarget`. Com a remoção do módulo de rebalanceamento não
-   * sobram alvos, e não há o que calcular — o bloco morreria de qualquer
-   * forma, então o endpoint nasceu sem ele em vez de nascer acoplado a um
-   * módulo condenado.
+   * `AllocationTarget`. Com o módulo de rebalanceamento removido não há
+   * alvos, e não há o que calcular — o bloco morreria de qualquer forma,
+   * então o endpoint nasceu sem ele em vez de nascer acoplado a um módulo
+   * que já estava condenado.
    *
    * Existe uma versão do alerta que sobreviveria: uma regra SEM alvo
    * ("classe acima de X% do patrimônio"), calculável só com
