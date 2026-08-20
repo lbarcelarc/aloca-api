@@ -22,7 +22,7 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 - Groq (openai/gpt-oss-20b) como único provedor de LLM em `ai-insights`
 - Jest para testes unitários
 
-## Estado atual do projeto (atualizado em 19/08/2026)
+## Estado atual do projeto (atualizado em 20/08/2026)
 
 Fases 1 a 6e completas: fundação (auth e-mail/senha, transações, orçamento), carteira
 (assets/custodians/operations/portfolio), fiscal completo (ações, cripto, renda fixa,
@@ -31,12 +31,12 @@ Insights, metas financeiras (6a), carteiras (6b), auditoria (6c), consistência 
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
-381 testes: 376 unitários passando + 5 de constraint de banco, estes últimos só com
+418 testes: 413 unitários passando + 5 de constraint de banco, estes últimos só com
 `TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 376 passando e 5 skipped.
+suíte reporta 413 passando e 5 skipped.
 
-Schema do Neon em dia: 10 de 10 migrations aplicadas, a última sendo
-`Phase6cAuditLog1787200114300`. Conferir com
+Schema do Neon em dia: 11 de 11 migrations aplicadas, a última sendo
+`Phase6iCategoriesSeedAndArchive1787243900000`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 O banco do `DATABASE_URL` tem apenas **dado sintético de teste**: usuários descartáveis
@@ -160,6 +160,40 @@ HTTP, mas contra valores inventados.
   Recomendação registrada: hard delete imediato, exigindo a senha atual, em transação.
   Soft delete + purga foi descartado porque a purga dependeria de CRON externo que não
   existe — viraria "nunca apagado" com aparência de apagado.
+- **6i — Categorias semeadas e arquivamento: CONCLUÍDA.** Usuário novo caía numa tela de
+  categorias vazia e tinha que inventar a própria taxonomia antes de lançar a primeira
+  despesa.
+  - **Semeadura de 17 categorias** (12 despesa, 5 receita — a lista vive em
+    `transactions/default-categories.ts`) dentro da MESMA transação do `register` que já
+    cria a carteira Principal. O `manager` compartilhado é a garantia: se qualquer passo
+    falhar, o rollback leva usuário, carteira e categorias juntos. Usuário sem categoria
+    é o mesmo tipo de estado quebrado que usuário sem carteira.
+  - **`archivedAt` (timestamptz nullable)** guarda QUANDO parou de ser usada, não só o
+    fato. `POST /categories/:id/archive` e `/unarchive` (padrão de `/pay` e `/cancel`),
+    ambos idempotentes. `GET /categories?includeArchived=true`, **default false** —
+    quem chama sem parâmetro é o formulário de lançamento, que nunca pode oferecer
+    arquivada.
+  - **Arquivar NÃO libera o nome.** A unique é parcial em `deletedAt IS NULL` e
+    arquivada tem `deletedAt` nulo, então o banco já garante sem código. Se liberasse,
+    **desarquivar** viraria operação capaz de falhar por colisão, sem saída limpa; com o
+    nome reservado, desarquivar nunca falha. O 409 do create detecta que a conflitante
+    está arquivada e manda desarquivar em vez de dar mensagem genérica.
+  - **`isDefault`** bloqueia SÓ a exclusão. Renomear, recolorir e arquivar seguem
+    liberados — uma "Mercado" semeada que o usuário renomeie continua sendo dele.
+  - **`DELETE` com três recusas em 409**, todas sugerindo arquivar: `isDefault`;
+    existência de transação de QUALQUER status (inclusive CANCELED — é predicado de
+    existência, sem filtro, que não precisa ser revisitado a cada status novo); e
+    existência de orçamento (a FK `budgets.categoryId` é RESTRICT, mas o `softDelete`
+    não a dispara — o budget ficaria apontando para categoria que o TypeORM não devolve
+    mais, e a linha do orçamento perderia o nome na tela). `204` quando passa.
+  - **Categoria arquivada não recebe lançamento novo** (`POST`/`PATCH` de transação, só
+    quando o `categoryId` arquivado vem explicitamente no corpo): "some da seleção" é
+    regra de servidor, não só de tela. Transação existente cuja categoria foi arquivada
+    depois continua editável em valor, descrição e datas — arquivar não congela o
+    passado.
+  - **SEM BACKFILL, decisão consciente** (registrada na migration): as contas que já
+    existiam são sintéticas e serão apagadas antes do primeiro uso real. Usuário criado
+    ANTES da migration segue com a tela vazia e `isDefault` false em tudo. Não é bug.
 
 ## Próximo passo
 
@@ -342,7 +376,7 @@ pior —, mas significa que migration quebrada em produção vira indisponibilid
 contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
 dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
 `reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
-lista as 10 migrations aplicadas a partir do build.
+lista as 11 migrations aplicadas a partir do build.
 
 ### Variáveis de ambiente (todas obrigatórias, salvo indicação)
 
@@ -445,8 +479,8 @@ protegidos por JWT) e cada boot em produção emite um aviso no log.
 
 Depois de apagá-la, remover esta seção.
 
-Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
-`Phase6cAuditLog1787200114300`. Conferir com
+Estado do schema em produção (Neon): 11 migrations aplicadas, a última sendo
+`Phase6iCategoriesSeedAndArchive1787243900000`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer
@@ -455,6 +489,13 @@ Estado do schema em produção (Neon): 10 migrations aplicadas, a última sendo
 - Não deixar o LLM do módulo `ai-insights` calcular números — ele só recebe dados já
   calculados pelo backend em JSON estruturado e escreve texto interpretativo.
 - Não implementar venda automática no rebalanceamento.
+- **Não semear (nem sugerir) categoria de "Rendimentos", "Investimentos", "Dividendos"
+  ou "JCP" no fluxo de caixa.** Dividendo, JCP e rendimento de renda fixa são eventos do
+  LEDGER (`operations`, `fixed-income`), não fluxo de caixa. Uma categoria dessas
+  convida o usuário a relançar como receita algo que o patrimônio já contabiliza: o
+  mesmo dinheiro apareceria duas vezes, o patrimônio sairia inflado e nada no sistema
+  acusaria o erro. A ressalva está em `transactions/default-categories.ts`, com teste
+  que falha se alguém acrescentar uma.
 - Não misturar apuração fiscal entre classes de ativo diferentes.
 - Não commitar `.env`, chaves de API ou connection strings.
 - **Não tornar `baseCurrency` editável.** Ela não é campo de formatação: é a moeda em
