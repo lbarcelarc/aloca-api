@@ -19,6 +19,7 @@ import { TaxModule } from './tax/tax.module';
 import { RebalanceModule } from './rebalance/rebalance.module';
 import { ProjectionModule } from './projection/projection.module';
 import { AiInsightsModule } from './ai-insights/ai-insights.module';
+import { DashboardModule } from './dashboard/dashboard.module';
 import { MarketDataModule } from './market-data/market-data.module';
 import { AuditModule } from './audit/audit.module';
 
@@ -45,6 +46,7 @@ import { AuditModule } from './audit/audit.module';
     RebalanceModule,
     ProjectionModule,
     AiInsightsModule,
+    DashboardModule,
     MarketDataModule,
     AuditModule,
   ],

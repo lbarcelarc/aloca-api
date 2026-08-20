@@ -1,0 +1,80 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { PatrimonyService } from '../patrimony/patrimony.service';
+import { TaxReportService } from '../tax/tax-report.service';
+import { getPreviousMonth } from './utils/previous-month.util';
+import { DashboardSummary, DashboardTaxSummary } from './dashboard.types';
+
+@Injectable()
+export class DashboardService {
+  private readonly logger = new Logger(DashboardService.name);
+
+  constructor(
+    private readonly patrimonyService: PatrimonyService,
+    private readonly taxReportService: TaxReportService,
+  ) {}
+
+  /**
+   * Fonte única da tela Início. Nasceu como o campo `data` de
+   * `GET /ai-insights/summary` e foi extraída para cá antes da remoção
+   * daquele módulo, para que a remoção não derrubasse o dashboard.
+   *
+   * NÃO TEM alerta de concentração, e a ausência é deliberada. O bloco era
+   * alimentado por `RebalanceService.simulate`, onde `excessPercentage` é
+   * `percentualAtual − targetPercentage`: o alerta é definido EM RELAÇÃO A UM
+   * `AllocationTarget`. Com a remoção do módulo de rebalanceamento não
+   * sobram alvos, e não há o que calcular — o bloco morreria de qualquer
+   * forma, então o endpoint nasceu sem ele em vez de nascer acoplado a um
+   * módulo condenado.
+   *
+   * Existe uma versão do alerta que sobreviveria: uma regra SEM alvo
+   * ("classe acima de X% do patrimônio"), calculável só com
+   * `getCompositionByClass`, sem rebalance nenhum. Ela não foi implementada
+   * de propósito: escolher o threshold é decisão de produto, e escolhê-lo no
+   * escuro, de carona numa extração, seria fixar um número sem informação.
+   * Fica para quando o uso com dado real disser qual é o número.
+   */
+  async getSummary(userId: string): Promise<DashboardSummary> {
+    const [totalPatrimony, compositionByClass, taxLastMonth] =
+      await Promise.all([
+        this.patrimonyService.getCurrentTotal(userId),
+        this.patrimonyService.getCompositionByClass(userId),
+        this.getTaxLastMonth(userId),
+      ]);
+
+    return {
+      totalPatrimony: totalPatrimony.toFixed(2),
+      compositionByClass,
+      taxLastMonth,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Falha na apuração vira `null` + warn, nunca exceção: o dashboard é a
+   * primeira tela do app e não pode ficar em branco porque o relatório
+   * fiscal do mês anterior explodiu. Os outros blocos seguem servíveis.
+   */
+  private async getTaxLastMonth(
+    userId: string,
+  ): Promise<DashboardTaxSummary | null> {
+    try {
+      const { year, month } = getPreviousMonth(new Date());
+      const report = await this.taxReportService.getMonthlyReport(
+        userId,
+        year,
+        month,
+      );
+      return {
+        referenceMonth: report.referenceMonth,
+        totalTaxDueViaDarf: report.totalTaxDueViaDarf,
+        totalIrWithheldAtSource: report.totalIrWithheldAtSource,
+        darfDueDate: report.darfDueDate,
+      };
+    } catch (error) {
+      this.logger.warn(
+        `Falha ao coletar resumo fiscal do mês anterior para o dashboard: ${(error as Error).message}`,
+      );
+      return null;
+    }
+  }
+}
