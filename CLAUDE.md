@@ -462,12 +462,20 @@ A cadeia é toda de desenvolvimento: `jest` → `jest-resolve` → `unrs-resolve
 `@unrs/resolver-binding-wasm32-wasi` → `@emnapi/*`. Não dá para resolver na origem sem
 trocar o Jest, e o custo disso é desproporcional.
 
-**Regra:** mexeu em dependência, regenere e verifique o lock com a major do deploy:
+**Regra:** qualquer mexida no `package.json` — instalar, **desinstalar**, subir ou
+baixar versão — pede regeneração e verificação do lock com a major do deploy:
 
 ```
 npm run lock:regen    # npx npm@10 install --package-lock-only
 npm run lock:verify   # npx npm@10 ci --dry-run --os=linux --cpu=x64
 ```
+
+DESINSTALAR CONTA. Em 20/08/2026 o deploy quebrou com o mesmo `EUSAGE` desta seção
+porque um `npm uninstall groq-sdk` (na remoção do AI Insights) regenerou o lock com o
+npm 11 e ninguém rodou o `lock:regen` — a regra estava escrita de um jeito que dava a
+impressão de cobrir só adição. Remover pacote também faz o npm reescrever a árvore
+inteira, inclusive dependências opcionais aninhadas que nada tinham a ver com o pacote
+removido. O gatilho é o lock mudar, e ele muda nos dois sentidos.
 
 `lock:verify` reproduz exatamente o ambiente do Render e é o teste que faltava: falha
 localmente em segundos, em vez de falhar no deploy. O lock gerado pelo npm 10 funciona

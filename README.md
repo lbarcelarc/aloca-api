@@ -113,7 +113,7 @@ Nunca commitar `.env`, chaves ou connection string.
 | `npm run migration:revert` | Reverte a última |
 | `npm run migration:run:prod` / `migration:show:prod` | Mesmas operações a partir de `dist/`, sem `ts-node` |
 | `npm run start:render` | `migration:run:prod && start:prod` — o start de produção |
-| `npm run lock:regen` / `lock:verify` | Regenera/valida o `package-lock.json` com npm 10 (ver [Deploy](#deploy)) |
+| `npm run lock:regen` / `lock:verify` | Regenera/valida o `package-lock.json` com npm 10 — depois de instalar **ou desinstalar** dependência (ver [Deploy](#deploy)) |
 
 ---
 
@@ -544,7 +544,14 @@ falha. A cadeia é toda de desenvolvimento
 (`jest → jest-resolve → unrs-resolver → @unrs/... → @emnapi/*`), e resolvê-la na
 origem exigiria trocar o Jest.
 
-**Regra: mexeu em dependência, regenere e verifique o lock com a major do deploy.**
+**Regra: qualquer mexida no `package.json` — instalar, desinstalar, subir ou baixar
+versão — pede `lock:regen` e `lock:verify` com a major do deploy.** Desinstalar conta:
+foi um `npm uninstall groq-sdk` que quebrou o deploy em 20/08/2026, porque remover um
+pacote também faz o npm 11 reescrever a árvore inteira do lock, inclusive as
+dependências opcionais aninhadas que nada tinham a ver com o pacote removido.
+
+A leitura de que a regra valia só para adição é o que fez ela passar batido. Não
+vale: o gatilho é o lock mudar, e ele muda nos dois sentidos.
 
 ```bash
 npm run lock:regen    # npx npm@10 install --package-lock-only
@@ -618,7 +625,8 @@ sozinho, sem deploy de código.
   da regra.
 - Ao excluir ou atualizar registro, use `softRemove(entity)` / `remove(entity)` /
   `save(entity)` — validação e hooks de entidade, que a query por critério pula.
-- Regenere o lock com `npm run lock:regen` sempre que mexer em dependência.
+- Regenere o lock com `npm run lock:regen` e confira com `npm run lock:verify` a cada
+  mexida em dependência — **instalar e desinstalar**, subir e baixar versão.
 
 **Não faça:**
 
