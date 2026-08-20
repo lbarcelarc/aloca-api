@@ -32,16 +32,16 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 Fases 1 a 6e completas: fundação (auth e-mail/senha, transações, orçamento), carteira
 (assets/custodians/operations/portfolio), fiscal completo (ações, cripto, renda fixa,
 relatório consolidado), rebalanceamento (removido), projeção patrimonial + Monte
-Carlo (removido) + AI Insights (removido), metas financeiras (6a), carteiras (6b),
-auditoria (6c, removida), consistência de
+Carlo (removido) + AI Insights (removido), metas financeiras (6a, removidas),
+carteiras (6b, removidas), auditoria (6c, removida), consistência de
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
-351 testes: 346 unitários passando + 5 de constraint de banco, estes últimos só com
-`TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 346 passando e 5 skipped. Eram 418 antes do Bloco 1: os 67 que faltam
-eram testes de rebalanceamento, Monte Carlo, AI Insights e auditoria, e saíram junto
-com o código que exercitavam.
+273 testes unitários, todos passando e nenhum skipped. Eram 418 antes do Bloco 1: os
+5 skipped eram as constraints de carteira, que só rodavam com `TEST_DATABASE_URL` e
+saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
+Insights, auditoria, carteiras e metas, que saíram junto com o código que
+exercitavam.
 
 Schema do Neon em dia: 13 de 13 migrations aplicadas, as duas últimas sendo
 `DropAuditLogs1787260000000` e `DropAllocationTargets1787260000100`. Conferir com
@@ -55,8 +55,6 @@ HTTP, mas contra valores inventados.
 
 **Lacunas confirmadas por diagnóstico (não assumir, checar de novo se depender disso):**
 
-- Auditoria existe apenas para as 5 entities da allow-list `AuditedEntity` (6c — ver
-  roadmap); cadastro de apoio e alteração de alvo de alocação não têm histórico.
 - Não existe nenhuma infraestrutura de e-mail/notificação (nem dependência, nem stub).
   Consequência prática: **não há recuperação de senha**. Quem esquecer a senha só sai
   disso por intervenção manual no banco — a troca autenticada (6g) exige a senha atual.
@@ -67,18 +65,18 @@ HTTP, mas contra valores inventados.
 
 ## Roadmap — Fase 6 (concluída no que era prioritário)
 
-- **6a — Metas financeiras (goals): CONCLUÍDA.** Meta lê o valor acumulado de uma
-  fonte (`PATRIMONIO_TOTAL`, `CLASSE_ATIVO`, `CUSTODIANTE` via `PatrimonyService`, ou
-  `MANUAL` para dinheiro não modelado) — nunca por relançamento manual de aporte.
-  `EM_ANDAMENTO -> ATINGIDA` é promovido na própria leitura e congela `achievedAt` +
-  `achievedAmount`; meta atingida não consulta mais a fonte, então nunca "desatinge".
-- **6b — Múltiplas carteiras (wallets): CONCLUÍDA.** Carteira é um pote com saldo
-  exclusivo, eixo ORGANIZACIONAL ortogonal ao `Custodian`, que é eixo FACTUAL. Um par
-  (`assetId`, `custodianId`) pertence a exatamente uma carteira — invariante garantido
-  por unique index em `position_wallet_assignments`, não por disciplina de código. É ele
-  que permite `tax` e `position-calculator` seguirem ignorando `walletId` por completo.
-  Renda fixa leva `walletId` direto na linha (aplicação é indivisível). Toda conta nasce
-  com a carteira "Principal", criada na mesma transação do cadastro.
+- **6a — Metas financeiras (goals): CONCLUÍDA e depois REMOVIDA (Bloco 1, segundo
+  grupo).** Meta lia o valor acumulado de uma fonte, e a promoção para ATINGIDA
+  congelava o valor para nunca "desatingir". Saiu porque meta é motivação, não
+  controle: toda a mecânica de fonte dinâmica, imutabilidade e congelamento existia
+  para resolver problemas que a própria feature criou.
+- **6b — Múltiplas carteiras (wallets): CONCLUÍDA e depois REMOVIDA (Bloco 1, segundo
+  grupo).** Carteira era um pote com saldo exclusivo, eixo ORGANIZACIONAL ortogonal ao
+  `Custodian`, que é eixo FACTUAL. Saiu porque earmarking é problema de quem tem
+  patrimônio grande e disperso, e com poucas posições o pote competia mentalmente com
+  a corretora — soam parecido e significam o oposto. Saiu junto com as metas por
+  necessidade: `Goal.sourceWalletId` era o que impedia duas metas contra o patrimônio
+  total de contarem o mesmo real duas vezes.
 - **6c — Auditoria (audit): CONCLUÍDA e depois REMOVIDA (Bloco 1).** Escopo deliberadamente estreito: registra
   mudança em dado que afeta cálculo financeiro, para responder "o que aconteceu com esse
   registro" quando um número parecer errado — não é compliance. Auditadas: `Operation`,
@@ -173,10 +171,10 @@ HTTP, mas contra valores inventados.
   categorias vazia e tinha que inventar a própria taxonomia antes de lançar a primeira
   despesa.
   - **Semeadura de 17 categorias** (12 despesa, 5 receita — a lista vive em
-    `transactions/default-categories.ts`) dentro da MESMA transação do `register` que já
-    cria a carteira Principal. O `manager` compartilhado é a garantia: se qualquer passo
-    falhar, o rollback leva usuário, carteira e categorias juntos. Usuário sem categoria
-    é o mesmo tipo de estado quebrado que usuário sem carteira.
+    `transactions/default-categories.ts`) dentro da MESMA transação do `register`. O
+    `manager` compartilhado é a garantia: se a semeadura falhar, o rollback leva o
+    usuário junto. Usuário sem categoria é estado quebrado. (A transação também criava
+    a carteira Principal, até as carteiras saírem no segundo grupo do Bloco 1.)
   - **`archivedAt` (timestamptz nullable)** guarda QUANDO parou de ser usada, não só o
     fato. `POST /categories/:id/archive` e `/unarchive` (padrão de `/pay` e `/cancel`),
     ambos idempotentes. `GET /categories?includeArchived=true`, **default false** —
@@ -227,19 +225,25 @@ saíram do código, e as tabelas saíram do banco por migration.
 
 O que ficou de pé por ter vida própria: `PatrimonyService` (nasceu dentro do
 rebalanceamento, hoje serve projection e dashboard), o `UniqueViolationFilter` (nasceu
-do 500 em meta duplicada, hoje cobre custodiantes, categorias, ativos, carteiras e
+do 500 em meta duplicada, hoje cobre custodiantes, categorias, ativos e
 orçamentos) e a escrita pela entity carregada (nasceu da auditoria, hoje vale pela
 validação e pelos hooks de entidade).
 
-Fora deste grupo, de propósito: carteiras e metas. Ficam para um segundo grupo.
+**Segundo grupo (20/08/2026): carteiras e metas.** As duas juntas, e nessa ordem de
+dependência: `Goal.sourceWalletId` existia porque meta contra patrimônio total conta
+o mesmo dinheiro duas vezes, então metas sem carteiras devolveriam o earmarking. Com
+elas saíram a criação da carteira Principal no cadastro, o `ensureAssignment` das
+operações, o `walletId` da renda fixa com o endpoint `transfer-wallet` que existia só
+para esvaziar carteira, e `getTotalByWallet`/`getTotalsByWallet`/`getTotalByCustodian`
+do `PatrimonyService`, que sem os dois consumidores viraram código morto.
 
 ## Próximo passo
 
 **Cadastrar a carteira REAL, e fechar as lacunas que o frontend for encontrando.**
 
 O `aloca-web` (Angular) cobre autenticação, carteira de investimentos, fluxo de caixa,
-renda fixa, carteiras, fiscal, projeção e metas. Foi construindo-o que apareceram as
-cinco pendências da 6g.
+renda fixa, fiscal e projeção. Foi construindo-o que apareceram as cinco pendências
+da 6g.
 
 O front foi ajustado ao Bloco 1 **antes** da API, e nessa ordem de propósito: primeiro
 a tela deixa de chamar o endpoint, depois o endpoint some. Nenhuma tela ficou apontando
@@ -248,8 +252,8 @@ para rota removida.
 Construir o front contra a API real já pagou por si: apareceram três defeitos que dado
 sintético não pegou — `simulate-redemption` aceitando aplicação RESGATADA (corrigido em
 18/08/2026), a ausência de patrimônio por carteira em `GET /wallets`, e a
-impossibilidade de reatribuir a carteira de uma aplicação de renda fixa, que deixava a
-carteira impossível de esvaziar. As três estão fechadas.
+impossibilidade de reatribuir a carteira de uma aplicação de renda fixa. As três foram
+fechadas; as duas últimas deixaram de existir com a remoção das carteiras.
 
 O que ainda falta é o dado REAL: valores, datas e casos de borda da carteira de verdade
 (evento corporativo, venda com prejuízo, mês que ultrapassa a isenção de R$ 20 mil,
@@ -267,8 +271,6 @@ src/
 ├── users/           # cadastro, perfil
 ├── transactions/    # fluxo de caixa, parcelas, recorrências
 ├── budgets/         # orçamento por categoria
-├── goals/           # metas financeiras
-├── wallets/         # carteiras (potes) e atribuição de posições
 ├── assets/          # cadastro de ativos (ticker, classe, moeda)
 ├── operations/      # compra/venda, eventos corporativos
 ├── portfolio/        # preço médio, custódia, rentabilidade
@@ -325,20 +327,6 @@ src/
 - Prejuízo em uma classe de ativo (ex: cripto) não compensa lucro em outra (ex: ações).
 - Compra e venda do mesmo ativo no mesmo dia é sinalizada automaticamente como day
   trade (tributação 20%) e tratada em saldo separado do swing trade (15%).
-
-**Carteiras (wallets)**
-
-- Carteira nunca entra em cálculo fiscal nem em validação de custódia. Apuração e
-  custódia são fatos; carteira é rótulo que o usuário dá ao próprio dinheiro. Há
-  comentários de decisão em `wallets/entities/wallet.entity.ts`,
-  `operations/utils/position-calculator.util.ts`, `tax/tax.service.ts` e
-  `tax/utils/day-trade.util.ts` — **não são omissões a corrigir**.
-- Preço médio jamais é segregado por carteira. Filtrar por carteira seleciona posições
-  inteiras (o par pertence a uma só), nunca reparte uma posição por dentro.
-- Transferir posição entre carteiras é troca de rótulo: uma linha alterada, nenhuma
-  operação criada, nenhum evento tributável.
-- Apagar carteira com conteúdo é recusado (nunca move patrimônio silenciosamente); a
-  carteira Principal não é removível.
 
 **Escrita pela entity carregada**
 

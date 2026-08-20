@@ -195,8 +195,6 @@ src/
 ├── users/           # cadastro, perfil
 ├── transactions/    # fluxo de caixa, parcelas, categorias
 ├── budgets/         # orçamento por categoria
-├── goals/           # metas financeiras
-├── wallets/         # carteiras (potes) e atribuição de posições
 ├── assets/          # cadastro de ativos (ticker, classe, moeda)
 ├── custodians/      # corretoras/custodiantes
 ├── operations/      # compra/venda, eventos corporativos
@@ -239,20 +237,17 @@ src/
 | `GET` | `/budgets?month=YYYY-MM` | Lista os orçamentos do mês **com o gasto real já agregado** |
 | `DELETE` | `/budgets/:id` | Remove |
 
-### Carteira — `assets`, `custodians`, `operations`, `portfolio`, `wallets`
+### Carteira — `assets`, `custodians`, `operations`, `portfolio`
 
 | Método | Rota | O que faz |
 | --- | --- | --- |
 | `POST` `GET` `PATCH` `DELETE` | `/assets` | Ativos: `ACAO`, `BDR`, `CRIPTO`, `RENDA_FIXA`. `ticker` e `class` são imutáveis; o `PATCH` só altera nome e moeda |
 | `POST` `GET` `PATCH` `DELETE` | `/custodians` | Corretoras/custodiantes |
 | `POST` | `/operations` | Registra `BUY`, `SELL`, `SPLIT`, `REVERSE_SPLIT`, `BONUS`, `DIVIDEND`, `JCP` |
-| `GET` | `/operations` | Lista com filtros `assetId`, `custodianId`, `walletId`, `type` |
+| `GET` | `/operations` | Lista com filtros `assetId`, `custodianId`, `type` |
 | `GET` `DELETE` | `/operations/:id` | Busca / soft delete |
 | `GET` | `/portfolio/positions` | Posições consolidadas (quantidade + preço médio). `includeZero` traz as zeradas |
 | `GET` | `/portfolio/positions/:assetId/:custodianId` | Posição de um ativo numa corretora específica |
-| `POST` `GET` `PATCH` `DELETE` | `/wallets` | Carteiras (potes) |
-| `GET` | `/wallets/assignments?walletId=` | Posições (ativo + custodiante) atribuídas a carteiras |
-| `POST` | `/wallets/transfer-position` | Transfere uma posição **inteira** para outra carteira |
 
 ### Renda fixa — `fixed-income`
 
@@ -262,7 +257,6 @@ src/
 | `GET` | `/fixed-income/applications` · `/:id` | Lista / busca |
 | `POST` | `/fixed-income/applications/:id/simulate-redemption` | Simula o resgate numa data — **não persiste nada** |
 | `POST` | `/fixed-income/applications/:id/redeem` | Resgata (total ou parcial), calculando IOF e IR |
-| `POST` | `/fixed-income/applications/:id/transfer-wallet` | Move a aplicação para outra carteira |
 | `DELETE` | `/fixed-income/applications/:id` | Soft delete de aplicação ainda não resgatada |
 
 O cálculo do resgate encadeia: rendimento bruto → IOF (tabela regressiva dos
@@ -306,19 +300,17 @@ não há mais metas contra as quais comparar. Uma versão sem alvo ("classe acim
 patrimônio") é possível, mas escolher o threshold é decisão de produto e fica para
 quando o uso com dado real disser qual é o número.
 
-### Planejamento — `projection`, `goals`
+### Planejamento — `projection`
 
 | Método | Rota | O que faz |
 | --- | --- | --- |
 | `GET` | `/projection/simulate` | Juros compostos: `monthlyContribution`, `annualReturnRate`, `months` |
-| `POST` `GET` `PATCH` `DELETE` | `/goals` | Metas financeiras, com progresso calculado na leitura |
-| `PATCH` | `/goals/:id/cancel` · `/goals/:id/reopen` | Cancela / reabre |
 
 A taxa de retorno é **input manual** — o sistema não estima retorno a partir de
 histórico, e não finge estimar. A projeção devolve a premissa junto da série, para
 que ela não fique escondida atrás do gráfico.
 
-**Removidos no primeiro grupo do Bloco 1** (`/rebalance/*`, `/projection/monte-carlo`,
+**Removidos no Bloco 1, primeiro grupo** (`/rebalance/*`, `/projection/monte-carlo`,
 `/ai-insights/summary`, `/audit-logs`): o rebalanceamento aplicava percentuais-alvo
 sobre custo de aquisição, sem cotação no sistema, e recomendava compra na direção
 errada; o Monte Carlo pedia volatilidade e retorno esperado, que ninguém fora do
@@ -326,6 +318,16 @@ mercado sabe informar, e devolvia um funil de aparência precisa; o resumo por L
 reescrevia em prosa números que a tela já mostrava; e o log de auditoria, em uso
 individual, auditava o próprio dono. Os números da tela Início saem por
 `GET /dashboard/summary`.
+
+**Removidos no segundo grupo** (`/wallets/*`, `/goals/*`,
+`/fixed-income/applications/:id/transfer-wallet`, e o filtro `?walletId=` de
+`GET /operations`): earmarking é problema de quem tem patrimônio grande e disperso,
+e com poucas posições o pote competia mentalmente com a corretora, que soa parecido
+e significa o oposto; meta é motivação, não controle, e a mecânica de fonte
+dinâmica, imutabilidade e congelamento existia para resolver problemas que a
+própria feature criou. As duas saíram juntas porque `Goal.sourceWalletId` era o
+que impedia que duas metas contra o patrimônio total contassem o mesmo real duas
+vezes — metas sem carteiras devolveriam o problema de earmarking.
 
 ---
 
@@ -367,39 +369,6 @@ base, não por filtro manual esquecível em cada endpoint.
   **day trade** (20%) e tratada em saldo separado do **swing trade** (15%). Cripto
   não distingue day/swing (modalidade `UNIFIED`, 15%).
 - Ações e BDRs são a mesma classe fiscal.
-
-### Carteiras (wallets)
-
-Carteira é o eixo **organizacional**; custodiante é o eixo **factual**. São
-ortogonais.
-
-- Carteira **nunca** entra em cálculo fiscal nem em validação de custódia. Há
-  comentários explicando isso em `wallets/entities/wallet.entity.ts`,
-  `operations/utils/position-calculator.util.ts`, `tax/tax.service.ts` e
-  `tax/utils/day-trade.util.ts` — **não são omissões a corrigir**.
-- Um par (`assetId`, `custodianId`) pertence a **exatamente uma** carteira —
-  garantido por unique index em `position_wallet_assignments`, não por disciplina de
-  código. É esse invariante que permite `tax` e `position-calculator` ignorarem
-  `walletId` por completo.
-- Preço médio jamais é segregado por carteira. Filtrar por carteira seleciona
-  posições inteiras, nunca reparte uma posição por dentro.
-- Transferir posição entre carteiras é troca de rótulo: uma linha alterada, nenhuma
-  operação criada, **nenhum evento tributável**.
-- Apagar carteira com conteúdo é recusado (nunca move patrimônio silenciosamente);
-  a carteira **Principal** não é removível e nasce junto com a conta, na mesma
-  transação do cadastro.
-- Renda fixa leva `walletId` direto na linha, porque a aplicação é indivisível.
-- `AllocationTarget` segue no nível do usuário — meta de alocação por carteira ficou
-  de fora de propósito.
-
-### Metas (goals)
-
-- A meta **lê** o valor acumulado de uma fonte (`PATRIMONIO_TOTAL`, `CLASSE_ATIVO`,
-  `CUSTODIANTE`, `CARTEIRA` via `PatrimonyService`, ou `MANUAL` para dinheiro não
-  modelado) — nunca por relançamento manual de aporte.
-- `EM_ANDAMENTO → ATINGIDA` é promovido na própria leitura e **congela**
-  `achievedAt` e `achievedAmount`. Meta atingida não consulta mais a fonte, então
-  nunca "desatinge" por oscilação de mercado.
 
 ### Escrita pela entity carregada
 
@@ -447,32 +416,30 @@ npm run typeorm -- migration:show
 ```
 
 Entities principais: `User`, `RefreshToken`, `Category`, `Transaction`, `Budget`,
-`Goal`, `Wallet`, `PositionWalletAssignment`, `Asset`, `Custodian`, `Operation`,
-`FixedIncomeApplication`, `AllocationTarget`, `TaxMonthlyAssessment`, `AuditLog`.
+`Asset`, `Custodian`, `Operation`, `FixedIncomeApplication`,
+`TaxMonthlyAssessment`.
 
 Boa parte dos invariantes está no **banco**, não no código: unique parcial de
 categoria por usuário, unique de ativo por (usuário, ticker, classe), unique de
-apuração por (usuário, mês, classe, modalidade) e a unique que garante uma carteira
-por par (ativo, custodiante).
+apuração por (usuário, mês, classe, modalidade).
 
 ---
 
 ## Testes
 
 ```bash
-npm test          # 346 passando + 5 skipped
+npm test          # 273 passando
 npm run test:cov  # com cobertura
 ```
 
-Os 5 skipped são testes de **constraint de banco**
-(`wallets/wallet-constraints.spec.ts`): eles só rodam com `TEST_DATABASE_URL`
-definido, porque exercitam o índice único direto no Postgres — o invariante que o
-código depende que exista. Sem a variável a suíte reporta 346 passando e 5 skipped;
-com ela, 351 passando.
+Não há mais teste dependente de banco: os 5 skipped eram as constraints de carteira
+(`wallets/wallet-constraints.spec.ts`), que só rodavam com `TEST_DATABASE_URL` e
+saíram com a feature. Se voltar a existir invariante garantido só pelo Postgres, o
+padrão daquele arquivo é o que se repete.
 
-Regra do projeto: **todo cálculo financeiro** (preço médio, apuração de IR,
-rebalanceamento, resgate, projeção) precisa de teste unitário cobrindo os edge cases
-da regra de negócio correspondente.
+Regra do projeto: **todo cálculo financeiro** (preço médio, apuração de IR, resgate,
+projeção) precisa de teste unitário cobrindo os edge cases da regra de negócio
+correspondente.
 
 ---
 
@@ -566,9 +533,10 @@ de falhar no deploy. O lock gerado pelo npm 10 funciona nas quatro combinações
 
 ## Estado atual e limitações
 
-Fases 1 a 6g concluídas: fundação, carteira, fiscal completo, rebalanceamento,
-projeção, metas, carteiras, auditoria, consistência de
-resposta, deploy, edição de perfil e troca de senha.
+Fases 1 a 6g concluídas: fundação, carteira, fiscal completo, projeção,
+consistência de resposta, deploy, edição de perfil e troca de senha. O
+rebalanceamento, o Monte Carlo, a leitura por IA, a auditoria, as carteiras e as
+metas nasceram nessas fases e saíram no Bloco 1 de remoções.
 
 O `aloca-web` consome a API inteira e está publicado. A API deixou de ser um
 serviço sem cliente.
@@ -634,7 +602,8 @@ sozinho, sem deploy de código.
 - Não introduza LLM em caminho de número. O `ai-insights` foi removido; se um dia
   voltar, texto é texto e cálculo é do backend.
 - Não misture apuração fiscal entre classes de ativo diferentes.
-- Não faça carteira entrar em cálculo fiscal ou em validação de custódia.
+- Não acrescente eixo nenhum à chave de apuração fiscal ou de preço médio: ela é
+  (ativo, custodiante), e rótulo organizacional não entra ali.
 - Não formate valor monetário no service (`toFixed` na borda) nem devolva `Decimal`
   cru esperando que o front formate.
 - Não commite `.env`, chaves de API ou connection strings.
