@@ -395,19 +395,28 @@ entity para existir. A auditoria foi removida; a escolha ficou, com a razão aci
 ## Banco de dados e migrations
 
 `synchronize: false` — o schema só muda por migration, que fica em
-`src/common/database/migrations/`. São 13 hoje, da fundação aos drops do Bloco 1:
+`src/common/database/migrations/`. São 15 hoje, da fundação aos drops do Bloco 1:
 
 ```
 InitialSchema · Phase2Portfolio · Phase3aTax · Phase3bCrypto · Phase3cFixedIncome
 Phase4Rebalance · Phase6aGoals · Phase6bWallets · Phase6bGoalsWalletSource
 Phase6cAuditLog · Phase6iCategoriesSeedAndArchive · DropAuditLogs
-DropAllocationTargets
+DropAllocationTargets · DropGoals · DropWallets
 ```
 
-As migrations que criaram `audit_logs` e `allocation_targets` continuam no
-histórico — migration aplicada não se reescreve. Quem derruba as tabelas são as
-duas do fim, nessa ordem: o log auditava `AllocationTarget`, e apagar a tabela
-auditada antes deixaria linhas de log apontando para o vazio.
+As migrations que criaram as tabelas removidas continuam no histórico — migration
+aplicada não se reescreve. Quem derruba são as quatro do fim, e a ordem entre elas
+é obrigatória, não estética:
+
+- `DropAuditLogs` antes de `DropAllocationTargets`: o log auditava
+  `AllocationTarget`, e apagar a tabela auditada antes deixaria linhas de log
+  apontando para o vazio.
+- `DropGoals` antes de `DropWallets`: `goals.sourceWalletId` referencia
+  `wallets(id)` com FK RESTRICT.
+
+Dentro de `DropWallets`, a ordem é a mesma lógica uma camada abaixo: primeiro sai
+`fixed_income_applications.walletId` (NOT NULL, FK RESTRICT), depois
+`position_wallet_assignments`, e só então `wallets`.
 
 Conferir o estado real antes de assumir qualquer coisa:
 
