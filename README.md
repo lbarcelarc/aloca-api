@@ -52,9 +52,9 @@ for integrar.
 | LLM | Groq (`openai/gpt-oss-20b`) | único provedor, só em `ai-insights` |
 | Testes | Jest | 381 testes (5 dependem de banco de teste) |
 
-Exceção documentada ao decimal.js: o Monte Carlo usa `number` nativo por
-performance (milhares de trajetórias × centenas de meses). Não é ledger contábil,
-é distribuição estatística — a nota está em `projection/`.
+Não há exceção ao decimal.js: **nenhum cálculo usa ponto flutuante**. A única que
+existia era o Monte Carlo, que usava `number` nativo por performance, e saiu com a
+remoção da feature.
 
 ---
 

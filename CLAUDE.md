@@ -16,8 +16,9 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
 - TypeORM + PostgreSQL (hospedado no Neon), migrations explícitas (synchronize: false)
 - Redis (Upstash) via BullMQ para cache de cotações e filas com rate limit
 - class-validator + class-transformer em todos os DTOs
-- Decimal.js para todo valor monetário (exceção documentada: Monte Carlo usa `number`
-  nativo por performance — ver nota em `projection/`, não é ledger contábil)
+- Decimal.js para todo valor monetário. Com a saída do Monte Carlo, **nenhum cálculo
+  usa ponto flutuante** — o `number` que restou é geometria adimensional na tela
+  (largura de barra, coordenada de SVG), nunca dinheiro
 - Swagger (@nestjs/swagger) em `/api/docs`, obrigatório em todo endpoint novo
 - Groq (openai/gpt-oss-20b) como único provedor de LLM em `ai-insights`
 - Jest para testes unitários
