@@ -116,8 +116,9 @@ HTTP, mas contra valores inventados.
   credenciais; sem a variável em produção não libera origem nenhuma), SSL do Neon com
   verificação de certificado ligada e centralizada, `GET /health` sem autenticação e sem
   banco, e scripts de produção que não dependem de `ts-node`. Swagger com default
-  fechado em produção, aberto só por `SWAGGER_ENABLED=true` — hoje ligado por decisão
-  temporária, com prazo e gatilho registrados em "DÍVIDA ABERTA" na seção Deploy.
+  fechado em produção, aberto só por `SWAGGER_ENABLED=true` — esteve ligado por
+  decisão temporária e foi fechado em 19/08/2026, quando o gatilho previsto
+  (`aloca-web` completo) chegou.
   Validado localmente com build compilado e `NODE_ENV=production`. O serviço no Render
   foi criado e está no ar — ver Deploy.
 - **6f — Notificações:** fora de escopo por ora — sem infraestrutura de e-mail no
@@ -400,7 +401,7 @@ lista as 13 migrations aplicadas a partir do build.
 | `CORS_ORIGIN` | Origens do front, separadas por vírgula (ex: `https://aloca.vercel.app`) | Opcional tecnicamente. **Ausente em produção = nenhuma origem cross-site aceita** (`origin: false`, com aviso no log), nunca `*`. Definir quando o `aloca-web` existir |
 | `NODE_ENV` | `production` | Desliga o `logging` do TypeORM (senão cada query vai para o log do Render) e ativa o modo restrito do CORS |
 | `PORT` | Injetada pelo Render | Não definir manualmente |
-| `SWAGGER_ENABLED` | Expõe `/api/docs` | **Default fechado em produção.** Só a string exata `true` abre (`1`/`yes`/`TRUE` não abrem). Hoje está `true` no Render — ver a dívida logo abaixo |
+| `SWAGGER_ENABLED` | Expõe `/api/docs` | **Default fechado em produção.** Só a string exata `true` abre (`1`/`yes`/`TRUE` não abrem). **Não está definida no Render**: `/api/docs` responde 404 em produção |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | Escotilha, **não definir** | Só para destravar sem redeploy se o Neon mudar a cadeia de certificados — ver `common/database/postgres-ssl.ts` |
 
 ### Decisões do código de deploy
@@ -479,22 +480,17 @@ Verificado em 18/08/2026: o lock está commitado em `origin/main`, em sincronia 
 quatro combinações, e `npm ci` + `npm run build` + suíte completa passam em clone limpo
 no macOS.
 
-### DÍVIDA ABERTA — fechar o Swagger em produção
+### Swagger em produção: FECHADO desde 19/08/2026
 
-`SWAGGER_ENABLED=true` está definida no Render **de propósito e em caráter
-temporário**. Os endpoints seguem protegidos por JWT, mas a superfície da API está
-pública.
+A dívida que ficava aqui está encerrada. `SWAGGER_ENABLED=true` esteve definida no
+Render em caráter temporário, enquanto a documentação interativa era a única forma
+de cadastrar dado. O gatilho previsto era "quando o `aloca-web` estiver completo";
+ele chegou, a variável foi apagada do painel e o default fechado voltou a valer sem
+deploy de código. `/api/docs` e `/api/docs-json` respondem 404 em produção —
+conferido no dia e de novo em 20/08/2026.
 
-**GATILHO ATINGIDO EM 19/08/2026 — ação pendente.** O critério era "quando o
-`aloca-web` estiver completo", e ele está: as dez telas cobrem todos os fluxos, e a
-documentação interativa deixou de ser a única forma de cadastrar dado.
-
-**A ação é apagar a variável `SWAGGER_ENABLED` no painel do Render** — o default
-fechado volta a valer sozinho, sem deploy de código. Não foi feita porque exige acesso
-ao painel. Enquanto não for, a superfície da API segue pública (os endpoints continuam
-protegidos por JWT) e cada boot em produção emite um aviso no log.
-
-Depois de apagá-la, remover esta seção.
+Não é para reabrir sem decisão: expor a superfície da API é ato deliberado, e o
+default fechado existe para que continue sendo.
 
 Estado do schema em produção (Neon): 13 migrations aplicadas, as duas últimas sendo
 `DropAuditLogs1787260000000` e `DropAllocationTargets1787260000100`. Conferir com

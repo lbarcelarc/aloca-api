@@ -16,10 +16,10 @@ renda fixa, DARF).
 Projeto solo, hospedado em infraestrutura gratuita (Render + Neon).
 
 O consumidor é o **[`aloca-web`](https://github.com/lbarcelarc/aloca-web)** (Angular),
-que hoje cobre as áreas do produto: fluxo de caixa, carteira, renda fixa,
-carteiras, metas, projeção, IR e configurações. O Swagger continua
-sendo a documentação viva da superfície e a fonte de verdade dos contratos para quem
-for integrar.
+que hoje cobre as áreas do produto: fluxo de caixa, carteira, renda fixa, projeção,
+IR e configurações. O Swagger é a documentação viva da superfície e a fonte de
+verdade dos contratos — em desenvolvimento; em produção ele está fechado (ver
+Deploy).
 
 ---
 
@@ -92,7 +92,7 @@ Documentação interativa: **http://localhost:3000/api/docs**
 | `PORT` | não | Default `3000`. Em produção é injetada pela plataforma |
 | `NODE_ENV` | não | `production` desliga o `logging` do TypeORM e ativa o modo restrito de CORS/Swagger |
 | `CORS_ORIGIN` | não | Origens do front separadas por vírgula. **Ausente em produção = nenhuma origem cross-site aceita** (`origin: false`), nunca `*` |
-| `SWAGGER_ENABLED` | não | Em produção o default é FECHADO; só a string exata `true` abre (`1`/`yes`/`TRUE` não abrem) |
+| `SWAGGER_ENABLED` | não | Em produção o default é FECHADO; só a string exata `true` abre (`1`/`yes`/`TRUE` não abrem). **Não está definida no Render** — ver Deploy |
 | `TEST_DATABASE_URL` | não | Habilita os 5 testes de constraint de banco (ver [Testes](#testes)) |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | não | Escotilha de emergência, **não definir** — ver `common/database/postgres-ssl.ts` |
 
@@ -575,19 +575,18 @@ O que **não** existe ainda, e é bom saber antes de procurar:
   corporativo, venda com prejuízo, mês acima da isenção, resgate parcial) é o
   próximo passo.
 
-### DÍVIDA ABERTA — fechar o Swagger em produção
+### Swagger em produção: fechado (dívida encerrada em 19/08/2026)
 
-`SWAGGER_ENABLED=true` está definida no Render **de propósito e em caráter
-temporário**: enquanto não havia front-end, a documentação interativa era a única
-forma de cadastrar a carteira real. Os endpoints seguem protegidos por JWT, mas a
-superfície da API está pública. Cada boot em produção emite um aviso no log
-lembrando disso.
+`SWAGGER_ENABLED=true` ficou definida no Render em caráter temporário, enquanto a
+documentação interativa era a única forma de cadastrar dado — não havia front-end.
+O gatilho registrado era "quando o `aloca-web` estiver completo", e foi ele que
+encerrou a dívida: a variável foi apagada do painel, o default fechado voltou a
+valer sozinho e `/api/docs` responde 404 em produção. Conferido no dia e de novo em
+20/08/2026.
 
-**O gatilho já foi atingido.** O `aloca-web` cobre o cadastro de transações,
-operações e aplicações de renda fixa, então a justificativa temporária caiu: o
-Swagger em produção agora é só superfície exposta sem contrapartida. A ação é
-apagar `SWAGGER_ENABLED` no painel do Render — o default fechado volta a valer
-sozinho, sem deploy de código.
+Fica registrado porque a pergunta volta: **em produção o Swagger só abre se alguém
+recriar a variável**, e o default é fechado justamente para que expor a superfície
+seja ato deliberado.
 
 ---
 
