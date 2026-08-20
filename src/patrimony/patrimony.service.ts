@@ -24,7 +24,7 @@ export interface CompositionEntry {
 
 /**
  * Ponto único de cálculo de patrimônio total e composição por classe —
- * reaproveitado por rebalance, projection e ai-insights. Antes vivia
+ * reaproveitado por rebalance, projection e dashboard. Antes vivia
  * duplicado dentro de RebalanceService.
  */
 @Injectable()

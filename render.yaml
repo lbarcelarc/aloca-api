@@ -51,8 +51,6 @@ services:
         sync: false
       - key: JWT_REFRESH_EXPIRES_IN
         sync: false
-      - key: GROQ_API_KEY
-        sync: false
       # Definir quando o front existir; ausente, nenhuma origem cross-site é
       # aceita (ver buildCorsOptions).
       - key: CORS_ORIGIN

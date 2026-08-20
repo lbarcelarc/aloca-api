@@ -52,7 +52,7 @@ export class WalletsController {
   @ApiOperation({
     summary: 'Lista as carteiras do usuário',
     description:
-      'A carteira Principal vem primeiro. Com "includeTotals=true", cada carteira traz "totalValue" — o patrimônio dela, com posições a CUSTO (não a mercado) e renda fixa a valor de mercado-modelo (juros compostos até hoje). É a mesma base mista do "totalPatrimony" do /ai-insights/summary. Carteira sem conteúdo vem com "0.00".',
+      'A carteira Principal vem primeiro. Com "includeTotals=true", cada carteira traz "totalValue" — o patrimônio dela, com posições a CUSTO (não a mercado) e renda fixa a valor de mercado-modelo (juros compostos até hoje). É a mesma base mista do "totalPatrimony" do /dashboard/summary. Carteira sem conteúdo vem com "0.00".',
   })
   @ApiQuery({
     name: 'includeTotals',
