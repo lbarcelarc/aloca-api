@@ -239,6 +239,8 @@ src/
 ├── rebalance/         # motor de recomendação de compra
 ├── projection/        # juros compostos + Monte Carlo
 ├── ai-insights/       # integração com LLM (Groq — gpt-oss-20b)
+├── dashboard/         # agregador da tela Início — ÚNICA exceção à organização por
+                      domínio, explicada no docblock de dashboard.module.ts
 ├── market-data/       # CRON de cotação, integração com Redis
 └── common/            # compartilhados: config/ (CORS), serialization/ (escala
                       fixa em toda resposta), database/, repositories/

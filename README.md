@@ -212,6 +212,7 @@ src/
 ├── rebalance/       # motor de recomendação de compra
 ├── projection/      # juros compostos + Monte Carlo
 ├── ai-insights/     # integração com LLM (Groq)
+├── dashboard/       # agregador da tela Início (único módulo por tela, não por domínio)
 ├── market-data/     # cotações (placeholder — ver Limitações)
 └── common/          # config/ (CORS, Swagger), serialization/ (escala fixa),
                      # database/ (SSL, data-source, migrations), repositories/
@@ -288,6 +289,30 @@ Tabela regressiva de IR por dias corridos entre aplicação e resgate:
 | `GET` | `/tax/report/annual?year=` | Totais anuais por classe fiscal (inclusive prejuízo remanescente) + os 12 meses detalhados |
 | `GET` | `/tax/report/annual/csv?year=` | Exporta o anual em CSV, uma linha por evento tributável |
 
+### Tela Início — `dashboard`
+
+| Método | Rota | O que faz |
+| --- | --- | --- |
+| `GET` | `/dashboard/summary` | Patrimônio total, composição por classe e o fiscal do mês anterior. Sem LLM, sem token gasto |
+
+Este é o **único módulo organizado por tela, e não por domínio** — e é exceção
+deliberada, não desorganização a corrigir: ele existe para dar ao dashboard do
+`aloca-web` uma fonte única, no lugar de fazer o front juntar três chamadas e somar
+dinheiro. A regra que mantém isso saudável: aqui **não se calcula nada**; o módulo só
+compõe resultados prontos de `patrimony` e `tax`. Cálculo novo pertence ao módulo do
+domínio.
+
+A resposta é **plana** — o invólucro `data` de `GET /ai-insights/summary` existia só
+para separar os números do irmão `insight`, e aqui não há irmão. `taxLastMonth` volta
+`null` quando a apuração do mês anterior falha: a primeira tela do app não pode ficar
+em branco porque o relatório fiscal explodiu.
+
+**Não traz alerta de concentração.** O alerta era `percentualAtual − targetPercentage`,
+definido em relação a uma meta de alocação — sem metas não há o que calcular, então o
+endpoint nasceu sem ele em vez de nascer acoplado ao `rebalance`. Uma versão sem alvo
+("classe acima de X% do patrimônio") é possível, mas escolher o threshold é decisão de
+produto e fica para quando o uso com dado real disser qual é o número.
+
 ### Inteligência — `rebalance`, `projection`, `ai-insights`, `goals`
 
 | Método | Rota | O que faz |
@@ -296,7 +321,7 @@ Tabela regressiva de IR por dias corridos entre aplicação e resgate:
 | `POST` | `/rebalance/simulate` | Simula um novo aporte contra as metas e devolve as compras recomendadas |
 | `GET` | `/projection/simulate` | Juros compostos: `monthlyContribution`, `annualReturnRate`, `months` |
 | `GET` | `/projection/monte-carlo` | Percentis 10/50/90: `monthlyContribution`, `expectedReturnRate`, `volatility`, `months`, `scenarios` (100–5000, default 1000) |
-| `GET` | `/ai-insights/summary` | Resumo numérico de patrimônio, rebalanceamento e fiscal. `includeInsight=true` acrescenta o texto do LLM |
+| `GET` | `/ai-insights/summary` | Resumo numérico de patrimônio, rebalanceamento e fiscal. `includeInsight=true` acrescenta o texto do LLM. Os números saem agora por `GET /dashboard/summary` |
 | `POST` `GET` `PATCH` `DELETE` | `/goals` | Metas financeiras, com progresso calculado na leitura |
 | `PATCH` | `/goals/:id/cancel` · `/goals/:id/reopen` | Cancela / reabre |
 
