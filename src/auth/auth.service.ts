@@ -16,6 +16,7 @@ import { UsersService } from '../users/users.service';
 import { RefreshToken } from './entities/refresh-token.entity';
 import { RegisterDto } from './dto/register.dto';
 import { WalletsService } from '../wallets/wallets.service';
+import { CategoriesService } from '../transactions/categories.service';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 
@@ -35,6 +36,7 @@ export class AuthService {
     @InjectRepository(RefreshToken)
     private readonly refreshTokens: Repository<RefreshToken>,
     private readonly walletsService: WalletsService,
+    private readonly categoriesService: CategoriesService,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -46,16 +48,21 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
 
-    // Usuário e carteira Principal nascem juntos, na mesma transação: como
-    // walletId é obrigatório em toda aplicação de renda fixa e em toda
-    // atribuição de posição, um usuário sem carteira não conseguiria
-    // registrar nada. Não existe estado intermediário válido.
+    // Usuário, carteira Principal e categorias padrão nascem juntos, na
+    // mesma transação. A carteira porque walletId é obrigatório em toda
+    // aplicação de renda fixa e em toda atribuição de posição; as
+    // categorias porque um usuário sem categoria cai numa tela vazia e não
+    // consegue lançar a primeira despesa sem antes inventar a própria
+    // taxonomia. Os dois são o mesmo tipo de estado quebrado, e o
+    // `manager` é o que garante que não exista meio-termo: se qualquer
+    // passo falhar, o rollback leva os três.
     const user = await this.dataSource.transaction(async (manager) => {
       const created = await this.usersService.create(
         { email: dto.email, name: dto.name, passwordHash },
         manager,
       );
       await this.walletsService.createDefault(created.id, manager);
+      await this.categoriesService.createDefaults(created.id, manager);
       return created;
     });
 

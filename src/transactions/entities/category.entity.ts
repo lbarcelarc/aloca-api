@@ -44,6 +44,33 @@ export class Category {
   @Column({ type: 'varchar', length: 40, nullable: true })
   icon: string | null;
 
+  /**
+   * Categoria semeada no cadastro da conta (ver `default-categories.ts`).
+   * Bloqueia SÓ a exclusão — renomear, recolorir e trocar o ícone seguem
+   * liberados: uma "Mercado" semeada que o usuário renomeie para
+   * "Supermercado" continua sendo dele. Quem quer se livrar de uma semeada
+   * arquiva.
+   */
+  @Column({ type: 'boolean', default: false })
+  isDefault: boolean;
+
+  /**
+   * Arquivamento: `null` = ativa. Categoria arquivada some da seleção de
+   * lançamentos novos e continua valendo nos históricos — é o meio-termo
+   * entre "usar" e "excluir", que é o que quase todo caso real pede.
+   *
+   * Guarda o INSTANTE, não um booleano, porque "quando parei de usar isso"
+   * é informação que o booleano jogaria fora de graça.
+   *
+   * Não entra na unique `uq_categories_user_name_type`, de propósito:
+   * arquivar NÃO libera o nome. Se liberasse, o desarquivar viraria uma
+   * operação capaz de falhar (bastaria existir outra ativa com o mesmo
+   * nome, criada nesse meio-tempo) e sem saída limpa. Mantendo o nome
+   * reservado, desarquivar nunca falha.
+   */
+  @Column({ type: 'timestamptz', nullable: true })
+  archivedAt: Date | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

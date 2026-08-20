@@ -1,6 +1,10 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { TransactionsService } from './transactions.service';
 import { Transaction, TransactionStatus } from './entities/transaction.entity';
@@ -336,6 +340,62 @@ describe('TransactionsService', () => {
 
       // Em float, 0.10 - 0.20 daria -0.09999999999999998.
       expect(result.balance.paid.toFixed(2)).toBe('-0.10');
+    });
+  });
+
+  describe('categoria arquivada não recebe lançamento novo', () => {
+    const arquivada = {
+      ...category,
+      id: 'cat-arquivada',
+      archivedAt: new Date('2026-08-01T00:00:00.000Z'),
+    } as Category;
+
+    it('recusa POST /transactions com categoria arquivada', async () => {
+      categoriesRepo.findOne.mockResolvedValueOnce(arquivada);
+
+      await expect(
+        service.create(userId, {
+          type: TransactionType.EXPENSE,
+          categoryId: arquivada.id,
+          amount: '100.00',
+          description: 'Compra',
+          competenceDate: '2026-08-01',
+          dueDate: '2026-08-10',
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('recusa trocar a categoria de uma transação para uma arquivada', async () => {
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        id: 'tx-1',
+        userId,
+        type: TransactionType.EXPENSE,
+        status: TransactionStatus.PENDING,
+        categoryId: 'cat-1',
+      });
+      categoriesRepo.findOne.mockResolvedValueOnce(arquivada);
+
+      await expect(
+        service.update('tx-1', userId, { categoryId: arquivada.id }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('transação existente segue editável em valor mesmo com a categoria arquivada', async () => {
+      // Não mexe em categoryId: arquivar não congela o passado.
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        id: 'tx-1',
+        userId,
+        type: TransactionType.EXPENSE,
+        status: TransactionStatus.PENDING,
+        categoryId: arquivada.id,
+        amount: new Decimal('100.00'),
+      });
+
+      const result = await service.update('tx-1', userId, {
+        amount: '150.00',
+      });
+
+      expect(result.amount.toFixed(2)).toBe('150.00');
     });
   });
 });

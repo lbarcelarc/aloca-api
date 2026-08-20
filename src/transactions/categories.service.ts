@@ -4,38 +4,72 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { QueryFailedError } from 'typeorm';
+import { EntityManager, IsNull, Not, Repository } from 'typeorm';
 import { Category } from './entities/category.entity';
+import { Transaction } from './entities/transaction.entity';
+import { Budget } from '../budgets/entities/budget.entity';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
-
-const UNIQUE_VIOLATION = '23505';
+import { DEFAULT_CATEGORIES } from './default-categories';
 
 @Injectable()
 export class CategoriesService {
   constructor(
     @InjectRepository(Category)
     private readonly categories: Repository<Category>,
+    @InjectRepository(Transaction)
+    private readonly transactions: Repository<Transaction>,
+    @InjectRepository(Budget)
+    private readonly budgets: Repository<Budget>,
   ) {}
 
-  async create(userId: string, dto: CreateCategoryDto): Promise<Category> {
-    const category = this.categories.create({ ...dto, userId });
-    try {
-      return await this.categories.save(category);
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw new ConflictException(
-          'Já existe uma categoria com esse nome para esse tipo',
-        );
-      }
-      throw error;
-    }
+  /**
+   * Semeia as categorias da conta nova. Aceita um EntityManager para
+   * participar da transação do cadastro (ver `AuthService.register`): as
+   * linhas são gravadas pelo mesmo queryRunner do usuário e da carteira
+   * Principal, então ou nasce tudo, ou não nasce nada. Usuário sem
+   * categoria é o mesmo tipo de estado quebrado que usuário sem carteira.
+   *
+   * Um único `save(array)` — o TypeORM emite um INSERT multi-linha, não 17
+   * idas ao banco.
+   */
+  createDefaults(userId: string, manager?: EntityManager): Promise<Category[]> {
+    const repo = manager ? manager.getRepository(Category) : this.categories;
+    const seeds = DEFAULT_CATEGORIES.map((seed) =>
+      repo.create({
+        userId,
+        name: seed.name,
+        type: seed.type,
+        isDefault: true,
+        // Cor é escolha estética do dono — ver default-categories.ts.
+        color: null,
+        icon: null,
+      }),
+    );
+    return repo.save(seeds);
   }
 
-  findAll(userId: string): Promise<Category[]> {
+  async create(userId: string, dto: CreateCategoryDto): Promise<Category> {
+    await this.assertNameAvailable(userId, dto.name, dto.type);
+
+    const category = this.categories.create({
+      ...dto,
+      userId,
+      // Só a semeadura cria categoria default. Ninguém "promove" a própria
+      // categoria a não-excluível pela API.
+      isDefault: false,
+    });
+    return this.categories.save(category);
+  }
+
+  /**
+   * `includeArchived` default false: é o formulário de lançamento que chama
+   * sem parâmetro, e ele nunca pode oferecer categoria arquivada. A tela de
+   * categorias, que precisa vê-las, pede explicitamente.
+   */
+  findAll(userId: string, includeArchived = false): Promise<Category[]> {
     return this.categories.find({
-      where: { userId },
+      where: includeArchived ? { userId } : { userId, archivedAt: IsNull() },
       order: { name: 'ASC' },
     });
   }
@@ -52,28 +86,121 @@ export class CategoriesService {
     dto: UpdateCategoryDto,
   ): Promise<Category> {
     const category = await this.findOne(id, userId);
-    Object.assign(category, dto);
-    try {
-      return await this.categories.save(category);
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw new ConflictException(
-          'Já existe uma categoria com esse nome para esse tipo',
-        );
-      }
-      throw error;
+
+    // Renomear categoria semeada é permitido — só a exclusão é bloqueada.
+    if (dto.name !== undefined && dto.name !== category.name) {
+      await this.assertNameAvailable(userId, dto.name, category.type, id);
     }
+
+    Object.assign(category, dto);
+    return this.categories.save(category);
   }
 
+  async archive(id: string, userId: string): Promise<Category> {
+    const category = await this.findOne(id, userId);
+    if (category.archivedAt) {
+      return category; // idempotente: arquivar o que já está arquivado é no-op
+    }
+    category.archivedAt = new Date();
+    return this.categories.save(category);
+  }
+
+  /**
+   * Desarquivar nunca falha por colisão de nome, e é por isso que a unique
+   * ignora `archivedAt`: o nome ficou reservado o tempo todo — ver o
+   * docblock da entity.
+   */
+  async unarchive(id: string, userId: string): Promise<Category> {
+    const category = await this.findOne(id, userId);
+    if (!category.archivedAt) {
+      return category;
+    }
+    category.archivedAt = null;
+    return this.categories.save(category);
+  }
+
+  /**
+   * Exclusão com três recusas, todas em 409 e todas sugerindo o arquivamento
+   * como saída:
+   *
+   * 1. **Semeada** (`isDefault`): a lista padrão é a taxonomia da conta.
+   * 2. **Tem transação**, de QUALQUER status — inclusive CANCELED. É um
+   *    predicado de existência, sem filtro: uma regra que olhasse status
+   *    precisaria ser revisitada a cada status novo, e alguém esqueceria.
+   *    Transação cancelada é registro histórico definitivo (não há
+   *    "descancelar" na API), e o `ON DELETE SET NULL` do `categoryId`
+   *    cortaria o vínculo dela.
+   * 3. **Tem orçamento**: `budgets.categoryId` é `ON DELETE RESTRICT`, mas
+   *    como aqui é softDelete a FK nunca dispararia — o budget passaria a
+   *    apontar para uma categoria que o TypeORM não devolve mais em
+   *    `relations: ['category']`, e a linha do orçamento ficaria sem nome
+   *    na tela.
+   */
   async remove(id: string, userId: string): Promise<void> {
-    await this.findOne(id, userId);
+    const category = await this.findOne(id, userId);
+
+    if (category.isDefault) {
+      throw new ConflictException(
+        `"${category.name}" é uma categoria padrão da conta e não pode ser ` +
+          'excluída. Arquive-a para tirá-la da seleção de lançamentos.',
+      );
+    }
+
+    const [transactionCount, budgetCount] = await Promise.all([
+      this.transactions.count({ where: { userId, categoryId: id } }),
+      this.budgets.count({ where: { userId, categoryId: id } }),
+    ]);
+
+    if (transactionCount > 0 || budgetCount > 0) {
+      const partes: string[] = [];
+      if (transactionCount > 0) {
+        partes.push(`${transactionCount} lançamento(s)`);
+      }
+      if (budgetCount > 0) {
+        partes.push(`${budgetCount} orçamento(s)`);
+      }
+      throw new ConflictException(
+        `"${category.name}" tem ${partes.join(' e ')} e não pode ser ` +
+          'excluída — o histórico deixaria de ter categoria. Arquive-a: ' +
+          'ela some da seleção de lançamentos novos e continua valendo no ' +
+          'que já foi lançado.',
+      );
+    }
+
     await this.categories.softDelete({ id, userId });
   }
-}
 
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    error instanceof QueryFailedError &&
-    (error as unknown as { code?: string }).code === UNIQUE_VIOLATION
-  );
+  /**
+   * Checagem explícita em vez de deixar a unique estourar, porque a
+   * MENSAGEM depende do estado da conflitante: se a que ocupa o nome está
+   * arquivada, o caminho certo é desarquivar, não inventar outro nome. O
+   * `UniqueViolationFilter` global segue como rede para a corrida entre
+   * duas requisições simultâneas.
+   */
+  private async assertNameAvailable(
+    userId: string,
+    name: string,
+    type: Category['type'],
+    ignoreId?: string,
+  ): Promise<void> {
+    const existing = await this.categories.findOne({
+      where: {
+        userId,
+        name,
+        type,
+        ...(ignoreId ? { id: Not(ignoreId) } : {}),
+      },
+    });
+    if (!existing) return;
+
+    if (existing.archivedAt) {
+      throw new ConflictException(
+        `Já existe uma categoria arquivada chamada "${name}" para esse ` +
+          'tipo. Desarquive-a em vez de criar outra.',
+      );
+    }
+    throw new ConflictException(
+      'Já existe uma categoria com esse nome para esse tipo',
+    );
+  }
 }

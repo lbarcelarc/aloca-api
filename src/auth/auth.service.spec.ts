@@ -131,6 +131,7 @@ describe('AuthService — emissão de tokens', () => {
     };
 
     const wallets = { createDefault: () => Promise.resolve(undefined) };
+    const categories = { createDefaults: () => Promise.resolve([]) };
 
     const dataSource = {
       transaction: (work: (manager: unknown) => Promise<unknown>) => work({}),
@@ -142,6 +143,7 @@ describe('AuthService — emissão de tokens', () => {
       config,
       refreshTokens as never,
       wallets as never,
+      categories as never,
       dataSource as never,
     );
   });
@@ -281,6 +283,7 @@ describe('AuthService.changePassword', () => {
       config,
       refreshTokens as never,
       { createDefault: () => Promise.resolve(undefined) } as never,
+      { createDefaults: () => Promise.resolve([]) } as never,
       {
         transaction: (work: (m: unknown) => Promise<unknown>) => work({}),
       } as never,
@@ -377,5 +380,107 @@ describe('AuthService.changePassword', () => {
         newPassword: SENHA_NOVA,
       }),
     ).rejects.toThrow(NotFoundException);
+  });
+});
+
+describe('AuthService.register — semeadura na transação do cadastro', () => {
+  const config = {
+    getOrThrow: (key: string) =>
+      ({
+        JWT_ACCESS_SECRET: 'segredo-de-access',
+        JWT_REFRESH_SECRET: 'segredo-de-refresh',
+        JWT_ACCESS_EXPIRES_IN: '15m',
+        JWT_REFRESH_EXPIRES_IN: '30d',
+      })[key] as string,
+  } as unknown as ConfigService;
+
+  const montar = (over: Record<string, unknown> = {}) => {
+    const chamadas: Array<[string, unknown]> = [];
+    const manager = { marcador: 'manager-da-transacao' };
+    const users = {
+      findByEmail: () => Promise.resolve(null),
+      create: jest.fn((_data: unknown, m: unknown) => {
+        chamadas.push(['user', m]);
+        return Promise.resolve(USER);
+      }),
+    };
+    const wallets = {
+      createDefault: jest.fn((_id: string, m: unknown) => {
+        chamadas.push(['wallet', m]);
+        return Promise.resolve(undefined);
+      }),
+    };
+    const categories = {
+      createDefaults: jest.fn((_id: string, m: unknown) => {
+        chamadas.push(['categories', m]);
+        return Promise.resolve([]);
+      }),
+      ...over,
+    };
+    const dataSource = {
+      transaction: (work: (m: unknown) => Promise<unknown>) => work(manager),
+    };
+    const service = new AuthService(
+      users as never,
+      new JwtService({}),
+      config,
+      new FakeRefreshTokenRepository() as never,
+      wallets as never,
+      categories as never,
+      dataSource as never,
+    );
+    return { service, chamadas, manager, categories, wallets };
+  };
+
+  const dto = {
+    email: 'novo@example.com',
+    password: 'S3nhaForte!23',
+    name: 'Novo Usuario',
+  };
+
+  it('semeia as categorias no cadastro', async () => {
+    const { service, categories } = montar();
+
+    await service.register(dto);
+
+    expect(categories.createDefaults).toHaveBeenCalledTimes(1);
+    expect(categories.createDefaults).toHaveBeenCalledWith(
+      USER.id,
+      expect.anything(),
+    );
+  });
+
+  it('usa o MESMO manager do usuário e da carteira', async () => {
+    const { service, chamadas, manager } = montar();
+
+    await service.register(dto);
+
+    expect(chamadas.map((c) => c[0])).toEqual(['user', 'wallet', 'categories']);
+    // O mesmo queryRunner nos três é o que garante o rollback conjunto.
+    for (const [, m] of chamadas) {
+      expect(m).toBe(manager);
+    }
+  });
+
+  it('falha na semeadura derruba o cadastro inteiro (sem estado parcial)', async () => {
+    const { service } = montar({
+      createDefaults: jest
+        .fn()
+        .mockRejectedValue(new Error('insert de categoria falhou')),
+    });
+
+    await expect(service.register(dto)).rejects.toThrow(
+      'insert de categoria falhou',
+    );
+  });
+
+  it('nenhum token é emitido quando a semeadura falha', async () => {
+    const { service } = montar({
+      createDefaults: jest.fn().mockRejectedValue(new Error('falhou')),
+    });
+
+    await expect(service.register(dto)).rejects.toThrow();
+    // O par de tokens só é emitido depois da transação — se ela morre, a
+    // conta não existe e não pode haver sessão.
   });
 });

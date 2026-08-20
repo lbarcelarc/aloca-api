@@ -3,6 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { UsersModule } from '../users/users.module';
+import { TransactionsModule } from '../transactions/transactions.module';
 import { WalletsModule } from '../wallets/wallets.module';
 import { RefreshToken } from './entities/refresh-token.entity';
 import { AuthService } from './auth.service';
@@ -16,6 +17,9 @@ import { JwtStrategy } from './strategies/jwt.strategy';
   imports: [
     UsersModule,
     WalletsModule,
+    // Exporta CategoriesService, usado para semear as categorias na mesma
+    // transação do cadastro.
+    TransactionsModule,
     PassportModule,
     TypeOrmModule.forFeature([RefreshToken]),
     JwtModule.register({}),

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -48,6 +49,7 @@ export class TransactionsService {
         'O tipo da transação não corresponde ao tipo da categoria',
       );
     }
+    this.assertCategoryNotArchived(category);
 
     const installmentTotal = dto.installmentTotal ?? 1;
     const totalAmount = new Decimal(dto.amount);
@@ -231,6 +233,7 @@ export class TransactionsService {
           'O tipo da categoria não corresponde ao tipo da transação',
         );
       }
+      this.assertCategoryNotArchived(category);
       tx.categoryId = category.id;
       tx.categoryNameSnapshot = category.name;
     }
@@ -268,6 +271,7 @@ export class TransactionsService {
         where: { id: dto.categoryId, userId },
       });
       if (!category) throw new NotFoundException('Categoria não encontrada');
+      this.assertCategoryNotArchived(category);
     }
 
     const editable = series.filter(
@@ -331,6 +335,24 @@ export class TransactionsService {
     // emite evento de entity e não geraria log de auditoria (ver
     // audit/audit.subscriber.ts).
     await this.transactions.softRemove(tx);
+  }
+
+  /**
+   * Categoria arquivada não recebe lançamento NOVO — "some da seleção" é
+   * regra de servidor, não só de tela: formulário com dado velho em cache,
+   * ou chamada direta à API, não podem furar o arquivamento.
+   *
+   * Só dispara quando o categoryId arquivado vem EXPLICITAMENTE no corpo.
+   * Transação existente cuja categoria foi arquivada depois continua
+   * editável em valor, descrição e datas — arquivar não congela o passado.
+   */
+  private assertCategoryNotArchived(category: Category): void {
+    if (category.archivedAt) {
+      throw new ConflictException(
+        `A categoria "${category.name}" está arquivada e não aceita ` +
+          'lançamentos novos. Desarquive-a ou escolha outra.',
+      );
+    }
   }
 
   private assertEditable(tx: Transaction): void {
