@@ -59,15 +59,14 @@ export class PortfolioService {
   }
 
   /**
-   * Posições de todo o usuário. Não existe filtro por carteira aqui, e isso é
-   * decisão: posição é FATO (o que a corretona guarda, com que preço médio),
-   * carteira é RÓTULO ORGANIZACIONAL — ver o docblock de Wallet. Quem quer a
-   * lente organizacional aplica o recorte depois, sobre as posições já
-   * calculadas, que é o que `PatrimonyService.getTotalByWallet` faz.
+   * Posições de todo o usuário, sem recorte organizacional nenhum: posição é
+   * FATO (o que a corretora guarda, com que preço médio). Quando existiu um
+   * eixo de rótulo no produto — as carteiras da Fase 6b —, o recorte foi
+   * aplicado DEPOIS, sobre as posições já calculadas, e nunca aqui dentro.
    *
-   * Manter esse recorte fora daqui também evita que o módulo do fato dependa
-   * do módulo do rótulo — a dependência inversa (Patrimony → Portfolio) é a
-   * única que faz sentido, e é o que mantém o grafo de módulos sem ciclo.
+   * Vale registrar o motivo, porque ele sobrevive à feature: manter o recorte
+   * fora daqui é o que impede o módulo do fato de depender do módulo do
+   * rótulo, e é o que mantinha o grafo de módulos sem ciclo.
    */
   async listPositions(
     userId: string,

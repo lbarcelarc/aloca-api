@@ -19,7 +19,8 @@ import { DashboardController } from './dashboard.controller';
  * `PatrimonyService` é núcleo de cálculo sem controller, consumido também
  * por projection. Dar a ele a montagem do dashboard o faria depender de
  * TaxModule — e, enquanto existiu o campo de rebalance, de RebalanceModule,
- * que por sua vez injetava PatrimonyService: ciclo.
+ * que por sua vez injetava PatrimonyService: ciclo. O rebalance já saiu, mas
+ * o argumento vale para o próximo módulo que quiser um campo aqui.
  *
  * As dependências são de mão única (dashboard → patrimony, tax) e nada
  * depende deste módulo, então removê-lo um dia é apagar uma pasta.

@@ -23,12 +23,8 @@ const MESSAGES: Record<string, string> = {
   uq_custodians_user_name: 'Já existe uma corretora/custodiante com esse nome',
   uq_categories_user_name_type: 'Já existe uma categoria com esse nome e tipo',
   uq_assets_user_ticker_class: 'Já existe um ativo com esse ticker e classe',
-  uq_wallets_user_name: 'Já existe uma carteira com esse nome',
-  uq_wallets_user_default: 'O usuário já tem uma carteira Principal',
   uq_users_email: 'E-mail já cadastrado',
   uq_budget_user_cat_month: 'Já existe orçamento para essa categoria nesse mês',
-  uq_pos_wallet_assignment_pair:
-    'Essa posição (ativo + custodiante) já está atribuída a uma carteira',
 };
 
 /**
@@ -44,7 +40,7 @@ const MESSAGES: Record<string, string> = {
  *    duas pelo `findOne` e uma delas estoura no insert.
  * 2. Unique nova, criada depois disto, passa a responder 409 sem ninguém
  *    lembrar de tratá-la. Garantia estrutural em vez de disciplina de
- *    código — mesma escolha do índice único de carteiras (6b).
+ *    código.
  *
  * Só intercepta 23505. Qualquer outro QueryFailedError segue o caminho
  * normal (500), porque erro de banco desconhecido não deve virar 4xx —

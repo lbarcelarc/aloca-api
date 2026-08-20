@@ -9,7 +9,6 @@ import {
 } from '../operations/entities/operation.entity';
 import { Asset, AssetClass } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
-import { WalletsService } from '../wallets/wallets.service';
 
 describe('PortfolioService', () => {
   let service: PortfolioService;
@@ -78,10 +77,6 @@ describe('PortfolioService', () => {
         { provide: getRepositoryToken(Operation), useValue: operationsRepo },
         { provide: getRepositoryToken(Asset), useValue: assetsRepo },
         { provide: getRepositoryToken(Custodian), useValue: custodiansRepo },
-        {
-          provide: WalletsService,
-          useValue: { listAssignments: jest.fn().mockResolvedValue([]) },
-        },
       ],
     }).compile();
 

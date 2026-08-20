@@ -21,7 +21,6 @@ import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { FixedIncomeService } from './fixed-income.service';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { RedeemApplicationDto } from './dto/redeem-application.dto';
-import { TransferApplicationWalletDto } from './dto/transfer-application-wallet.dto';
 
 const REDEMPTION_RESULT_EXAMPLE = {
   daysElapsed: 800,
@@ -117,32 +116,6 @@ export class FixedIncomeController {
     @Body() dto: RedeemApplicationDto,
   ) {
     return this.fixedIncomeService.redeem(id, user.userId, dto);
-  }
-
-  @Post(':id/transfer-wallet')
-  @ApiOperation({
-    summary: 'Move a aplicação para outra carteira',
-    description:
-      'Troca de rótulo organizacional, com a mesma semântica de POST /wallets/transfer-position: não altera rendimento, IOF, IR nem apuração fiscal — walletId não entra em nenhum cálculo. Existe para que uma carteira que recebeu uma aplicação possa ser esvaziada e, então, excluída. Destino igual à carteira atual é no-op.',
-  })
-  @ApiOkResponse({
-    description: 'Aplicação movida para a carteira de destino.',
-  })
-  @ApiResponse({
-    status: 400,
-    description:
-      'Aplicação já resgatada: está encerrada e não muda mais de carteira.',
-  })
-  @ApiResponse({
-    status: 404,
-    description: 'Aplicação ou carteira de destino não encontrada.',
-  })
-  transferWallet(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: TransferApplicationWalletDto,
-  ) {
-    return this.fixedIncomeService.transferWallet(id, user.userId, dto);
   }
 
   @Delete(':id')

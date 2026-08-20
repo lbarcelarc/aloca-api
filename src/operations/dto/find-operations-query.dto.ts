@@ -13,14 +13,6 @@ export class FindOperationsQueryDto {
   @IsUUID()
   custodianId?: string;
 
-  @ApiPropertyOptional({
-    example: '9c1f2b3a-4d5e-6789-abcd-ef0123456789',
-    description: 'Filtra pelas posições atribuídas a esta carteira.',
-  })
-  @IsOptional()
-  @IsUUID()
-  walletId?: string;
-
   @ApiPropertyOptional({ enum: OperationType, example: OperationType.BUY })
   @IsOptional()
   @IsEnum(OperationType)

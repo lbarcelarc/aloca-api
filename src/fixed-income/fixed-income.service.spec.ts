@@ -10,7 +10,6 @@ import {
   FixedIncomeStatus,
 } from './entities/fixed-income-application.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
-import { WalletsService } from '../wallets/wallets.service';
 
 describe('FixedIncomeService', () => {
   let service: FixedIncomeService;
@@ -22,7 +21,6 @@ describe('FixedIncomeService', () => {
     softRemove: jest.Mock;
   };
   let custodiansRepo: { findOne: jest.Mock };
-  let walletsService: { getDefault: jest.Mock; findOne: jest.Mock };
 
   const userId = 'user-1';
   const custodian = { id: 'custodian-1', userId, name: 'Banco X' } as Custodian;
@@ -58,10 +56,6 @@ describe('FixedIncomeService', () => {
       softRemove: jest.fn(),
     };
     custodiansRepo = { findOne: jest.fn().mockResolvedValue(custodian) };
-    walletsService = {
-      getDefault: jest.fn().mockResolvedValue({ id: 'wallet-default' }),
-      findOne: jest.fn().mockResolvedValue({ id: 'wallet-1' }),
-    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -71,7 +65,6 @@ describe('FixedIncomeService', () => {
           useValue: applicationsRepo,
         },
         { provide: getRepositoryToken(Custodian), useValue: custodiansRepo },
-        { provide: WalletsService, useValue: walletsService },
       ],
     }).compile();
 
@@ -192,108 +185,5 @@ describe('FixedIncomeService', () => {
     await service.remove(activeApplication.id, userId);
 
     expect(applicationsRepo.softRemove).toHaveBeenCalledWith(activeApplication);
-  });
-
-  describe('transferWallet', () => {
-    const naCarteiraA = {
-      ...activeApplication,
-      walletId: 'wallet-a',
-    };
-
-    it('muda a carteira da aplicação', async () => {
-      applicationsRepo.findOne.mockResolvedValue({ ...naCarteiraA });
-      walletsService.findOne.mockResolvedValue({ id: 'wallet-b' });
-
-      const result = await service.transferWallet(naCarteiraA.id, userId, {
-        targetWalletId: 'wallet-b',
-      });
-
-      expect(result.walletId).toBe('wallet-b');
-    });
-
-    it('não toca em nada que entre no cálculo de rendimento, IOF ou IR', async () => {
-      applicationsRepo.findOne.mockResolvedValue({ ...naCarteiraA });
-      walletsService.findOne.mockResolvedValue({ id: 'wallet-b' });
-
-      const result = await service.transferWallet(naCarteiraA.id, userId, {
-        targetWalletId: 'wallet-b',
-      });
-
-      // Trocar de carteira é rótulo organizacional: os insumos do
-      // calculateRedemption têm que sair idênticos.
-      expect(result.principal.toFixed(2)).toBe('10000.00');
-      expect(result.contractedRate.toFixed(2)).toBe('12.00');
-      expect(result.applicationDate).toBe('2026-01-01');
-      expect(result.paperType).toBe(FixedIncomePaperType.CDB);
-      expect(result.status).toBe(FixedIncomeStatus.ATIVA);
-      expect(result.redemptionDate).toBeNull();
-    });
-
-    it('grava com save(entity), e não com update por critério', async () => {
-      // Gravar pela entity carregada passa pela validação e pelos hooks de
-      // entidade do TypeORM; update({ id }) passaria por fora dos dois.
-      applicationsRepo.findOne.mockResolvedValue({ ...naCarteiraA });
-      walletsService.findOne.mockResolvedValue({ id: 'wallet-b' });
-
-      await service.transferWallet(naCarteiraA.id, userId, {
-        targetWalletId: 'wallet-b',
-      });
-
-      expect(applicationsRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ id: naCarteiraA.id, walletId: 'wallet-b' }),
-      );
-    });
-
-    it('destino igual à carteira atual é no-op, sem escrita', async () => {
-      applicationsRepo.findOne.mockResolvedValue({ ...naCarteiraA });
-      walletsService.findOne.mockResolvedValue({ id: 'wallet-a' });
-
-      const result = await service.transferWallet(naCarteiraA.id, userId, {
-        targetWalletId: 'wallet-a',
-      });
-
-      expect(result.walletId).toBe('wallet-a');
-      expect(applicationsRepo.save).not.toHaveBeenCalled();
-    });
-
-    it('recusa mover aplicação já resgatada', async () => {
-      applicationsRepo.findOne.mockResolvedValue({
-        ...naCarteiraA,
-        status: FixedIncomeStatus.RESGATADA,
-        redemptionDate: '2026-08-18',
-      });
-
-      const promise = service.transferWallet(naCarteiraA.id, userId, {
-        targetWalletId: 'wallet-b',
-      });
-
-      await expect(promise).rejects.toBeInstanceOf(BadRequestException);
-      await expect(promise).rejects.toThrow(/transferir de carteira/);
-      expect(applicationsRepo.save).not.toHaveBeenCalled();
-    });
-
-    it('recusa carteira de destino de outro usuário', async () => {
-      applicationsRepo.findOne.mockResolvedValue({ ...naCarteiraA });
-      walletsService.findOne.mockRejectedValue(
-        new NotFoundException('Carteira não encontrada'),
-      );
-
-      await expect(
-        service.transferWallet(naCarteiraA.id, userId, {
-          targetWalletId: 'wallet-de-outro',
-        }),
-      ).rejects.toBeInstanceOf(NotFoundException);
-      expect(applicationsRepo.save).not.toHaveBeenCalled();
-    });
-
-    it('recusa aplicação inexistente', async () => {
-      applicationsRepo.findOne.mockResolvedValue(null);
-
-      await expect(
-        service.transferWallet('nao-existe', userId, {
-          targetWalletId: 'wallet-b',
-        }),
-      ).rejects.toBeInstanceOf(NotFoundException);
-    });
   });
 });

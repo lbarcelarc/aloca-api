@@ -1,11 +1,5 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import {
-  IsDateString,
-  IsEnum,
-  IsOptional,
-  IsUUID,
-  Matches,
-} from 'class-validator';
+import { ApiProperty } from '@nestjs/swagger';
+import { IsDateString, IsEnum, IsUUID, Matches } from 'class-validator';
 import {
   FixedIncomeIndexType,
   FixedIncomePaperType,
@@ -18,15 +12,6 @@ export class CreateApplicationDto {
   @ApiProperty({ example: '30c30e2f-11f2-4a2e-adb4-58846e1cca29' })
   @IsUUID()
   custodianId: string;
-
-  @ApiPropertyOptional({
-    example: '9c1f2b3a-4d5e-6789-abcd-ef0123456789',
-    description:
-      'Carteira (pote) da aplicação. Omitido, usa a carteira Principal do usuário.',
-  })
-  @IsOptional()
-  @IsUUID()
-  walletId?: string;
 
   @ApiProperty({
     enum: FixedIncomePaperType,

@@ -11,10 +11,8 @@ import {
   FixedIncomeApplication,
   FixedIncomeStatus,
 } from './entities/fixed-income-application.entity';
-import { WalletsService } from '../wallets/wallets.service';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { RedeemApplicationDto } from './dto/redeem-application.dto';
-import { TransferApplicationWalletDto } from './dto/transfer-application-wallet.dto';
 import {
   calculateRedemption,
   RedemptionResult,
@@ -28,7 +26,6 @@ export class FixedIncomeService {
     private readonly applications: Repository<FixedIncomeApplication>,
     @InjectRepository(Custodian)
     private readonly custodians: Repository<Custodian>,
-    private readonly walletsService: WalletsService,
   ) {}
 
   async create(
@@ -42,16 +39,9 @@ export class FixedIncomeService {
       throw new NotFoundException('Corretora/custodiante não encontrada');
     }
 
-    // Carteira é rótulo organizacional da aplicação; não entra em nenhum
-    // cálculo de resgate, IOF ou IR — ver o docblock de Wallet.
-    const wallet = dto.walletId
-      ? await this.walletsService.findOne(userId, dto.walletId)
-      : await this.walletsService.getDefault(userId);
-
     const application = this.applications.create({
       userId,
       custodianId: dto.custodianId,
-      walletId: wallet.id,
       paperType: dto.paperType,
       indexType: dto.indexType,
       contractedRate: new Decimal(dto.contractedRate),
@@ -123,44 +113,6 @@ export class FixedIncomeService {
     application.irWithheld = result.irWithheld;
     application.netRedemptionValue = result.netValue;
 
-    return this.applications.save(application);
-  }
-
-  /**
-   * Move a aplicação para outra carteira. Mesma semântica da transferência de
-   * posição: é troca de rótulo ORGANIZACIONAL, não evento financeiro — não
-   * altera rendimento, IOF, IR nem a apuração fiscal. Isso é verificável, não
-   * só declarado: `calculateRedemption` recebe paperType, principal,
-   * contractedRate e as duas datas; `walletId` não entra em nenhum cálculo.
-   *
-   * Existe porque a carteira da aplicação era definida só na criação e não
-   * havia como reatribuí-la — uma carteira que recebesse uma aplicação nunca
-   * mais podia ser esvaziada, e portanto nunca podia ser excluída (a exclusão
-   * é recusada enquanto houver conteúdo).
-   *
-   * `save(entity)`, nunca `update({ id })`: gravar pela entity carregada
-   * passa pela validação e pelos hooks de entidade do TypeORM, que a query
-   * por critério pula. Destino igual à carteira atual devolve cedo, sem
-   * escrita nenhuma.
-   */
-  async transferWallet(
-    id: string,
-    userId: string,
-    dto: TransferApplicationWalletDto,
-  ): Promise<FixedIncomeApplication> {
-    const application = await this.findOne(id, userId);
-    this.assertNotRedeemed(application, 'transferir de carteira');
-
-    const target = await this.walletsService.findOne(
-      userId,
-      dto.targetWalletId,
-    );
-
-    if (application.walletId === target.id) {
-      return application;
-    }
-
-    application.walletId = target.id;
     return this.applications.save(application);
   }
 

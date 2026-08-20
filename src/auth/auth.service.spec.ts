@@ -130,7 +130,6 @@ describe('AuthService — emissão de tokens', () => {
       create: () => Promise.resolve(USER),
     };
 
-    const wallets = { createDefault: () => Promise.resolve(undefined) };
     const categories = { createDefaults: () => Promise.resolve([]) };
 
     const dataSource = {
@@ -142,7 +141,6 @@ describe('AuthService — emissão de tokens', () => {
       new JwtService({}),
       config,
       refreshTokens as never,
-      wallets as never,
       categories as never,
       dataSource as never,
     );
@@ -282,7 +280,6 @@ describe('AuthService.changePassword', () => {
       new JwtService({}),
       config,
       refreshTokens as never,
-      { createDefault: () => Promise.resolve(undefined) } as never,
       { createDefaults: () => Promise.resolve([]) } as never,
       {
         transaction: (work: (m: unknown) => Promise<unknown>) => work({}),
@@ -404,12 +401,6 @@ describe('AuthService.register — semeadura na transação do cadastro', () => 
         return Promise.resolve(USER);
       }),
     };
-    const wallets = {
-      createDefault: jest.fn((_id: string, m: unknown) => {
-        chamadas.push(['wallet', m]);
-        return Promise.resolve(undefined);
-      }),
-    };
     const categories = {
       createDefaults: jest.fn((_id: string, m: unknown) => {
         chamadas.push(['categories', m]);
@@ -425,11 +416,10 @@ describe('AuthService.register — semeadura na transação do cadastro', () => 
       new JwtService({}),
       config,
       new FakeRefreshTokenRepository() as never,
-      wallets as never,
       categories as never,
       dataSource as never,
     );
-    return { service, chamadas, manager, categories, wallets };
+    return { service, chamadas, manager, categories };
   };
 
   const dto = {
@@ -450,13 +440,13 @@ describe('AuthService.register — semeadura na transação do cadastro', () => 
     );
   });
 
-  it('usa o MESMO manager do usuário e da carteira', async () => {
+  it('usa o MESMO manager do usuário e das categorias', async () => {
     const { service, chamadas, manager } = montar();
 
     await service.register(dto);
 
-    expect(chamadas.map((c) => c[0])).toEqual(['user', 'wallet', 'categories']);
-    // O mesmo queryRunner nos três é o que garante o rollback conjunto.
+    expect(chamadas.map((c) => c[0])).toEqual(['user', 'categories']);
+    // O mesmo queryRunner nos dois é o que garante o rollback conjunto.
     for (const [, m] of chamadas) {
       expect(m).toBe(manager);
     }

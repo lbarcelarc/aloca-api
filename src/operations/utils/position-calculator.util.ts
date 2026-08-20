@@ -8,22 +8,19 @@ import {
 } from '../../common/serialization/response-scale.decorator';
 
 /**
- * DECISÃO DE DESENHO (Fase 6b) — este arquivo IGNORA walletId por decisão,
- * não por omissão. Não adicione o eixo carteira aqui.
+ * DECISÃO DE DESENHO — preço médio e custódia disponível são fatos sobre o par
+ * (ativo, custodiante): o que você possui e onde está depositado. Nenhum outro
+ * eixo entra aqui.
  *
- * Preço médio e custódia disponível são fatos sobre o par (ativo,
- * custodiante): o que você possui e onde está depositado. Carteira é um
- * rótulo organizacional que o usuário dá ao próprio dinheiro. Segregar
- * preço médio por carteira fragmentaria a base de custo por um rótulo, e
- * essa base alimenta a apuração de IR — o erro sairia daqui e chegaria na
- * declaração. Do mesmo lado, bloquear venda com base na carteira inventaria
- * uma restrição que a corretora não impõe.
+ * Isto não é conselho abstrato: a Fase 6b acrescentou ao produto um rótulo
+ * organizacional (carteira, o pote de patrimônio) e a regra desde o primeiro
+ * dia foi que ele NÃO chegasse a este arquivo. Segregar preço médio por um
+ * rótulo fragmentaria a base de custo, e essa base alimenta a apuração de IR —
+ * o erro sairia daqui e chegaria na declaração. Do mesmo lado, bloquear venda
+ * com base num rótulo inventaria uma restrição que a corretora não impõe.
  *
- * O desenho só se sustenta porque um par (assetId, custodianId) pertence a
- * exatamente UMA carteira, garantido pelo unique index de
- * position_wallet_assignments. Logo, filtrar por carteira é sempre
- * selecionar posições inteiras, nunca repartir uma posição — e nada aqui
- * precisa saber que carteiras existem.
+ * As carteiras saíram do produto no segundo grupo do Bloco 1; a regra fica,
+ * porque vale para qualquer eixo que alguém queira acrescentar depois.
  */
 
 /**
