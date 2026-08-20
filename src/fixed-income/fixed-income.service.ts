@@ -138,10 +138,10 @@ export class FixedIncomeService {
    * mais podia ser esvaziada, e portanto nunca podia ser excluída (a exclusão
    * é recusada enquanto houver conteúdo).
    *
-   * `save(entity)`, nunca `update({ id })`: FixedIncomeApplication está na
-   * allow-list de auditoria e o subscriber depende do evento de entity. O
-   * UPDATE registra só `walletId`; destino igual à carteira atual não gera
-   * diff e, portanto, não gera linha de log.
+   * `save(entity)`, nunca `update({ id })`: gravar pela entity carregada
+   * passa pela validação e pelos hooks de entidade do TypeORM, que a query
+   * por critério pula. Destino igual à carteira atual devolve cedo, sem
+   * escrita nenhuma.
    */
   async transferWallet(
     id: string,
@@ -167,9 +167,9 @@ export class FixedIncomeService {
   async remove(id: string, userId: string): Promise<void> {
     const application = await this.findOne(id, userId);
     this.assertNotRedeemed(application, 'excluir');
-    // softRemove(entity) em vez de softDelete({id}): exclusão por critério não
-    // emite evento de entity e não geraria log de auditoria (ver
-    // audit/audit.subscriber.ts).
+    // softRemove(entity) em vez de softDelete({id}): exclusão pela entity
+    // carregada passa pela validação e pelos hooks de entidade do TypeORM,
+    // que a exclusão por critério pula.
     await this.applications.softRemove(application);
   }
 

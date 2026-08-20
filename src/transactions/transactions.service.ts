@@ -331,9 +331,9 @@ export class TransactionsService {
         'Não é possível excluir uma transação já paga',
       );
     }
-    // softRemove(entity) em vez de softDelete({id}): exclusão por critério não
-    // emite evento de entity e não geraria log de auditoria (ver
-    // audit/audit.subscriber.ts).
+    // softRemove(entity) em vez de softDelete({id}): exclusão pela entity
+    // carregada passa pela validação e pelos hooks de entidade do TypeORM,
+    // que a exclusão por critério pula.
     await this.transactions.softRemove(tx);
   }
 

@@ -486,7 +486,7 @@ describe('GoalsService', () => {
     );
   });
 
-  it('exclui a meta carregada, e não por critério (exclusão por critério não gera auditoria)', async () => {
+  it('exclui a meta carregada, e não por critério (validação e hooks de entidade)', async () => {
     const existing = goal({ id: 'goal-1' });
     goalsRepo.findOne.mockResolvedValue(existing);
 

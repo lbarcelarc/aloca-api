@@ -189,7 +189,7 @@ describe('TransactionsService', () => {
     );
   });
 
-  it('exclui a transação carregada, e não por critério (exclusão por critério não gera auditoria)', async () => {
+  it('exclui a transação carregada, e não por critério (validação e hooks de entidade)', async () => {
     const tx = {
       id: 'tx-1',
       userId,

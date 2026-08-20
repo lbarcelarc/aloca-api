@@ -125,8 +125,8 @@ export class OperationsService {
   async remove(id: string, userId: string): Promise<void> {
     const operation = await this.findOne(id, userId);
     // softRemove(entity) em vez de softDelete({id}): exclusão por critério é
-    // query builder puro, não emite evento de entity e portanto não geraria
-    // log de auditoria (ver audit/audit.subscriber.ts).
+    // query builder puro e pula a validação e os hooks de entidade do
+    // TypeORM, que a exclusão pela entity carregada respeita.
     await this.operations.softRemove(operation);
   }
 

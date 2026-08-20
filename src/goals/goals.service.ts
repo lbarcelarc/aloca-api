@@ -158,10 +158,9 @@ export class GoalsService {
 
   async remove(userId: string, id: string): Promise<void> {
     const goal = await this.getOwned(userId, id);
-    // remove(entity) em vez de delete({id}): exclusão por critério não emite
-    // evento de entity e não geraria log de auditoria — e aqui o delete é
-    // definitivo, então o log é a única memória do que existiu (ver
-    // audit/audit.subscriber.ts).
+    // remove(entity) em vez de delete({id}): aqui o delete é DEFINITIVO, e a
+    // exclusão pela entity carregada passa pela validação e pelos hooks de
+    // entidade do TypeORM, que a query por critério pula.
     await this.goals.remove(goal);
   }
 
@@ -307,12 +306,11 @@ export class GoalsService {
         goal.status === GoalStatus.EM_ANDAMENTO &&
         current.greaterThanOrEqualTo(goal.targetAmount)
       ) {
-        // Este save acontece dentro de uma LEITURA, e é por isso que um
-        // GET de meta pode gerar linha de auditoria com action UPDATE
-        // (status, achievedAt, achievedAmount). Não é bug: a promoção é
-        // mudança de estado real, disparada pela leitura da fonte, e é
-        // justamente o tipo de evento que se quer conseguir explicar depois
-        // ("quando e com quanto essa meta foi atingida").
+        // Este save acontece dentro de uma LEITURA: um GET de meta pode
+        // gravar (status, achievedAt, achievedAmount). Não é bug — a
+        // promoção é mudança de estado real, disparada pela leitura da
+        // fonte, e registrar quando e com quanto a meta foi atingida é o
+        // que impede a meta de regredir depois.
         goal.status = GoalStatus.ATINGIDA;
         goal.achievedAt = new Date();
         goal.achievedAmount = current;

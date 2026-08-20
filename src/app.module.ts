@@ -21,7 +21,6 @@ import { ProjectionModule } from './projection/projection.module';
 import { AiInsightsModule } from './ai-insights/ai-insights.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { MarketDataModule } from './market-data/market-data.module';
-import { AuditModule } from './audit/audit.module';
 
 @Module({
   imports: [
@@ -48,7 +47,6 @@ import { AuditModule } from './audit/audit.module';
     AiInsightsModule,
     DashboardModule,
     MarketDataModule,
-    AuditModule,
   ],
   controllers: [AppController],
   providers: [AppService],

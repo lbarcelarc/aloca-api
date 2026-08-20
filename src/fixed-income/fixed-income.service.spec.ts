@@ -186,7 +186,7 @@ describe('FixedIncomeService', () => {
     );
   });
 
-  it('exclui a aplicação carregada, e não por critério (exclusão por critério não gera auditoria)', async () => {
+  it('exclui a aplicação carregada, e não por critério (validação e hooks de entidade)', async () => {
     applicationsRepo.findOne.mockResolvedValueOnce(activeApplication);
 
     await service.remove(activeApplication.id, userId);
@@ -229,9 +229,9 @@ describe('FixedIncomeService', () => {
       expect(result.redemptionDate).toBeNull();
     });
 
-    it('grava com save(entity), para a auditoria enxergar a mudança', async () => {
-      // FixedIncomeApplication está na allow-list de auditoria, e o subscriber
-      // só recebe evento de entity — update({ id }) passaria batido.
+    it('grava com save(entity), e não com update por critério', async () => {
+      // Gravar pela entity carregada passa pela validação e pelos hooks de
+      // entidade do TypeORM; update({ id }) passaria por fora dos dois.
       applicationsRepo.findOne.mockResolvedValue({ ...naCarteiraA });
       walletsService.findOne.mockResolvedValue({ id: 'wallet-b' });
 

@@ -48,8 +48,7 @@ const MESSAGES: Record<string, string> = {
  *    duas pelo `findOne` e uma delas estoura no insert.
  * 2. Unique nova, criada depois disto, passa a responder 409 sem ninguém
  *    lembrar de tratá-la. Garantia estrutural em vez de disciplina de
- *    código — mesma escolha do subscriber de auditoria (6c) e do índice
- *    único de carteiras (6b).
+ *    código — mesma escolha do índice único de carteiras (6b).
  *
  * Só intercepta 23505. Qualquer outro QueryFailedError segue o caminho
  * normal (500), porque erro de banco desconhecido não deve virar 4xx —

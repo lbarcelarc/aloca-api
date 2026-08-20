@@ -184,7 +184,7 @@ describe('OperationsService', () => {
     expect(result.bonusCostValue).toBeNull();
   });
 
-  it('exclui a operação carregada, e não por critério (exclusão por critério não gera auditoria)', async () => {
+  it('exclui a operação carregada, e não por critério (validação e hooks de entidade)', async () => {
     const operation = { id: 'op-1', userId } as Operation;
     operationsRepo.findOne.mockResolvedValueOnce(operation);
 
