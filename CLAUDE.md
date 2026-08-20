@@ -37,12 +37,14 @@ auditoria (6c, removida), consistência de
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
-418 testes: 413 unitários passando + 5 de constraint de banco, estes últimos só com
+351 testes: 346 unitários passando + 5 de constraint de banco, estes últimos só com
 `TEST_DATABASE_URL` definido (ver `wallets/wallet-constraints.spec.ts`) — sem ele, a
-suíte reporta 413 passando e 5 skipped.
+suíte reporta 346 passando e 5 skipped. Eram 418 antes do Bloco 1: os 67 que faltam
+eram testes de rebalanceamento, Monte Carlo, AI Insights e auditoria, e saíram junto
+com o código que exercitavam.
 
-Schema do Neon em dia: 11 de 11 migrations aplicadas, a última sendo
-`Phase6iCategoriesSeedAndArchive1787243900000`. Conferir com
+Schema do Neon em dia: 13 de 13 migrations aplicadas, as duas últimas sendo
+`DropAuditLogs1787260000000` e `DropAllocationTargets1787260000100`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 O banco do `DATABASE_URL` tem apenas **dado sintético de teste**: usuários descartáveis
@@ -396,7 +398,7 @@ pior —, mas significa que migration quebrada em produção vira indisponibilid
 contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
 dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
 `reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
-lista as 11 migrations aplicadas a partir do build.
+lista as 13 migrations aplicadas a partir do build.
 
 ### Variáveis de ambiente (todas obrigatórias, salvo indicação)
 
@@ -506,8 +508,8 @@ protegidos por JWT) e cada boot em produção emite um aviso no log.
 
 Depois de apagá-la, remover esta seção.
 
-Estado do schema em produção (Neon): 11 migrations aplicadas, a última sendo
-`Phase6iCategoriesSeedAndArchive1787243900000`. Conferir com
+Estado do schema em produção (Neon): 13 migrations aplicadas, as duas últimas sendo
+`DropAuditLogs1787260000000` e `DropAllocationTargets1787260000100`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer
