@@ -5,8 +5,13 @@
 Backend de uma plataforma de gestão financeira pessoal (Aloca) que une três domínios:
 fluxo de caixa (receitas, despesas, parcelamento), carteira de investimentos (ações,
 BDRs, renda fixa, cripto, com custódia e preço médio corretos) e inteligência
-(rebalanceamento, projeção patrimonial, Monte Carlo, AI Insights). O módulo mais
-sensível é o fiscal: apuração de IR conforme regras da Receita Federal brasileira.
+e projeção patrimonial por juros compostos. O módulo mais sensível é o fiscal:
+apuração de IR conforme regras da Receita Federal brasileira.
+
+**Bloco 1 de remoções, primeiro grupo (20/08/2026): rebalanceamento, Monte Carlo,
+AI Insights e auditoria saíram do produto.** As razões estão em "Remoções" mais
+abaixo. O histórico de fases continua registrando que foram construídos — fase
+concluída não vira fase que nunca existiu —, mas nenhum deles está no código.
 
 Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + Upstash).
 
@@ -20,15 +25,15 @@ Este é um projeto solo, hospedado em infraestrutura gratuita (Render + Neon + U
   usa ponto flutuante** — o `number` que restou é geometria adimensional na tela
   (largura de barra, coordenada de SVG), nunca dinheiro
 - Swagger (@nestjs/swagger) em `/api/docs`, obrigatório em todo endpoint novo
-- Groq (openai/gpt-oss-20b) como único provedor de LLM em `ai-insights`
 - Jest para testes unitários
 
 ## Estado atual do projeto (atualizado em 20/08/2026)
 
 Fases 1 a 6e completas: fundação (auth e-mail/senha, transações, orçamento), carteira
 (assets/custodians/operations/portfolio), fiscal completo (ações, cripto, renda fixa,
-relatório consolidado), rebalanceamento, projeção patrimonial + Monte Carlo + AI
-Insights, metas financeiras (6a), carteiras (6b), auditoria (6c), consistência de
+relatório consolidado), rebalanceamento (removido), projeção patrimonial + Monte
+Carlo (removido) + AI Insights (removido), metas financeiras (6a), carteiras (6b),
+auditoria (6c, removida), consistência de
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
@@ -72,7 +77,7 @@ HTTP, mas contra valores inventados.
   que permite `tax` e `position-calculator` seguirem ignorando `walletId` por completo.
   Renda fixa leva `walletId` direto na linha (aplicação é indivisível). Toda conta nasce
   com a carteira "Principal", criada na mesma transação do cadastro.
-- **6c — Auditoria (audit): CONCLUÍDA.** Escopo deliberadamente estreito: registra
+- **6c — Auditoria (audit): CONCLUÍDA e depois REMOVIDA (Bloco 1).** Escopo deliberadamente estreito: registra
   mudança em dado que afeta cálculo financeiro, para responder "o que aconteceu com esse
   registro" quando um número parecer errado — não é compliance. Auditadas: `Operation`,
   `FixedIncomeApplication`, `Transaction`, `PositionWalletAssignment`, `Goal`. Fora:
@@ -152,7 +157,8 @@ HTTP, mas contra valores inventados.
      ninguém: um usuário "excluído" segue com acesso total até o token expirar, e
      nenhum repositório filtra `deletedAt` do usuário. Qualquer opção baseada em marcar
      exige corrigir isso primeiro.
-  2. **As 14 FKs para `users` são CASCADE** (inclusive `audit_logs`, que morrem junto),
+  2. **As FKs para `users` são CASCADE** (eram 14; `audit_logs` e `allocation_targets`
+     saíram com o Bloco 1),
      mas há **11 FKs `RESTRICT` entre tabelas irmãs**. `RESTRICT` no Postgres é checado
      imediatamente, não no fim do statement: o cascade pode tentar apagar um
      `Custodian` antes da `Operation` que o referencia e derrubar o delete inteiro.
@@ -196,17 +202,46 @@ HTTP, mas contra valores inventados.
     existiam são sintéticas e serão apagadas antes do primeiro uso real. Usuário criado
     ANTES da migration segue com a tela vazia e `isDefault` false em tudo. Não é bug.
 
+## Remoções — Bloco 1, primeiro grupo (20/08/2026)
+
+Quatro módulos saíram do produto. Não foram desativados nem escondidos atrás de flag:
+saíram do código, e as tabelas saíram do banco por migration.
+
+- **Auditoria.** Em uso individual, o log audita o próprio dono. Serve para investigar
+  bug, não para consulta rotineira — e era o que travava `DELETE /users/me`, porque os
+  logs morrem por FK CASCADE junto com o usuário.
+- **Rebalanceamento.** Aplicava percentuais-alvo sobre CUSTO DE AQUISIÇÃO, porque não
+  existe cotação no sistema. Um ativo que subiu 60% e outro que caiu 20% já divergiram
+  da alocação real: a lista de compras apontava na direção errada, com cara de
+  precisão. Feature que devolve número errado é pior que feature ausente.
+- **Monte Carlo.** Pedia retorno esperado e volatilidade, dois números que ninguém fora
+  do mercado sabe informar, e devolvia um funil de percentis de aparência precisa sobre
+  conteúdo arbitrário. Os juros compostos ficam, e respondem à mesma pergunta com uma
+  premissa só.
+- **AI Insights.** Maior razão entre superfície e utilidade do sistema: reescrevia em
+  prosa os números que a tela já mostrava. Os números da tela Início passaram antes
+  para `GET /dashboard/summary` — a extração existiu exatamente para que esta remoção
+  não derrubasse o dashboard.
+
+O que ficou de pé por ter vida própria: `PatrimonyService` (nasceu dentro do
+rebalanceamento, hoje serve projection e dashboard), o `UniqueViolationFilter` (nasceu
+do 500 em meta duplicada, hoje cobre custodiantes, categorias, ativos, carteiras e
+orçamentos) e a escrita pela entity carregada (nasceu da auditoria, hoje vale pela
+validação e pelos hooks de entidade).
+
+Fora deste grupo, de propósito: carteiras e metas. Ficam para um segundo grupo.
+
 ## Próximo passo
 
 **Cadastrar a carteira REAL, e fechar as lacunas que o frontend for encontrando.**
 
-O `aloca-web` (Angular) **está completo — dez telas**, cobrindo autenticação, carteira
-de investimentos, fluxo de caixa, renda fixa, carteiras, fiscal, rebalanceamento,
-projeção e metas. Foi construindo-o que apareceram as cinco pendências da 6g.
+O `aloca-web` (Angular) cobre autenticação, carteira de investimentos, fluxo de caixa,
+renda fixa, carteiras, fiscal, projeção e metas. Foi construindo-o que apareceram as
+cinco pendências da 6g.
 
-**Uma delas quebra o contrato do front:** `GET /ai-insights/summary` não devolve mais
-`insight` por default. A tela que exibe o texto precisa passar a mandar
-`?includeInsight=true`.
+O front foi ajustado ao Bloco 1 **antes** da API, e nessa ordem de propósito: primeiro
+a tela deixa de chamar o endpoint, depois o endpoint some. Nenhuma tela ficou apontando
+para rota removida.
 
 Construir o front contra a API real já pagou por si: apareceram três defeitos que dado
 sintético não pegou — `simulate-redemption` aceitando aplicação RESGATADA (corrigido em
@@ -231,15 +266,12 @@ src/
 ├── transactions/    # fluxo de caixa, parcelas, recorrências
 ├── budgets/         # orçamento por categoria
 ├── goals/           # metas financeiras
-├── audit/           # log de alteração das entities que afetam cálculo
 ├── wallets/         # carteiras (potes) e atribuição de posições
 ├── assets/          # cadastro de ativos (ticker, classe, moeda)
 ├── operations/      # compra/venda, eventos corporativos
 ├── portfolio/        # preço médio, custódia, rentabilidade
 ├── tax/              # apuração de IR — módulo mais delicado do projeto
-├── rebalance/         # motor de recomendação de compra
-├── projection/        # juros compostos + Monte Carlo
-├── ai-insights/       # integração com LLM (Groq — gpt-oss-20b)
+├── projection/        # juros compostos
 ├── dashboard/         # agregador da tela Início — ÚNICA exceção à organização por
                       domínio, explicada no docblock de dashboard.module.ts
 ├── market-data/       # CRON de cotação, integração com Redis
@@ -259,8 +291,8 @@ src/
 - Toda rota de escrita valida DTO de entrada com class-validator.
 - Nenhum valor monetário como `number` puro do JS — usar `Decimal` ou inteiro em
   centavos. Erro de ponto flutuante é inaceitável em cálculo financeiro.
-- Todo cálculo financeiro (preço médio, apuração de IR, rebalanceamento, projeção)
-  precisa de teste unitário cobrindo os edge cases da regra de negócio correspondente.
+- Todo cálculo financeiro (preço médio, apuração de IR, resgate, projeção) precisa de
+  teste unitário cobrindo os edge cases da regra de negócio correspondente.
 - CRON jobs de cotação usam fila (BullMQ) com intervalo controlado entre requisições —
   nunca chamada direta em loop sem controle de rate limit.
 - Front-end nunca deve poder acessar API de cotação externa diretamente — toda cotação
@@ -305,29 +337,14 @@ src/
   operação criada, nenhum evento tributável.
 - Apagar carteira com conteúdo é recusado (nunca move patrimônio silenciosamente); a
   carteira Principal não é removível.
-- `AllocationTarget` segue no nível do usuário — metas de alocação por carteira ficaram
-  fora da 6b de propósito, como mudança isolada para depois.
 
-**Auditoria (audit)**
+**Escrita pela entity carregada**
 
-- Auditoria nunca derruba a operação principal: falha de gravação vira log de erro, não
-  exceção. Isso só é verdade porque a gravação acontece fora da transação de negócio —
-  se voltar para dentro dela, o requisito deixa de ser cumprível (ver 6c no roadmap).
-- Nunca registrar dado sensível, mesmo que a entity entre na allow-list: além de `User`
-  e `RefreshToken` estarem fora dela, campos com `password`/`token`/`secret`/`hash`/
-  `salt` no nome são barrados no diff (`audit/utils/audit-diff.util.ts`).
-- `UPDATE` registra só os campos que mudaram; `CREATE` e `DELETE` registram o registro
-  inteiro (estado inicial e final). Diff vazio não gera linha.
-- Valor monetário no `changes` é string (`Decimal.toString()`), nunca número — jsonb com
-  float perderia exatidão, que é o oposto do ponto de existir auditoria.
-- Excluir registro auditado é `softRemove(entity)`/`remove(entity)`, nunca
-  `softDelete({id})`/`delete({id})` — exclusão por critério não emite evento de entity.
-
-**Rebalanceamento**
-
-- Soma o novo aporte ao patrimônio total atual antes de aplicar as porcentagens-alvo.
-- Motor só sugere novas compras — nunca gera sugestão de venda automática (evento
-  tributável exige decisão explícita do usuário).
+- Excluir ou atualizar registro é `softRemove(entity)`/`remove(entity)`/`save(entity)`,
+  nunca `softDelete({id})`/`delete({id})`/`update({id})`: a escrita pela entity passa
+  pela validação e pelos hooks de entidade do TypeORM, a query por critério não.
+- A regra nasceu da auditoria, que dependia do evento de entity. A auditoria foi
+  removida no Bloco 1 e a regra ficou, com a razão acima — não é resíduo.
 
 **Infraestrutura serverless**
 
@@ -390,7 +407,6 @@ lista as 11 migrations aplicadas a partir do build.
 | `JWT_REFRESH_SECRET` | Assina o refresh token | Precisa ser diferente do de access |
 | `JWT_ACCESS_EXPIRES_IN` | Validade do access token (ex: `15m`) | **Falha só no primeiro login, não no boot** — `getOrThrow` dentro do método. Esquecer significa serviço "saudável" que dá 500 em `/auth/login` |
 | `JWT_REFRESH_EXPIRES_IN` | Validade do refresh token (ex: `7d`) | Mesma armadilha da anterior |
-| `GROQ_API_KEY` | LLM do `ai-insights` | `getOrThrow` no boot: sem ela o serviço não sobe |
 | `CORS_ORIGIN` | Origens do front, separadas por vírgula (ex: `https://aloca.vercel.app`) | Opcional tecnicamente. **Ausente em produção = nenhuma origem cross-site aceita** (`origin: false`, com aviso no log), nunca `*`. Definir quando o `aloca-web` existir |
 | `NODE_ENV` | `production` | Desliga o `logging` do TypeORM (senão cada query vai para o log do Render) e ativa o modo restrito do CORS |
 | `PORT` | Injetada pelo Render | Não definir manualmente |
@@ -489,9 +505,8 @@ Estado do schema em produção (Neon): 11 migrations aplicadas, a última sendo
 ## Não fazer
 
 - Não usar `number`/`float` para dinheiro.
-- Não deixar o LLM do módulo `ai-insights` calcular números — ele só recebe dados já
-  calculados pelo backend em JSON estruturado e escreve texto interpretativo.
-- Não implementar venda automática no rebalanceamento.
+- Não introduzir LLM em caminho de número. O `ai-insights` saiu; se um dia voltar, o
+  modelo recebe dados já calculados pelo backend e escreve apenas texto.
 - **Não semear (nem sugerir) categoria de "Rendimentos", "Investimentos", "Dividendos"
   ou "JCP" no fluxo de caixa.** Dividendo, JCP e rendimento de renda fixa são eventos do
   LEDGER (`operations`, `fixed-income`), não fluxo de caixa. Uma categoria dessas
@@ -508,11 +523,12 @@ Estado do schema em produção (Neon): 11 migrations aplicadas, a última sendo
   na apuração de IR, que é regra brasileira em reais. Multimoeda de verdade é trabalho
   de câmbio, não um campo no `PATCH /users/me` (a ressalva está em
   `users/dto/update-profile.dto.ts`).
-- Não fazer o default de um parâmetro cair no caminho CARO. `includeInsight` e
-  `SWAGGER_ENABLED` seguem a mesma regra: a omissão escolhe o lado barato/fechado, e só
-  a string exata `true` liga.
-- Não gravar log de auditoria dentro da transação de negócio, e não excluir registro
-  auditado com `softDelete`/`delete` por critério.
+- Não fazer o default de um parâmetro cair no caminho CARO. `SWAGGER_ENABLED` é o
+  exemplo que sobrou: a omissão escolhe o lado fechado, e só a string exata `true`
+  liga. (O `includeInsight` seguia a mesma regra e saiu com o `ai-insights`.)
+- Não trocar `save(entity)`/`softRemove(entity)`/`remove(entity)` por `update`/`delete`
+  por critério: a escrita pela entity carregada passa pela validação e pelos hooks de
+  entidade do TypeORM. A escolha nasceu com a auditoria, mas não morreu com ela.
 - Não formatar valor monetário no service novo (`toFixed` na borda) nem devolver
   `Decimal` cru esperando que o front formate: a escala sai do
   `DecimalSerializerInterceptor`. Objeto calculado que devolva `Decimal` precisa ser

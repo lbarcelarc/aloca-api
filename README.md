@@ -6,8 +6,8 @@ normalmente vivem em ferramentas separadas:
 - **Fluxo de caixa** — receitas, despesas, parcelamento, orçamento por categoria.
 - **Carteira de investimentos** — ações, BDRs, cripto e renda fixa, com custódia
   por corretora, preço médio correto e eventos corporativos.
-- **Inteligência** — rebalanceamento por aporte, projeção patrimonial, Monte Carlo
-  e um resumo interpretativo gerado por LLM.
+- **Projeção** — patrimônio futuro por juros compostos, com a premissa de retorno
+  informada pelo usuário e sempre visível ao lado do resultado.
 
 O módulo mais sensível é o **fiscal**: apuração de IR conforme as regras da Receita
 Federal brasileira (isenção mensal, day trade x swing trade, tabela regressiva de
@@ -16,8 +16,8 @@ renda fixa, DARF).
 Projeto solo, hospedado em infraestrutura gratuita (Render + Neon).
 
 O consumidor é o **[`aloca-web`](https://github.com/lbarcelarc/aloca-web)** (Angular),
-que hoje cobre as dez áreas do produto: fluxo de caixa, carteira, renda fixa,
-carteiras, metas, rebalanceamento, projeção, IR e configurações. O Swagger continua
+que hoje cobre as áreas do produto: fluxo de caixa, carteira, renda fixa,
+carteiras, metas, projeção, IR e configurações. O Swagger continua
 sendo a documentação viva da superfície e a fonte de verdade dos contratos para quem
 for integrar.
 
@@ -49,8 +49,7 @@ for integrar.
 | Dinheiro | **decimal.js** | nunca `number`/`float` |
 | Auth | JWT (access + refresh) via `@nestjs/jwt` + Passport, hash com bcrypt | |
 | Docs | Swagger em `/api/docs` | obrigatório em todo endpoint novo |
-| LLM | Groq (`openai/gpt-oss-20b`) | único provedor, só em `ai-insights` |
-| Testes | Jest | 381 testes (5 dependem de banco de teste) |
+| Testes | Jest | 351 testes (5 dependem de banco de teste) |
 
 Não há exceção ao decimal.js: **nenhum cálculo usa ponto flutuante**. A única que
 existia era o Monte Carlo, que usava `number` nativo por performance, e saiu com a
@@ -64,8 +63,6 @@ remoção da feature.
 
 - Node.js **22** (o deploy fixa 22 via `.node-version`; `engines.node` aceita `>=20`)
 - Um PostgreSQL acessível (local ou uma branch do Neon)
-- Uma chave da Groq (`GROQ_API_KEY`) — sem ela **o serviço não sobe**, é `getOrThrow`
-  no boot
 
 ### Passo a passo
 
@@ -74,9 +71,9 @@ git clone <repo> && cd aloca-api
 npm ci
 
 cp .env.example .env
-# preencha DATABASE_URL, os dois segredos de JWT e GROQ_API_KEY
+# preencha DATABASE_URL e os dois segredos de JWT
 
-npm run migration:run     # aplica as 10 migrations
+npm run migration:run     # aplica as migrations
 npm run start:dev         # http://localhost:3000
 ```
 
@@ -92,7 +89,6 @@ Documentação interativa: **http://localhost:3000/api/docs**
 | `JWT_REFRESH_SECRET` | sim | Assina o refresh token — **precisa ser diferente** do de access |
 | `JWT_ACCESS_EXPIRES_IN` | sim | Ex.: `15m`. Lido dentro do método: esquecer não quebra o boot, quebra o **primeiro login** com 500 |
 | `JWT_REFRESH_EXPIRES_IN` | sim | Ex.: `30d`. Mesma armadilha |
-| `GROQ_API_KEY` | sim | LLM do `ai-insights`. `getOrThrow` no boot |
 | `PORT` | não | Default `3000`. Em produção é injetada pela plataforma |
 | `NODE_ENV` | não | `production` desliga o `logging` do TypeORM e ativa o modo restrito de CORS/Swagger |
 | `CORS_ORIGIN` | não | Origens do front separadas por vírgula. **Ausente em produção = nenhuma origem cross-site aceita** (`origin: false`), nunca `*` |
@@ -200,7 +196,6 @@ src/
 ├── transactions/    # fluxo de caixa, parcelas, categorias
 ├── budgets/         # orçamento por categoria
 ├── goals/           # metas financeiras
-├── audit/           # log de alteração das entities que afetam cálculo
 ├── wallets/         # carteiras (potes) e atribuição de posições
 ├── assets/          # cadastro de ativos (ticker, classe, moeda)
 ├── custodians/      # corretoras/custodiantes
@@ -209,9 +204,7 @@ src/
 ├── patrimony/       # leitura consolidada do patrimônio (serviço interno)
 ├── fixed-income/    # CDB/LCI/LCA, IOF, IR regressivo, resgate
 ├── tax/             # apuração de IR — módulo mais delicado do projeto
-├── rebalance/       # motor de recomendação de compra
-├── projection/      # juros compostos + Monte Carlo
-├── ai-insights/     # integração com LLM (Groq)
+├── projection/      # juros compostos
 ├── dashboard/       # agregador da tela Início (único módulo por tela, não por domínio)
 ├── market-data/     # cotações (placeholder — ver Limitações)
 └── common/          # config/ (CORS, Swagger), serialization/ (escala fixa),
@@ -308,41 +301,31 @@ para separar os números do irmão `insight`, e aqui não há irmão. `taxLastMo
 em branco porque o relatório fiscal explodiu.
 
 **Não traz alerta de concentração.** O alerta era `percentualAtual − targetPercentage`,
-definido em relação a uma meta de alocação — sem metas não há o que calcular, então o
-endpoint nasceu sem ele em vez de nascer acoplado ao `rebalance`. Uma versão sem alvo
-("classe acima de X% do patrimônio") é possível, mas escolher o threshold é decisão de
-produto e fica para quando o uso com dado real disser qual é o número.
+definido em relação a uma meta de alocação; o módulo de rebalanceamento foi removido e
+não há mais metas contra as quais comparar. Uma versão sem alvo ("classe acima de X% do
+patrimônio") é possível, mas escolher o threshold é decisão de produto e fica para
+quando o uso com dado real disser qual é o número.
 
-### Inteligência — `rebalance`, `projection`, `ai-insights`, `goals`
+### Planejamento — `projection`, `goals`
 
 | Método | Rota | O que faz |
 | --- | --- | --- |
-| `POST` `GET` `PATCH` `DELETE` | `/rebalance/targets` | Metas de alocação, por ativo específico **ou** por classe |
-| `POST` | `/rebalance/simulate` | Simula um novo aporte contra as metas e devolve as compras recomendadas |
 | `GET` | `/projection/simulate` | Juros compostos: `monthlyContribution`, `annualReturnRate`, `months` |
-| `GET` | `/projection/monte-carlo` | Percentis 10/50/90: `monthlyContribution`, `expectedReturnRate`, `volatility`, `months`, `scenarios` (100–5000, default 1000) |
-| `GET` | `/ai-insights/summary` | Resumo numérico de patrimônio, rebalanceamento e fiscal. `includeInsight=true` acrescenta o texto do LLM. Os números saem agora por `GET /dashboard/summary` |
 | `POST` `GET` `PATCH` `DELETE` | `/goals` | Metas financeiras, com progresso calculado na leitura |
 | `PATCH` | `/goals/:id/cancel` · `/goals/:id/reopen` | Cancela / reabre |
 
-Retorno esperado e volatilidade do Monte Carlo são **input manual** nesta fase —
-não há histórico suficiente no banco para estimá-los.
+A taxa de retorno é **input manual** — o sistema não estima retorno a partir de
+histórico, e não finge estimar. A projeção devolve a premissa junto da série, para
+que ela não fique escondida atrás do gráfico.
 
-**O texto do LLM é opcional e não sai por default.** `GET /ai-insights/summary`
-devolve só os números (~200 ms, zero token); com `includeInsight=true` a resposta
-ganha a chave `insight` e custa uma chamada ao Groq. Quem abre um dashboard não
-necessariamente quer ler interpretação — e a mesma resposta traz os números que o
-texto comenta, para que a frase "isto resume o que você já viu" continue verdadeira.
-Se a geração falhar, a resposta volta sem a chave: os números não dependem dela.
-
-### Auditoria — `audit`
-
-| Método | Rota | O que faz |
-| --- | --- | --- |
-| `GET` | `/audit-logs?entityName=&entityId=&page=&limit=` | Histórico de alterações de um registro |
-
-`entityName` só aceita entity auditada: `Operation`, `FixedIncomeApplication`,
-`Transaction`, `PositionWalletAssignment`, `Goal`.
+**Removidos no primeiro grupo do Bloco 1** (`/rebalance/*`, `/projection/monte-carlo`,
+`/ai-insights/summary`, `/audit-logs`): o rebalanceamento aplicava percentuais-alvo
+sobre custo de aquisição, sem cotação no sistema, e recomendava compra na direção
+errada; o Monte Carlo pedia volatilidade e retorno esperado, que ninguém fora do
+mercado sabe informar, e devolvia um funil de aparência precisa; o resumo por LLM
+reescrevia em prosa números que a tela já mostrava; e o log de auditoria, em uso
+individual, auditava o próprio dono. Os números da tela Início saem por
+`GET /dashboard/summary`.
 
 ---
 
@@ -418,48 +401,16 @@ ortogonais.
   `achievedAt` e `achievedAmount`. Meta atingida não consulta mais a fonte, então
   nunca "desatinge" por oscilação de mercado.
 
-### Auditoria (audit)
+### Escrita pela entity carregada
 
-Escopo deliberadamente estreito: registrar mudança em dado que afeta cálculo
-financeiro, para responder "o que aconteceu com esse registro" quando um número
-parecer errado. **Não é compliance.**
+Excluir ou atualizar registro usa `softRemove(entity)` / `remove(entity)` /
+`save(entity)`, e não `softDelete({ id })` / `delete({ id })` / `update({ id })`.
+Gravar pela entity carregada passa pela validação e pelos hooks de entidade do
+TypeORM; a query por critério passa por fora dos dois.
 
-- Captura por `EntitySubscriberInterface`, não por chamada em cada service —
-  garantia estrutural.
-- O log **não** é gravado na transação de negócio: o subscriber enfileira no
-  `queryRunner` e grava em `afterTransactionCommit`, por outra conexão. No Postgres
-  um insert que falha aborta a transação inteira, então engolir o erro dentro dela
-  não protegeria o commit do negócio. É isso que torna cumprível o requisito
-  "auditoria nunca derruba a operação principal".
-- **Consequência direta:** excluir registro auditado tem que ser
-  `softRemove(entity)` / `remove(entity)`. `softDelete({ id })` e `delete({ id })`
-  por critério **não emitem evento de entity** e passariam batido.
-- `UPDATE` registra só os campos que mudaram; `CREATE` e `DELETE` registram o
-  registro inteiro. Diff vazio não gera linha.
-- Valor monetário no `changes` é string (`Decimal.toString()`), nunca número — jsonb
-  com float perderia exatidão, o oposto do ponto de existir auditoria.
-- Nunca registra dado sensível: além de `User` e `RefreshToken` estarem fora da
-  allow-list, campos com `password`/`token`/`secret`/`hash`/`salt` no nome são
-  barrados no diff (`audit/utils/audit-diff.util.ts`).
-- Não existe `actorUserId` — exigiria contexto de request e não faz sentido com
-  usuário único.
-
-Fora da allow-list, de propósito: cadastros de apoio (`Asset`, `Custodian`,
-`Category`, `Wallet`), `TaxMonthlyAssessment` (cache derivado, reescrito a cada
-consulta do relatório) e `AllocationTarget` (recomendação recalculada do alvo
-atual).
-
-### Rebalanceamento
-
-- Soma o novo aporte ao patrimônio total atual **antes** de aplicar as
-  porcentagens-alvo.
-- O motor só sugere **compras** — nunca gera sugestão de venda automática. Venda é
-  evento tributável e exige decisão explícita do usuário.
-- Meta de alocação duplicada (mesma classe, ou mesmo ativo) responde **409 com a
-  mensagem dizendo qual meta já existe**. Antes vazava como 500: a violação da
-  unique subia como erro genérico, e quem chamava a API direto via "erro de
-  servidor" onde havia conflito de invariante. A checagem explícita cobre o caso
-  comum, e o handler de unique cobre a corrida entre duas requisições.
+Essa escolha nasceu por causa do log de auditoria, que dependia do evento de
+entity para existir. A auditoria foi removida; a escolha ficou, com a razão acima
+— não é resíduo a "simplificar" para `update({ id })`.
 
 ### Infraestrutura
 
@@ -475,13 +426,19 @@ atual).
 ## Banco de dados e migrations
 
 `synchronize: false` — o schema só muda por migration, que fica em
-`src/common/database/migrations/`. São 10 hoje, da fundação à auditoria:
+`src/common/database/migrations/`. São 13 hoje, da fundação aos drops do Bloco 1:
 
 ```
 InitialSchema · Phase2Portfolio · Phase3aTax · Phase3bCrypto · Phase3cFixedIncome
 Phase4Rebalance · Phase6aGoals · Phase6bWallets · Phase6bGoalsWalletSource
-Phase6cAuditLog
+Phase6cAuditLog · Phase6iCategoriesSeedAndArchive · DropAuditLogs
+DropAllocationTargets
 ```
+
+As migrations que criaram `audit_logs` e `allocation_targets` continuam no
+histórico — migration aplicada não se reescreve. Quem derruba as tabelas são as
+duas do fim, nessa ordem: o log auditava `AllocationTarget`, e apagar a tabela
+auditada antes deixaria linhas de log apontando para o vazio.
 
 Conferir o estado real antes de assumir qualquer coisa:
 
@@ -503,15 +460,15 @@ por par (ativo, custodiante).
 ## Testes
 
 ```bash
-npm test          # 376 passando + 5 skipped
+npm test          # 346 passando + 5 skipped
 npm run test:cov  # com cobertura
 ```
 
 Os 5 skipped são testes de **constraint de banco**
 (`wallets/wallet-constraints.spec.ts`): eles só rodam com `TEST_DATABASE_URL`
 definido, porque exercitam o índice único direto no Postgres — o invariante que o
-código depende que exista. Sem a variável a suíte reporta 376 passando e 5 skipped;
-com ela, 381 passando.
+código depende que exista. Sem a variável a suíte reporta 346 passando e 5 skipped;
+com ela, 351 passando.
 
 Regra do projeto: **todo cálculo financeiro** (preço médio, apuração de IR,
 rebalanceamento, resgate, projeção) precisa de teste unitário cobrindo os edge cases
@@ -603,7 +560,7 @@ de falhar no deploy. O lock gerado pelo npm 10 funciona nas quatro combinações
 ## Estado atual e limitações
 
 Fases 1 a 6g concluídas: fundação, carteira, fiscal completo, rebalanceamento,
-projeção + Monte Carlo + AI Insights, metas, carteiras, auditoria, consistência de
+projeção, metas, carteiras, auditoria, consistência de
 resposta, deploy, edição de perfil e troca de senha.
 
 O `aloca-web` consome a API inteira e está publicado. A API deixou de ser um
@@ -617,10 +574,11 @@ O que **não** existe ainda, e é bom saber antes de procurar:
   automaticamente.
 - **Nenhuma infraestrutura de e-mail ou notificação** (nem dependência, nem stub).
   Notificações (6f) estão fora de escopo por ora: desproporcional para uso pessoal.
-- **Auditoria cobre só as 5 entities da allow-list.** Cadastro de apoio e alteração
-  de alvo de alocação não têm histórico.
-- **Excluir a conta não existe.** Não é só um endpoint: envolve decidir o destino
-  do ledger e do log de auditoria. Encerrar todas as sessões a partir da interface
+- **Não há histórico de alterações.** O log de auditoria foi removido no Bloco 1: em
+  uso individual, ele auditava o próprio dono. Investigar "o que aconteceu com este
+  registro" volta a depender de leitura de código e do estado atual.
+- **Excluir a conta não existe.** Com a auditoria fora, caiu o impedimento de FK,
+  mas o endpoint continua não existindo e o destino do ledger segue em aberto. Encerrar todas as sessões a partir da interface
   também não existe — `logout` revoga um refresh token, e o access token segue
   válido até expirar, que é o comportamento normal de JWT stateless.
 - **Recuperação de senha por e-mail não existe**, e depende da infraestrutura de
@@ -658,18 +616,17 @@ sozinho, sem deploy de código.
 - Use `Decimal` (ou inteiro em centavos) para qualquer valor monetário.
 - Escreva teste unitário para todo cálculo financeiro novo, cobrindo os edge cases
   da regra.
-- Ao excluir registro auditado, use `softRemove(entity)` / `remove(entity)`.
+- Ao excluir ou atualizar registro, use `softRemove(entity)` / `remove(entity)` /
+  `save(entity)` — validação e hooks de entidade, que a query por critério pula.
 - Regenere o lock com `npm run lock:regen` sempre que mexer em dependência.
 
 **Não faça:**
 
 - Não use `number`/`float` para dinheiro.
-- Não deixe o LLM do `ai-insights` calcular números — ele recebe dados já calculados
-  pelo backend em JSON estruturado e escreve apenas texto interpretativo.
-- Não implemente venda automática no rebalanceamento.
+- Não introduza LLM em caminho de número. O `ai-insights` foi removido; se um dia
+  voltar, texto é texto e cálculo é do backend.
 - Não misture apuração fiscal entre classes de ativo diferentes.
 - Não faça carteira entrar em cálculo fiscal ou em validação de custódia.
-- Não grave log de auditoria dentro da transação de negócio.
 - Não formate valor monetário no service (`toFixed` na borda) nem devolva `Decimal`
   cru esperando que o front formate.
 - Não commite `.env`, chaves de API ou connection strings.
