@@ -9,6 +9,7 @@ import Decimal from 'decimal.js';
 import { TransactionsService } from './transactions.service';
 import { Transaction, TransactionStatus } from './entities/transaction.entity';
 import { Category, TransactionType } from './entities/category.entity';
+import { Account, AccountType } from '../accounts/entities/account.entity';
 
 describe('TransactionsService', () => {
   let service: TransactionsService;
@@ -21,6 +22,7 @@ describe('TransactionsService', () => {
     createQueryBuilder: jest.Mock;
   };
   let categoriesRepo: { findOne: jest.Mock };
+  let accountsRepo: { findOne: jest.Mock };
 
   const userId = 'user-1';
   const category: Category = {
@@ -34,6 +36,19 @@ describe('TransactionsService', () => {
     updatedAt: new Date(),
     deletedAt: null,
   } as Category;
+
+  const account: Account = {
+    id: 'acc-1',
+    userId,
+    name: 'Nubank',
+    type: AccountType.CHECKING,
+    initialBalance: new Decimal('1000.00'),
+    initialDate: '2026-08-01',
+    archivedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    deletedAt: null,
+  } as Account;
 
   beforeEach(async () => {
     let idCounter = 0;
@@ -58,6 +73,7 @@ describe('TransactionsService', () => {
       createQueryBuilder: jest.fn(),
     };
     categoriesRepo = { findOne: jest.fn().mockResolvedValue(category) };
+    accountsRepo = { findOne: jest.fn().mockResolvedValue(account) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -67,6 +83,7 @@ describe('TransactionsService', () => {
           useValue: transactionsRepo,
         },
         { provide: getRepositoryToken(Category), useValue: categoriesRepo },
+        { provide: getRepositoryToken(Account), useValue: accountsRepo },
       ],
     }).compile();
 
@@ -78,6 +95,7 @@ describe('TransactionsService', () => {
       type: TransactionType.EXPENSE,
       description: 'Compra do mês',
       categoryId: category.id,
+      accountId: account.id,
       amount: '150.00',
       competenceDate: '2026-08-17',
       dueDate: '2026-08-20',
@@ -97,6 +115,7 @@ describe('TransactionsService', () => {
       type: TransactionType.EXPENSE,
       description: 'Notebook parcelado',
       categoryId: category.id,
+      accountId: account.id,
       amount: '1000.00',
       competenceDate: '2026-08-05',
       dueDate: '2026-08-10',
@@ -142,6 +161,7 @@ describe('TransactionsService', () => {
         type: TransactionType.EXPENSE,
         description: 'x',
         categoryId: category.id,
+        accountId: account.id,
         amount: '10.00',
         competenceDate: '2026-08-01',
         dueDate: '2026-08-01',
@@ -157,6 +177,7 @@ describe('TransactionsService', () => {
         type: TransactionType.EXPENSE,
         description: 'x',
         categoryId: 'inexistente',
+        accountId: account.id,
         amount: '10.00',
         competenceDate: '2026-08-01',
         dueDate: '2026-08-01',
@@ -357,6 +378,7 @@ describe('TransactionsService', () => {
         service.create(userId, {
           type: TransactionType.EXPENSE,
           categoryId: arquivada.id,
+          accountId: account.id,
           amount: '100.00',
           description: 'Compra',
           competenceDate: '2026-08-01',
@@ -388,6 +410,7 @@ describe('TransactionsService', () => {
         type: TransactionType.EXPENSE,
         status: TransactionStatus.PENDING,
         categoryId: arquivada.id,
+        accountId: account.id,
         amount: new Decimal('100.00'),
       });
 
@@ -396,6 +419,122 @@ describe('TransactionsService', () => {
       });
 
       expect(result.amount.toFixed(2)).toBe('150.00');
+    });
+  });
+  describe('conta de caixa obrigatória no lançamento', () => {
+    const arquivada = {
+      ...account,
+      id: 'acc-arquivada',
+      name: 'Conta antiga',
+      archivedAt: new Date('2026-08-01T00:00:00.000Z'),
+    } as Account;
+
+    it('grava o accountId em TODAS as parcelas da série', async () => {
+      const rows = await service.create(userId, {
+        type: TransactionType.EXPENSE,
+        description: 'Notebook parcelado',
+        categoryId: category.id,
+        accountId: account.id,
+        amount: '900.00',
+        competenceDate: '2026-08-05',
+        dueDate: '2026-08-10',
+        installmentTotal: 3,
+      });
+
+      // O parcelamento é um compromisso único quebrado em competências,
+      // não N decisões de pagamento independentes.
+      expect(rows.map((r) => r.accountId)).toEqual([
+        account.id,
+        account.id,
+        account.id,
+      ]);
+    });
+
+    it('rejeita quando a conta não existe para o usuário', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(null);
+
+      await expect(
+        service.create(userId, {
+          type: TransactionType.EXPENSE,
+          description: 'x',
+          categoryId: category.id,
+          accountId: 'inexistente',
+          amount: '10.00',
+          competenceDate: '2026-08-01',
+          dueDate: '2026-08-01',
+        }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('recusa lançamento novo em conta arquivada', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(arquivada);
+
+      await expect(
+        service.create(userId, {
+          type: TransactionType.EXPENSE,
+          description: 'Compra',
+          categoryId: category.id,
+          accountId: arquivada.id,
+          amount: '100.00',
+          competenceDate: '2026-08-01',
+          dueDate: '2026-08-10',
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('recusa mover um lançamento para conta arquivada', async () => {
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        id: 'tx-1',
+        userId,
+        type: TransactionType.EXPENSE,
+        status: TransactionStatus.PENDING,
+        categoryId: category.id,
+        accountId: account.id,
+      });
+      accountsRepo.findOne.mockResolvedValueOnce(arquivada);
+
+      await expect(
+        service.update('tx-1', userId, { accountId: arquivada.id }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('move um lançamento PENDING para outra conta ativa', async () => {
+      const outra = { ...account, id: 'acc-2', name: 'Itaú' };
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        id: 'tx-1',
+        userId,
+        type: TransactionType.EXPENSE,
+        status: TransactionStatus.PENDING,
+        categoryId: category.id,
+        accountId: account.id,
+      });
+      accountsRepo.findOne.mockResolvedValueOnce(outra);
+
+      const updated = await service.update('tx-1', userId, {
+        accountId: outra.id,
+      });
+
+      expect(updated.accountId).toBe(outra.id);
+    });
+
+    it('lançamento existente em conta arquivada depois segue editável em valor', async () => {
+      // Arquivar não congela o passado — mesma regra da categoria.
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        id: 'tx-1',
+        userId,
+        type: TransactionType.EXPENSE,
+        status: TransactionStatus.PENDING,
+        categoryId: category.id,
+        accountId: arquivada.id,
+        amount: new Decimal('100.00'),
+      });
+
+      const result = await service.update('tx-1', userId, { amount: '150.00' });
+
+      expect(result.amount.toFixed(2)).toBe('150.00');
+      // Não consultou conta nenhuma: só o accountId explícito no corpo
+      // dispara a checagem de arquivamento.
+      expect(accountsRepo.findOne).not.toHaveBeenCalled();
     });
   });
 });

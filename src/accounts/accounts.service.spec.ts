@@ -1,0 +1,191 @@
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import Decimal from 'decimal.js';
+import { AccountsService } from './accounts.service';
+import { Account, AccountType } from './entities/account.entity';
+import { Transaction } from '../transactions/entities/transaction.entity';
+
+describe('AccountsService', () => {
+  let service: AccountsService;
+  let accountsRepo: {
+    create: jest.Mock;
+    save: jest.Mock;
+    find: jest.Mock;
+    findOne: jest.Mock;
+    softRemove: jest.Mock;
+  };
+  let transactionsRepo: { count: jest.Mock };
+
+  const userId = 'user-1';
+
+  const makeAccount = (overrides: Partial<Account> = {}): Account =>
+    ({
+      id: 'acc-1',
+      userId,
+      name: 'Nubank',
+      type: AccountType.CHECKING,
+      initialBalance: new Decimal('1000.00'),
+      initialDate: '2026-08-20',
+      archivedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      deletedAt: null,
+      ...overrides,
+    }) as Account;
+
+  beforeEach(async () => {
+    accountsRepo = {
+      create: jest.fn((data: Partial<Account>): Account => data as Account),
+      save: jest.fn((data: Account): Promise<Account> =>
+        Promise.resolve({ ...data, id: data.id ?? 'acc-novo' }),
+      ),
+      find: jest.fn().mockResolvedValue([]),
+      findOne: jest.fn().mockResolvedValue(null),
+      softRemove: jest.fn(),
+    };
+    transactionsRepo = { count: jest.fn().mockResolvedValue(0) };
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        AccountsService,
+        { provide: getRepositoryToken(Account), useValue: accountsRepo },
+        {
+          provide: getRepositoryToken(Transaction),
+          useValue: transactionsRepo,
+        },
+      ],
+    }).compile();
+
+    service = moduleRef.get(AccountsService);
+  });
+
+  it('cria a conta com o saldo inicial em Decimal, aceitando negativo', async () => {
+    const account = await service.create(userId, {
+      name: 'Itaú',
+      type: AccountType.CHECKING,
+      initialBalance: '-320.55',
+      initialDate: '2026-08-20',
+    });
+
+    // Cheque especial é fato do mundo: proibir o sinal só faria a pessoa
+    // mentir no cadastro.
+    expect(account.initialBalance.toFixed(2)).toBe('-320.55');
+    expect(account.initialDate).toBe('2026-08-20');
+  });
+
+  it('recusa nome repetido, e manda desarquivar quando a conflitante está arquivada', async () => {
+    accountsRepo.findOne.mockResolvedValueOnce(
+      makeAccount({ archivedAt: new Date('2026-07-01T00:00:00.000Z') }),
+    );
+
+    await expect(
+      service.create(userId, {
+        name: 'Nubank',
+        type: AccountType.CHECKING,
+        initialBalance: '10.00',
+        initialDate: '2026-08-20',
+      }),
+    ).rejects.toThrow(/Desarquive-a/);
+  });
+
+  it('404 quando a conta não é do usuário', async () => {
+    accountsRepo.findOne.mockResolvedValueOnce(null);
+    await expect(service.findOne('acc-1', userId)).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  describe('saldo inicial só é reescrito enquanto não há lançamento', () => {
+    it('aceita corrigir o saldo inicial de uma conta ainda vazia', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
+      transactionsRepo.count.mockResolvedValueOnce(0);
+
+      const updated = await service.update('acc-1', userId, {
+        initialBalance: '2540.75',
+        initialDate: '2026-08-19',
+      });
+
+      expect(updated.initialBalance.toFixed(2)).toBe('2540.75');
+      expect(updated.initialDate).toBe('2026-08-19');
+    });
+
+    it('recusa com 409 quando a conta já tem lançamento, apontando o ajuste', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
+      transactionsRepo.count.mockResolvedValueOnce(7);
+
+      await expect(
+        service.update('acc-1', userId, { initialBalance: '2540.75' }),
+      ).rejects.toThrow(/lance um ajuste/);
+    });
+
+    it('renomear segue liberado mesmo com lançamentos', async () => {
+      accountsRepo.findOne
+        .mockResolvedValueOnce(makeAccount())
+        .mockResolvedValueOnce(null); // nome livre
+      transactionsRepo.count.mockResolvedValue(7);
+
+      const updated = await service.update('acc-1', userId, {
+        name: 'Nubank (conta salário)',
+      });
+
+      expect(updated.name).toBe('Nubank (conta salário)');
+      // Não chegou a consultar transações: sem mexer no saldo inicial, a
+      // contagem é irrelevante.
+      expect(transactionsRepo.count).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('arquivamento', () => {
+    it('arquivar guarda o instante e é idempotente', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
+      const arquivada = await service.archive('acc-1', userId);
+      expect(arquivada.archivedAt).toBeInstanceOf(Date);
+
+      const jaArquivada = makeAccount({
+        archivedAt: new Date('2026-07-01T00:00:00.000Z'),
+      });
+      accountsRepo.findOne.mockResolvedValueOnce(jaArquivada);
+      accountsRepo.save.mockClear();
+
+      const denovo = await service.archive('acc-1', userId);
+      expect(denovo.archivedAt).toEqual(jaArquivada.archivedAt);
+      expect(accountsRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('desarquivar nunca depende de o nome estar livre', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(
+        makeAccount({ archivedAt: new Date('2026-07-01T00:00:00.000Z') }),
+      );
+
+      const ativa = await service.unarchive('acc-1', userId);
+
+      expect(ativa.archivedAt).toBeNull();
+      // Uma única leitura: a do próprio registro. Nenhuma checagem de
+      // colisão — o nome ficou reservado o tempo todo.
+      expect(accountsRepo.findOne).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('exclusão', () => {
+    it('recusa com 409 quando há lançamento, sugerindo arquivar', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
+      transactionsRepo.count.mockResolvedValueOnce(3);
+
+      await expect(service.remove('acc-1', userId)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(accountsRepo.softRemove).not.toHaveBeenCalled();
+    });
+
+    it('exclui pela entity carregada, e não por critério', async () => {
+      const account = makeAccount();
+      accountsRepo.findOne.mockResolvedValueOnce(account);
+      transactionsRepo.count.mockResolvedValueOnce(0);
+
+      await service.remove('acc-1', userId);
+
+      expect(accountsRepo.softRemove).toHaveBeenCalledWith(account);
+    });
+  });
+});

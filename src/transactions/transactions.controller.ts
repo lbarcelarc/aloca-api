@@ -48,10 +48,17 @@ export class TransactionsController {
     status: 201,
     description: 'Transação (ou lista de parcelas) criada.',
   })
-  @ApiResponse({ status: 404, description: 'Categoria não encontrada.' })
+  @ApiResponse({
+    status: 404,
+    description: 'Categoria ou conta não encontrada.',
+  })
   @ApiResponse({
     status: 400,
     description: 'Tipo da transação não corresponde ao tipo da categoria.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Categoria ou conta arquivada não aceita lançamento novo.',
   })
   create(
     @CurrentUser() user: AuthenticatedUser,
@@ -93,7 +100,11 @@ export class TransactionsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: TransactionsSummaryQueryDto,
   ) {
-    return this.transactionsService.getSummary(user.userId, query.month);
+    return this.transactionsService.getSummary(
+      user.userId,
+      query.month,
+      query.accountId,
+    );
   }
 
   @Get(':id')

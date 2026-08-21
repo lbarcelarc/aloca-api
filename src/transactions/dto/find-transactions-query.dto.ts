@@ -33,4 +33,12 @@ export class FindTransactionsQueryDto {
   @IsOptional()
   @IsUUID()
   categoryId?: string;
+
+  @ApiPropertyOptional({
+    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    description: 'Filtra os lançamentos de uma conta de caixa.',
+  })
+  @IsOptional()
+  @IsUUID()
+  accountId?: string;
 }

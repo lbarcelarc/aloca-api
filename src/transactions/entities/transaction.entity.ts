@@ -13,6 +13,7 @@ import {
 import Decimal from 'decimal.js';
 import { User } from '../../users/entities/user.entity';
 import { Category, TransactionType } from './category.entity';
+import { Account } from '../../accounts/entities/account.entity';
 import { DecimalTransformer } from '../../common/database/transformers/decimal.transformer';
 
 export { TransactionType };
@@ -27,6 +28,7 @@ export enum TransactionStatus {
 @Index('ix_tx_user_competence', ['userId', 'competenceDate'])
 @Index('ix_tx_user_status_due', ['userId', 'status', 'dueDate'])
 @Index('ix_tx_parent', ['parentTransactionId'])
+@Index('ix_tx_user_account', ['userId', 'accountId'])
 export class Transaction {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -68,6 +70,30 @@ export class Transaction {
 
   @Column({ type: 'varchar', length: 80 })
   categoryNameSnapshot: string;
+
+  /**
+   * De onde o dinheiro sai ou para onde entra. OBRIGATÓRIO: lançamento sem
+   * conta é lançamento que não move saldo nenhum, e era exatamente o que
+   * impedia o Aloca de responder "quanto eu tenho agora".
+   *
+   * A FK é `ON DELETE CASCADE`, e não RESTRICT, de propósito. Quem protege
+   * o histórico é o 409 de `AccountsService.remove` (conta com lançamento
+   * não é excluível, arquiva-se). A ação da FK só decide o que acontece no
+   * cascade de `DELETE /users/me`, e ali apagar as transações junto é o
+   * comportamento certo — um RESTRICT aqui seria mais uma FK entre tabelas
+   * irmãs capaz de derrubar aquele delete (ver 6h no CLAUDE.md).
+   *
+   * NÃO tem snapshot do nome, ao contrário de `categoryNameSnapshot`: a
+   * conta nunca é excluída enquanto tiver lançamento, então o nome está
+   * sempre alcançável pela relação. O snapshot da categoria existe porque
+   * lá a exclusão é possível e o `SET NULL` deixa a transação órfã.
+   */
+  @Column({ type: 'uuid' })
+  accountId: string;
+
+  @ManyToOne(() => Account, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'accountId' })
+  account: Account;
 
   @Column({ type: 'date' })
   competenceDate: string;

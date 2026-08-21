@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsOptional } from 'class-validator';
+import { IsDateString, IsOptional, IsUUID } from 'class-validator';
 import Decimal from 'decimal.js';
 import {
   MONEY_SCALE,
@@ -16,6 +16,15 @@ export class TransactionsSummaryQueryDto {
   @IsOptional()
   @IsDateString()
   month?: string;
+
+  @ApiPropertyOptional({
+    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    description:
+      'Restringe o resumo a uma conta de caixa. Sem ele, cobre todas.',
+  })
+  @IsOptional()
+  @IsUUID()
+  accountId?: string;
 }
 
 export class TransactionsSummaryCounts {

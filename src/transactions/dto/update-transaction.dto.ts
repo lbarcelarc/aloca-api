@@ -23,6 +23,16 @@ export class UpdateTransactionDto {
   @IsUUID()
   categoryId?: string;
 
+  @ApiPropertyOptional({
+    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    description:
+      'Move o lançamento para outra conta. Como toda edição, só vale ' +
+      'enquanto ele estiver PENDING.',
+  })
+  @IsOptional()
+  @IsUUID()
+  accountId?: string;
+
   @ApiPropertyOptional({ example: '150.00' })
   @IsOptional()
   @Matches(MONEY_REGEX, {

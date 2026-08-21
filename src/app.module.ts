@@ -7,6 +7,7 @@ import { typeOrmConfig } from './common/database/typeorm.config';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { TransactionsModule } from './transactions/transactions.module';
+import { AccountsModule } from './accounts/accounts.module';
 import { BudgetsModule } from './budgets/budgets.module';
 import { AssetsModule } from './assets/assets.module';
 import { CustodiansModule } from './custodians/custodians.module';
@@ -29,6 +30,7 @@ import { MarketDataModule } from './market-data/market-data.module';
     AuthModule,
     UsersModule,
     TransactionsModule,
+    AccountsModule,
     BudgetsModule,
     AssetsModule,
     CustodiansModule,

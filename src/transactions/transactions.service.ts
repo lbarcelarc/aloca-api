@@ -13,6 +13,7 @@ import {
   TransactionType,
 } from './entities/transaction.entity';
 import { Category } from './entities/category.entity';
+import { Account } from '../accounts/entities/account.entity';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { UpdateTransactionSeriesDto } from './dto/update-transaction-series.dto';
@@ -34,6 +35,8 @@ export class TransactionsService {
     private readonly transactions: Repository<Transaction>,
     @InjectRepository(Category)
     private readonly categories: Repository<Category>,
+    @InjectRepository(Account)
+    private readonly accounts: Repository<Account>,
   ) {}
 
   async create(
@@ -50,6 +53,9 @@ export class TransactionsService {
       );
     }
     this.assertCategoryNotArchived(category);
+
+    const account = await this.findAccount(dto.accountId, userId);
+    this.assertAccountNotArchived(account);
 
     const installmentTotal = dto.installmentTotal ?? 1;
     const totalAmount = new Decimal(dto.amount);
@@ -69,6 +75,11 @@ export class TransactionsService {
         description: dto.description,
         categoryId: category.id,
         categoryNameSnapshot: category.name,
+        // Todas as parcelas nascem na MESMA conta: o parcelamento é um
+        // compromisso único quebrado em competências, não N decisões de
+        // pagamento independentes. Mover uma parcela de conta depois é
+        // edição normal, uma a uma.
+        accountId: account.id,
         competenceDate: addMonths(firstCompetence, i),
         dueDate: addMonths(dto.dueDate, i),
         parentTransactionId: parentId,
@@ -112,6 +123,9 @@ export class TransactionsService {
         categoryId: query.categoryId,
       });
     }
+    if (query.accountId) {
+      qb.andWhere('t.accountId = :accountId', { accountId: query.accountId });
+    }
 
     return qb.getMany();
   }
@@ -136,6 +150,7 @@ export class TransactionsService {
   async getSummary(
     userId: string,
     month?: string,
+    accountId?: string,
   ): Promise<TransactionsSummary> {
     const referenceMonth = month ? normalizeToFirstOfMonth(month) : null;
 
@@ -151,6 +166,9 @@ export class TransactionsService {
 
     if (referenceMonth) {
       qb.andWhere('t.competenceDate = :referenceMonth', { referenceMonth });
+    }
+    if (accountId) {
+      qb.andWhere('t.accountId = :accountId', { accountId });
     }
 
     const rows = await qb.getRawMany<{
@@ -236,6 +254,12 @@ export class TransactionsService {
       this.assertCategoryNotArchived(category);
       tx.categoryId = category.id;
       tx.categoryNameSnapshot = category.name;
+    }
+
+    if (dto.accountId && dto.accountId !== tx.accountId) {
+      const account = await this.findAccount(dto.accountId, userId);
+      this.assertAccountNotArchived(account);
+      tx.accountId = account.id;
     }
 
     if (dto.description !== undefined) tx.description = dto.description;
@@ -351,6 +375,27 @@ export class TransactionsService {
       throw new ConflictException(
         `A categoria "${category.name}" está arquivada e não aceita ` +
           'lançamentos novos. Desarquive-a ou escolha outra.',
+      );
+    }
+  }
+
+  private async findAccount(id: string, userId: string): Promise<Account> {
+    const account = await this.accounts.findOne({ where: { id, userId } });
+    if (!account) throw new NotFoundException('Conta não encontrada');
+    return account;
+  }
+
+  /**
+   * Conta arquivada não recebe lançamento NOVO, pela mesma razão da
+   * categoria arquivada: "some da seleção" é regra de servidor, não só de
+   * tela. Lançamento já existente numa conta arquivada depois continua
+   * editável — arquivar não congela o passado.
+   */
+  private assertAccountNotArchived(account: Account): void {
+    if (account.archivedAt) {
+      throw new ConflictException(
+        `A conta "${account.name}" está arquivada e não aceita lançamentos ` +
+          'novos. Desarquive-a ou escolha outra.',
       );
     }
   }

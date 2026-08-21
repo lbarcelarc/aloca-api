@@ -37,30 +37,36 @@ carteiras (6b, removidas), auditoria (6c, removida), consistência de
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
-273 testes unitários, todos passando e nenhum skipped. Eram 418 antes do Bloco 1: os
+**Bloco 3 (20/08/2026): contas de caixa com saldo.** O fluxo passou a ter onde o
+dinheiro está — ver "Contas de caixa" mais abaixo.
+
+296 testes unitários, todos passando e nenhum skipped (eram 273 antes do Bloco 3, que
+trouxe 23). Eram 418 antes do Bloco 1: os
 5 skipped eram as constraints de carteira, que só rodavam com `TEST_DATABASE_URL` e
 saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema do Neon em dia: 15 de 15 migrations aplicadas, as quatro últimas sendo os
-drops do Bloco 1 — `DropAuditLogs1787260000000`,
-`DropAllocationTargets1787260000100`, `DropGoals1787260000200` e
-`DropWallets1787260000300`. Conferir com `npm run typeorm -- migration:show` antes
-de assumir.
+Schema do Neon em dia: 16 de 16 migrations aplicadas, a última sendo
+`Phase7aAccounts1787270000000` (Bloco 3) e as quatro anteriores os drops do Bloco 1 —
+`DropAuditLogs1787260000000`, `DropAllocationTargets1787260000100`,
+`DropGoals1787260000200` e `DropWallets1787260000300`. Conferir com
+`npm run typeorm -- migration:show` antes de assumir.
 
 Conferido no banco em 20/08/2026, depois do segundo grupo: `goals`, `wallets` e
 `position_wallet_assignments` não existem mais, `fixed_income_applications` não tem
 mais `walletId`, e não sobrou enum, índice, constraint ou sequence com `wallet` ou
-`goal` no nome. As 11 tabelas restantes são `users`, `refresh_tokens`, `categories`,
-`transactions`, `budgets`, `assets`, `custodians`, `operations`,
+`goal` no nome. As 12 tabelas são `users`, `refresh_tokens`, `categories`,
+`transactions`, `accounts` (Bloco 3), `budgets`, `assets`, `custodians`, `operations`,
 `fixed_income_applications`, `tax_monthly_assessments` e `migrations`.
 
-O banco do `DATABASE_URL` tem apenas **dado sintético de teste**: usuários descartáveis
-criados pelos smoke tests e pela validação do `aloca-web` contra a API real. Nenhum dado
-da carteira de verdade ainda. Duas consequências: (1) mudança estrutural que exigiria
-backfill ainda custa quase zero; (2) os fluxos já foram exercitados ponta a ponta por
-HTTP, mas contra valores inventados.
+**O banco está VAZIO desde 20/08/2026**: zero linha em todas as tabelas de dado (o dono
+limpou antes do Bloco 3, e o smoke test daquele bloco foi apagado junto com o usuário
+descartável que o criou). Não há nem o dado sintético que havia antes, nem dado real.
+Duas consequências: (1) mudança estrutural que exigiria backfill custa zero, e foi
+exatamente isso que permitiu ao Bloco 3 tornar `transactions.accountId` obrigatório sem
+conta padrão retroativa; (2) os fluxos já foram exercitados ponta a ponta por HTTP, mas
+contra valores inventados que não estão mais lá.
 
 **Lacunas confirmadas por diagnóstico (não assumir, checar de novo se depender disso):**
 
@@ -247,9 +253,76 @@ operações, o `walletId` da renda fixa com o endpoint `transfer-wallet` que exi
 para esvaziar carteira, e `getTotalByWallet`/`getTotalsByWallet`/`getTotalByCustodian`
 do `PatrimonyService`, que sem os dois consumidores viraram código morto.
 
+## Contas de caixa — Bloco 3 (20/08/2026)
+
+O fluxo de caixa não tinha onde o dinheiro estava: transações eram receita e despesa
+com categoria, soltas. O Aloca respondia "quanto entrou e quanto saiu", que é outra
+pergunta — e sem saldo não há projeção de caixa nem número herói na tela Início.
+
+- **`Account`**: `name`, `type` (`CHECKING | SAVINGS | CASH`), `initialBalance`,
+  `initialDate`, `archivedAt`. Eixo diferente do `Custodian`, que ficou nos
+  investimentos: custodiante guarda ATIVO e o saldo dele é patrimônio calculado por
+  preço médio; conta guarda DINHEIRO e o saldo dela é soma de lançamentos.
+  `initialBalance` **aceita negativo** — cheque especial é fato, e proibir o sinal só
+  faria a pessoa mentir no cadastro.
+- **`transactions.accountId` é OBRIGATÓRIO.** Lançamento sem conta não move saldo
+  nenhum. Num parcelamento, as N parcelas nascem na mesma conta. A FK é
+  `ON DELETE CASCADE` de propósito: quem protege o histórico é o 409 do service, e a
+  ação da FK só decide o cascade de `DELETE /users/me`, onde apagar junto é o certo —
+  um RESTRICT ali seria mais uma FK entre tabelas irmãs capaz de derrubar aquele
+  delete (ver 6h).
+- **Saldo DERIVADO, nunca materializado**, mesma escolha do replay cronológico do
+  portfólio: `initialBalance + Σ receitas PAGAS − Σ despesas PAGAS`, com
+  `paidAt::date >= initialDate`. Editar um lançamento antigo corrige o saldo sozinho;
+  não existe "recalcular saldo" para alguém esquecer de rodar. Só **PAID** entra
+  (PENDING é dinheiro que não se moveu, CANCELED nunca é dinheiro) e a data é
+  **`paidAt`**, não competência — caixa é quando o dinheiro andou. A agregação é uma
+  query com `GROUP BY` e `FILTER`, com o `SUM` entrando direto em `Decimal`.
+- **NÃO há conta semeada no `register`**, ao contrário das categorias. A diferença é o
+  que cada uma teria que inventar: categoria semeada é palpite sobre taxonomia; conta
+  semeada seria palpite sobre DINHEIRO — nasceria com saldo zero e data de hoje, e o
+  número herói mostraria R$ 0,00 com cara de verdade. `GET /accounts` vazio é estado de
+  onboarding, não estado quebrado.
+- **`archivedAt` segue o padrão de categorias**: `/archive` e `/unarchive`
+  idempotentes, `?includeArchived=true` com default false, conta arquivada não recebe
+  lançamento novo (regra de servidor, não de tela), `DELETE` recusado com 409 quando há
+  lançamento de qualquer status. Arquivar não libera o nome (a unique é parcial em
+  `deletedAt IS NULL`), então desarquivar nunca falha. Arquivada também sai do
+  consolidado: "quanto eu tenho agora" é das contas em uso.
+- **`initialBalance`/`initialDate` só são reescritos enquanto a conta não tem
+  lançamento.** É o que dá dente à regra abaixo: com histórico, reescrever o ponto de
+  partida move o saldo inteiro em silêncio e é indistinguível de corrigir um erro de
+  digitação.
+- **A diferença nunca é silenciosa.** Lançamento pago ANTES do saldo inicial não entra
+  na conta, mas sai na resposta em `disregardedBeforeInitialDate` (`count` + `net`).
+  Hoje é sempre zero — passa a valer se um dia entrar extrato retroativo.
+
+Migration `Phase7aAccounts1787270000000`, **sem backfill**: o banco estava vazio, então
+não houve histórico legado para reconciliar. Como `ADD COLUMN NOT NULL` quebraria com
+qualquer linha em `transactions` — e `start:render` roda migration no boot, então isso
+seria indisponibilidade total —, a migration **checa antes e falha com a razão escrita
+por extenso**. O dilema que a limpeza dissolveu está registrado lá: conta padrão
+retroativa teria que escolher entre nascer com a data de hoje (e deixar o histórico
+fora do saldo) ou com a data do primeiro lançamento e saldo zero (e mentir para quem já
+tinha dinheiro em conta).
+
+Validado contra o Postgres real em 20/08/2026 (o mock de repositório não exercita o
+`FILTER`): saldo derivado batendo, retroativo reportado, arquivamento, 409 de exclusão
+e de reescrita do saldo inicial, e o cascade de usuário levando conta e lançamentos
+junto. O dado do smoke test foi apagado e o banco voltou a zero linhas.
+
 ## Próximo passo
 
-**Cadastrar a carteira REAL, e fechar as lacunas que o frontend for encontrando.**
+**Ajustar o `aloca-web` às contas, cadastrar a carteira REAL, e fechar as lacunas que o
+frontend for encontrando.**
+
+O Bloco 3 quebrou o front de propósito e sem alternativa: `POST /transactions` agora
+exige `accountId`, e a tela de lançamento não manda. Falta a tela de contas (cadastro,
+listagem com saldo, arquivamento), o seletor de conta no formulário de lançamento e o
+onboarding de "crie sua primeira conta" — sem conta não se lança nada. Note a inversão
+em relação ao Bloco 1, onde o front foi ajustado ANTES: lá a mudança era remoção, e dava
+para tirar a chamada primeiro; aqui é campo novo obrigatório, que não existe antes de a
+API existir.
 
 O `aloca-web` (Angular) cobre autenticação, carteira de investimentos, fluxo de caixa,
 renda fixa, fiscal e projeção. Foi construindo-o que apareceram as cinco pendências
@@ -280,6 +353,7 @@ src/
 ├── auth/            # JWT, refresh token, guards
 ├── users/           # cadastro, perfil
 ├── transactions/    # fluxo de caixa, parcelas, recorrências
+├── accounts/        # contas de caixa (onde o dinheiro está) e saldo derivado
 ├── budgets/         # orçamento por categoria
 ├── assets/          # cadastro de ativos (ticker, classe, moeda)
 ├── operations/      # compra/venda, eventos corporativos
@@ -320,6 +394,22 @@ src/
   (guardar snapshot do nome da categoria no momento do lançamento).
 - Parcelamento gera N registros vinculados por `parentTransactionId`, um por
   competência mensal. Edição em lote só pode afetar parcelas futuras.
+
+**Contas de caixa e saldo**
+
+- Saldo de conta é sempre DERIVADO na leitura, nunca coluna materializada. Feature que
+  precise de saldo consulta o `AccountBalanceService`; ninguém grava saldo em lugar
+  nenhum.
+- Só lançamento **PAGO** entra no saldo, e pela data de **pagamento** (`paidAt`), nunca
+  por competência ou vencimento. PENDING é projeção de caixa, que é outra pergunta.
+- **Se um dia houver lançamento anterior ao saldo inicial** (importação de extrato
+  retroativo, por exemplo), a correção NÃO é ajustar o `initialDate` nem o
+  `initialBalance` da conta: é gravar um **lançamento explícito de ajuste**, com
+  descrição própria, para que a diferença fique visível na lista em vez de embutida num
+  campo que ninguém revisita. Diferença silenciosa em saldo é exatamente o tipo de erro
+  que o resto do projeto foi construído para não cometer.
+- Conta arquivada não recebe lançamento novo e não entra no saldo consolidado; conta
+  com lançamento não é excluível (a saída é arquivar).
 
 **Custódia e preço médio**
 
@@ -392,11 +482,36 @@ Consequência disso: uma migration que falhe derruba o start do serviço inteiro
 só a feature nova. É o comportamento desejado — subir a API contra um schema errado é
 pior —, mas significa que migration quebrada em produção vira indisponibilidade total.
 
+### Migration só roda contra o banco de produção no MESMO ciclo em que o código sobe
+
+`DATABASE_URL` aponta para o Neon de produção, então `npm run migration:run` local
+aplica a mudança **em produção**. Isso é útil — é assim que se valida o SQL de verdade,
+contra o Postgres real, antes de o deploy depender dele — e foi feito várias vezes sem
+consequência, porque o commit ia junto no mesmo movimento.
+
+**Em 20/08/2026 não foi**, e a produção quebrou. A `Phase7aAccounts` foi aplicada no
+Neon (criando `transactions.accountId` NOT NULL com FK), o código ficou por commitar, e
+`origin/main` seguiu num commit que não conhece a coluna. A API publicada continuou
+inserindo transação sem `accountId`, o Postgres recusou, e **`POST /transactions`
+passou a responder 500 no app no ar** — não a feature nova, que nem existia lá, mas o
+lançamento de transação, que funcionava.
+
+O sentido da janela importa: **schema à frente do código quebra o que já funcionava**,
+porque o insert antigo passa a violar uma constraint nova. Código à frente do schema
+quebraria só a feature nova, e o `start:render` fecha essa janela sozinho rodando a
+migration no boot. Por isso a assimetria — a ordem segura é código primeiro, schema
+depois, e nunca o contrário por mais de um instante.
+
+**Regra:** validar migration contra o banco de produção só quando o commit e o push
+saem no mesmo ciclo. Se a validação for exploratória, ou se o código ainda vai demorar,
+usar outro banco. Aplicou e não vai commitar agora? Reverter (`migration:revert`) em vez
+de deixar a janela aberta.
+
 **A pendência do ts-node foi resolvida.** `migration:run` (dev) segue via `ts-node`
 contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
 dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
 `reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
-lista as 15 migrations aplicadas a partir do build.
+lista as 16 migrations aplicadas a partir do build.
 
 ### Variáveis de ambiente (todas obrigatórias, salvo indicação)
 
@@ -501,9 +616,9 @@ conferido no dia e de novo em 20/08/2026.
 Não é para reabrir sem decisão: expor a superfície da API é ato deliberado, e o
 default fechado existe para que continue sendo.
 
-Estado do schema em produção (Neon): 15 migrations aplicadas, as quatro últimas
-sendo os drops do Bloco 1. Conferir com `npm run typeorm -- migration:show` antes de
-assumir.
+Estado do schema em produção (Neon): 16 migrations aplicadas, a última sendo
+`Phase7aAccounts1787270000000` (Bloco 3). Conferir com
+`npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer
 
@@ -517,6 +632,14 @@ assumir.
   mesmo dinheiro apareceria duas vezes, o patrimônio sairia inflado e nada no sistema
   acusaria o erro. A ressalva está em `transactions/default-categories.ts`, com teste
   que falha se alguém acrescentar uma.
+- **Não materializar saldo de conta em coluna**, nem "por performance": saldo guardado
+  só está certo enquanto ninguém editar o passado, e a correção passa a depender de
+  alguém lembrar de rodar um recálculo.
+- **Não aplicar migration no banco de produção sem subir o código no mesmo ciclo.**
+  `DATABASE_URL` é o Neon de produção: schema à frente do código quebra o que já
+  funcionava, e não só a feature nova — ver a seção em Deploy.
+- **Não corrigir divergência de saldo mexendo em `initialBalance`/`initialDate`.** O
+  caminho é um lançamento de ajuste explícito — ver "Contas de caixa e saldo".
 - Não misturar apuração fiscal entre classes de ativo diferentes.
 - Não commitar `.env`, chaves de API ou connection strings.
 - **Não tornar `baseCurrency` editável.** Ela não é campo de formatação: é a moeda em

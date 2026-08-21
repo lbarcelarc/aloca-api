@@ -30,6 +30,16 @@ export class CreateTransactionDto {
   categoryId: string;
 
   @ApiProperty({
+    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    description:
+      'Conta de caixa de onde o dinheiro sai (ou para onde entra). ' +
+      'Obrigatório — é o que permite derivar o saldo. Num parcelamento, ' +
+      'todas as parcelas nascem na mesma conta.',
+  })
+  @IsUUID()
+  accountId: string;
+
+  @ApiProperty({
     example: '1234.56',
     description:
       'Valor total do lançamento (ou do plano de parcelamento, se installmentTotal > 1).',
