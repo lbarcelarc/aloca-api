@@ -8,13 +8,15 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import {
+  matchesCategoryType,
   Transaction,
+  TransactionKind,
   TransactionStatus,
-  TransactionType,
 } from './entities/transaction.entity';
 import { Category } from './entities/category.entity';
 import { Account } from '../accounts/entities/account.entity';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
+import { CreateTransferDto } from './dto/create-transfer.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { UpdateTransactionSeriesDto } from './dto/update-transaction-series.dto';
 import { MarkTransactionPaidDto } from './dto/mark-paid.dto';
@@ -69,7 +71,9 @@ export class TransactionsService {
     for (let i = 0; i < installmentTotal; i++) {
       const tx = this.transactions.create({
         userId,
-        type: dto.type,
+        // O DTO restringe a INCOME/EXPENSE (transferência tem endpoint
+        // próprio); os enums são distintos, mas os valores coincidem.
+        type: dto.type as unknown as TransactionKind,
         status: TransactionStatus.PENDING,
         amount: installmentAmounts[i],
         description: dto.description,
@@ -80,6 +84,7 @@ export class TransactionsService {
         // pagamento independentes. Mover uma parcela de conta depois é
         // edição normal, uma a uma.
         accountId: account.id,
+        destinationAccountId: null,
         competenceDate: addMonths(firstCompetence, i),
         dueDate: addMonths(dto.dueDate, i),
         parentTransactionId: parentId,
@@ -96,6 +101,63 @@ export class TransactionsService {
     }
 
     return rows;
+  }
+
+  /**
+   * Transferência entre contas do próprio usuário.
+   *
+   * UM registro com origem (`accountId`) e destino
+   * (`destinationAccountId`), nunca duas linhas ligadas por um id de
+   * grupo — ver o docblock de `Transaction.destinationAccountId`.
+   *
+   * Não tem categoria, e é isso que a mantém fora do relatório de gasto:
+   * o `spent` do orçamento agrupa por `categoryId`, então transferência
+   * cai num grupo nulo que nenhum orçamento consulta. Fora por
+   * construção, não por filtro que alguém precise lembrar de manter.
+   *
+   * Nasce PENDING, como todo lançamento: o dinheiro só troca de conta no
+   * saldo quando ela é marcada como paga. Enquanto isso, não está em
+   * nenhuma das duas — o que é a verdade de uma transferência agendada.
+   */
+  async createTransfer(
+    userId: string,
+    dto: CreateTransferDto,
+  ): Promise<Transaction> {
+    if (dto.fromAccountId === dto.toAccountId) {
+      throw new BadRequestException(
+        'A conta de origem e a de destino precisam ser diferentes',
+      );
+    }
+
+    const [from, to] = await Promise.all([
+      this.findAccount(dto.fromAccountId, userId),
+      this.findAccount(dto.toAccountId, userId),
+    ]);
+    // As DUAS contas precisam estar ativas: transferência é lançamento
+    // novo nas duas pontas.
+    this.assertAccountNotArchived(from);
+    this.assertAccountNotArchived(to);
+
+    const transfer = this.transactions.create({
+      userId,
+      type: TransactionKind.TRANSFER,
+      status: TransactionStatus.PENDING,
+      amount: new Decimal(dto.amount),
+      description: dto.description,
+      categoryId: null,
+      categoryNameSnapshot: null,
+      accountId: from.id,
+      destinationAccountId: to.id,
+      competenceDate: normalizeToFirstOfMonth(dto.competenceDate),
+      dueDate: dto.dueDate,
+      parentTransactionId: null,
+      installmentNumber: 1,
+      installmentTotal: 1,
+      installmentPlanAmount: null,
+      notes: dto.notes ?? null,
+    });
+
+    return this.transactions.save(transfer);
   }
 
   findAll(
@@ -124,7 +186,12 @@ export class TransactionsService {
       });
     }
     if (query.accountId) {
-      qb.andWhere('t.accountId = :accountId', { accountId: query.accountId });
+      // Casa também o DESTINO: o extrato de uma conta precisa mostrar a
+      // transferência que entrou nela, não só a que saiu.
+      qb.andWhere(
+        '(t.accountId = :accountId OR t.destinationAccountId = :accountId)',
+        { accountId: query.accountId },
+      );
     }
 
     return qb.getMany();
@@ -172,7 +239,7 @@ export class TransactionsService {
     }
 
     const rows = await qb.getRawMany<{
-      type: TransactionType;
+      type: TransactionKind;
       status: TransactionStatus;
       sum: string | null;
       count: string;
@@ -180,8 +247,15 @@ export class TransactionsService {
 
     const summary = new TransactionsSummary();
     summary.referenceMonth = referenceMonth;
-    summary.income = this.buildTotals(rows, TransactionType.INCOME);
-    summary.expense = this.buildTotals(rows, TransactionType.EXPENSE);
+    // TRANSFER fica fora de income/expense por CONSTRUÇÃO: os dois são
+    // montados selecionando o próprio tipo, então quem não é nenhum dos
+    // dois nunca entra. Não existe filtro para alguém esquecer de manter.
+    summary.income = this.buildTotals(rows, TransactionKind.INCOME);
+    summary.expense = this.buildTotals(rows, TransactionKind.EXPENSE);
+    // Informativo, e fora de `balance`: transferência não é dinheiro que
+    // entrou nem saiu do patrimônio, é o mesmo dinheiro mudando de conta.
+    // Mesmo tratamento que CANCELED já tinha.
+    summary.transfers = this.buildTotals(rows, TransactionKind.TRANSFER);
 
     summary.balance = new TransactionsSummaryBalance();
     summary.balance.pending = summary.income.pending.minus(
@@ -195,12 +269,12 @@ export class TransactionsService {
 
   private buildTotals(
     rows: Array<{
-      type: TransactionType;
+      type: TransactionKind;
       status: TransactionStatus;
       sum: string | null;
       count: string;
     }>,
-    type: TransactionType,
+    type: TransactionKind,
   ): TransactionsSummaryTotals {
     // Grupo ausente (nenhuma linha daquele tipo/status) é zero, nunca null:
     // a resposta tem sempre a mesma forma, com ou sem movimento no mês.
@@ -242,11 +316,16 @@ export class TransactionsService {
     this.assertEditable(tx);
 
     if (dto.categoryId && dto.categoryId !== tx.categoryId) {
+      this.assertNotTransfer(
+        tx,
+        'Transferência não tem categoria: ela não é gasto, e é por isso ' +
+          'que fica fora do relatório por categoria.',
+      );
       const category = await this.categories.findOne({
         where: { id: dto.categoryId, userId },
       });
       if (!category) throw new NotFoundException('Categoria não encontrada');
-      if (category.type !== tx.type) {
+      if (!matchesCategoryType(category.type, tx.type)) {
         throw new BadRequestException(
           'O tipo da categoria não corresponde ao tipo da transação',
         );
@@ -260,6 +339,33 @@ export class TransactionsService {
       const account = await this.findAccount(dto.accountId, userId);
       this.assertAccountNotArchived(account);
       tx.accountId = account.id;
+    }
+
+    if (
+      dto.destinationAccountId &&
+      dto.destinationAccountId !== tx.destinationAccountId
+    ) {
+      if (tx.type !== TransactionKind.TRANSFER) {
+        throw new BadRequestException('Só transferência tem conta de destino');
+      }
+      const destination = await this.findAccount(
+        dto.destinationAccountId,
+        userId,
+      );
+      this.assertAccountNotArchived(destination);
+      tx.destinationAccountId = destination.id;
+    }
+
+    if (
+      tx.type === TransactionKind.TRANSFER &&
+      tx.destinationAccountId === tx.accountId
+    ) {
+      // Pode acontecer trocando só uma das pontas para o valor da outra.
+      // O CHECK do banco recusaria de qualquer forma; aqui vira 400 com
+      // mensagem, em vez de 500 vazando erro de constraint.
+      throw new BadRequestException(
+        'A conta de origem e a de destino precisam ser diferentes',
+      );
     }
 
     if (dto.description !== undefined) tx.description = dto.description;
@@ -306,7 +412,12 @@ export class TransactionsService {
 
     for (const tx of editable) {
       if (category) {
-        if (category.type !== tx.type) {
+        this.assertNotTransfer(
+          tx,
+          'Transferência não tem categoria: ela não é gasto, e é por isso ' +
+            'que fica fora do relatório por categoria.',
+        );
+        if (!matchesCategoryType(category.type, tx.type)) {
           throw new BadRequestException(
             'O tipo da categoria não corresponde ao tipo da transação',
           );
@@ -337,6 +448,56 @@ export class TransactionsService {
     return this.transactions.save(tx);
   }
 
+  /**
+   * Desfaz o pagamento: PAID volta a PENDING e `paidAt` volta a null.
+   *
+   * É a saída para corrigir (ou excluir) um lançamento já pago, que a
+   * `assertEditable` bloqueia. Sem ela, um valor digitado errado e já pago
+   * mentiria no saldo para sempre — o saldo é DERIVADO das transações
+   * desde o Bloco 3, então lançamento errado não é mais só uma linha
+   * errada numa lista, é o número herói da tela inicial mentindo.
+   *
+   * Por que esta forma, e não as outras três que foram consideradas:
+   *
+   * - **Editar PAID direto** afrouxaria a `assertEditable`, que é
+   *   princípio desde a Fase 1, e faria o saldo pular do valor errado
+   *   para o certo sem passar por um estado honesto.
+   * - **Lançamento de ajuste** (o padrão do saldo inicial da conta)
+   *   consertaria o saldo estragando o relatório de categoria: como
+   *   `amount` é sempre positivo e o sinal vem do `type`, corrigir uma
+   *   despesa de 150 para 120 exigiria uma RECEITA de 30, e o mês
+   *   passaria a mostrar 150 de gasto naquela categoria.
+   * - **Estorno + relançamento** piora a mesma distorção e gasta três
+   *   linhas para representar um evento só.
+   *
+   * A distinção que decide qual usar: isto aqui é para erro de REGISTRO
+   * (anotou errado o que aconteceu uma vez). Diferença REAL — o banco
+   * cobrou e estornou depois — são dois eventos no mundo, e o segundo é
+   * um lançamento novo comum, que sempre foi possível.
+   *
+   * `assertEditable` NÃO é afrouxada: PAID continua imutável. O que passa
+   * a existir é uma transição de estado com nome, no mesmo formato de
+   * `/pay`, `/cancel`, `/archive` e `/unarchive` — a API já é uma máquina
+   * de estados com pares, e faltava o par de `/pay`.
+   *
+   * Não deixa rastro de que houve correção, e isso é consciente: a
+   * auditoria saiu no Bloco 1 porque em uso individual o log audita o
+   * próprio dono. Se um dia o rastro fizer falta, o lugar barato é uma
+   * coluna nesta linha (`lastUnpaidAt`), não um módulo de auditoria de
+   * volta.
+   */
+  async unpay(id: string, userId: string): Promise<Transaction> {
+    const tx = await this.findOne(id, userId);
+    if (tx.status !== TransactionStatus.PAID) {
+      throw new BadRequestException(
+        'Só é possível desfazer o pagamento de uma transação PAID',
+      );
+    }
+    tx.status = TransactionStatus.PENDING;
+    tx.paidAt = null;
+    return this.transactions.save(tx);
+  }
+
   async cancel(id: string, userId: string): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
     if (tx.status === TransactionStatus.PAID) {
@@ -352,7 +513,8 @@ export class TransactionsService {
     const tx = await this.findOne(id, userId);
     if (tx.status === TransactionStatus.PAID) {
       throw new BadRequestException(
-        'Não é possível excluir uma transação já paga',
+        'Não é possível excluir uma transação já paga. Desfaça o pagamento ' +
+          '(PATCH /transactions/:id/unpay) e exclua em seguida.',
       );
     }
     // softRemove(entity) em vez de softDelete({id}): exclusão pela entity
@@ -400,10 +562,18 @@ export class TransactionsService {
     }
   }
 
+  private assertNotTransfer(tx: Transaction, message: string): void {
+    if (tx.type === TransactionKind.TRANSFER) {
+      throw new BadRequestException(message);
+    }
+  }
+
   private assertEditable(tx: Transaction): void {
     if (tx.status !== TransactionStatus.PENDING) {
       throw new BadRequestException(
-        'Só é possível editar uma transação PENDING',
+        'Só é possível editar uma transação PENDING. Se ela já foi paga e o ' +
+          'valor está errado, desfaça o pagamento (PATCH ' +
+          '/transactions/:id/unpay), corrija e pague de novo.',
       );
     }
   }

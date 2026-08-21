@@ -26,12 +26,22 @@ export class UpdateTransactionDto {
   @ApiPropertyOptional({
     example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
     description:
-      'Move o lançamento para outra conta. Como toda edição, só vale ' +
-      'enquanto ele estiver PENDING.',
+      'Move o lançamento para outra conta (numa transferência, é a conta ' +
+      'de ORIGEM). Como toda edição, só vale enquanto ele estiver PENDING.',
   })
   @IsOptional()
   @IsUUID()
   accountId?: string;
+
+  @ApiPropertyOptional({
+    example: '7c8d9e0f-1a2b-4c3d-8e5f-6a7b8c9d0e1f',
+    description:
+      'Conta de DESTINO — só faz sentido em transferência; em receita ou ' +
+      'despesa, responde 400.',
+  })
+  @IsOptional()
+  @IsUUID()
+  destinationAccountId?: string;
 
   @ApiPropertyOptional({ example: '150.00' })
   @IsOptional()

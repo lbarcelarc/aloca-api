@@ -74,10 +74,25 @@ export class AccountWithBalance {
   paidExpense: Decimal;
 
   @ApiProperty({
-    example: '4220.35',
+    example: '500.00',
+    description: 'Transferências RECEBIDAS e pagas, de initialDate em diante.',
+  })
+  @ResponseScale(MONEY_SCALE)
+  transfersIn: Decimal;
+
+  @ApiProperty({
+    example: '200.00',
+    description: 'Transferências ENVIADAS e pagas, de initialDate em diante.',
+  })
+  @ResponseScale(MONEY_SCALE)
+  transfersOut: Decimal;
+
+  @ApiProperty({
+    example: '4520.35',
     description:
-      'initialBalance + paidIncome - paidExpense. PENDING não entra ' +
-      '(dinheiro que ainda não se moveu) e CANCELED nunca entra.',
+      'initialBalance + paidIncome + transfersIn - paidExpense - ' +
+      'transfersOut. PENDING não entra (dinheiro que ainda não se moveu) ' +
+      'e CANCELED nunca entra.',
   })
   @ResponseScale(MONEY_SCALE)
   currentBalance: Decimal;

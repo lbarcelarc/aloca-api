@@ -5,6 +5,7 @@ import Decimal from 'decimal.js';
 import { AccountsService } from './accounts.service';
 import { Account, AccountType } from './entities/account.entity';
 import { Transaction } from '../transactions/entities/transaction.entity';
+import { AccountBalanceService } from './account-balance.service';
 
 describe('AccountsService', () => {
   let service: AccountsService;
@@ -16,6 +17,7 @@ describe('AccountsService', () => {
     softRemove: jest.Mock;
   };
   let transactionsRepo: { count: jest.Mock };
+  let balances: { getBalance: jest.Mock };
 
   const userId = 'user-1';
 
@@ -45,6 +47,11 @@ describe('AccountsService', () => {
       softRemove: jest.fn(),
     };
     transactionsRepo = { count: jest.fn().mockResolvedValue(0) };
+    balances = {
+      getBalance: jest
+        .fn()
+        .mockResolvedValue({ currentBalance: new Decimal('0.00') }),
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -54,6 +61,7 @@ describe('AccountsService', () => {
           provide: getRepositoryToken(Transaction),
           useValue: transactionsRepo,
         },
+        { provide: AccountBalanceService, useValue: balances },
       ],
     }).compile();
 
@@ -151,6 +159,32 @@ describe('AccountsService', () => {
       const denovo = await service.archive('acc-1', userId);
       expect(denovo.archivedAt).toEqual(jaArquivada.archivedAt);
       expect(accountsRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('recusa arquivar conta com saldo, mandando transferir antes', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
+      balances.getBalance.mockResolvedValueOnce({
+        currentBalance: new Decimal('742.10'),
+      });
+
+      // Conta arquivada sai do consolidado: arquivar com dinheiro dentro
+      // faria o número herói encolher sem nada ter sido gasto.
+      await expect(service.archive('acc-1', userId)).rejects.toThrow(
+        /Transfira o saldo/,
+      );
+      expect(accountsRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('recusa arquivar conta no vermelho', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
+      balances.getBalance.mockResolvedValueOnce({
+        currentBalance: new Decimal('-80.00'),
+      });
+
+      // Esconder dívida pendente do consolidado deixaria o total otimista.
+      await expect(service.archive('acc-1', userId)).rejects.toThrow(
+        ConflictException,
+      );
     });
 
     it('desarquivar nunca depende de o nome estar livre', async () => {

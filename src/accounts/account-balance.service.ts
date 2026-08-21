@@ -1,14 +1,43 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import { Account, AccountType } from './entities/account.entity';
-import { Transaction } from '../transactions/entities/transaction.entity';
 import {
   AccountDisregardedBefore,
   AccountWithBalance,
   AccountsBalanceSummary,
 } from './dto/account-balance.dto';
+
+/**
+ * Relação derivada de MOVIMENTOS, e não a tabela `transactions` direto.
+ *
+ * Receita e despesa afetam uma conta só e aparecem uma vez. Transferência
+ * é UM registro que afeta DUAS contas, então aparece duas vezes: a linha
+ * original (saída da origem, `kind = 'TRANSFER'`) e a linha espelhada
+ * pelo UNION ALL (entrada no destino, `kind = 'TRANSFER_IN'`).
+ *
+ * Por que não dois `leftJoin` sobre `transactions` — um por `accountId`,
+ * outro por `destinationAccountId`: dois joins contra a mesma tabela
+ * fazem produto cartesiano entre as linhas casadas, e cada `SUM` sairia
+ * multiplicado. O erro não apareceria em conta sem transferência, que é
+ * o pior tipo de bug de dinheiro: correto na maioria dos casos.
+ *
+ * `m."userId" = a."userId"` é redundante (a conta já é do usuário) e fica
+ * de propósito: é defesa em profundidade contra um `accountId` de outro
+ * dono e ajuda o índice `ix_tx_user_destination_account`.
+ */
+const MOVEMENTS = `(
+  SELECT "userId", "accountId", "type"::text AS kind, "amount", "status", "paidAt", "deletedAt"
+    FROM "transactions"
+  UNION ALL
+  SELECT "userId", "destinationAccountId" AS "accountId", 'TRANSFER_IN' AS kind, "amount", "status", "paidAt", "deletedAt"
+    FROM "transactions"
+   WHERE "type" = 'TRANSFER'
+)`;
+
+const MOVEMENT_JOIN =
+  't."accountId" = a.id AND t."userId" = a."userId" AND t."deletedAt" IS NULL';
 
 interface BalanceRow {
   id: string;
@@ -19,6 +48,8 @@ interface BalanceRow {
   archivedAt: Date | null;
   paidIncome: string;
   paidExpense: string;
+  transfersIn: string;
+  transfersOut: string;
   disregardedNet: string;
   disregardedCount: string;
 }
@@ -35,8 +66,10 @@ interface BalanceRow {
  * A fórmula, por conta:
  *
  *     saldo = initialBalance
- *           + Σ receitas PAGAS   com paidAt >= initialDate
- *           - Σ despesas PAGAS   com paidAt >= initialDate
+ *           + Σ receitas PAGAS       com paidAt >= initialDate
+ *           + Σ transferências RECEBIDAS e pagas
+ *           - Σ despesas PAGAS       com paidAt >= initialDate
+ *           - Σ transferências ENVIADAS e pagas
  *
  * Três decisões embutidas, todas deliberadas:
  *
@@ -53,8 +86,13 @@ interface BalanceRow {
  *    o `>=` do corte — só afetaria um lançamento pago no próprio dia do
  *    saldo inicial, que entra dos dois jeitos.
  *
- * A agregação é UMA query com GROUP BY: o SUM sai do Postgres como string
- * e entra direto em Decimal. Somar em JS aqui significaria float, que é
+ * Transferência não muda o total do usuário — só de onde ele está. É por
+ * isso que ela entra aqui, no saldo POR CONTA, e fica fora de receita e
+ * despesa em `GET /transactions/summary`.
+ *
+ * A agregação é UMA query com GROUP BY sobre a relação derivada
+ * `MOVEMENTS`: o SUM sai do Postgres como string e entra direto em
+ * Decimal. Somar em JS aqui significaria float, que é
  * proibido em valor monetário neste projeto.
  */
 @Injectable()
@@ -73,11 +111,7 @@ export class AccountBalanceService {
 
     const qb = this.accounts
       .createQueryBuilder('a')
-      .leftJoin(
-        Transaction,
-        't',
-        't."accountId" = a.id AND t."deletedAt" IS NULL',
-      )
+      .leftJoin(MOVEMENTS, 't', MOVEMENT_JOIN)
       .select('a.id', 'id')
       .addSelect('a.name', 'name')
       .addSelect('a.type', 'type')
@@ -85,15 +119,23 @@ export class AccountBalanceService {
       .addSelect('a."initialDate"', 'initialDate')
       .addSelect('a."archivedAt"', 'archivedAt')
       .addSelect(
-        `COALESCE(SUM(t.amount) FILTER (WHERE ${paidSince} AND t.type = 'INCOME'), 0)`,
+        `COALESCE(SUM(t.amount) FILTER (WHERE ${paidSince} AND t.kind = 'INCOME'), 0)`,
         'paidIncome',
       )
       .addSelect(
-        `COALESCE(SUM(t.amount) FILTER (WHERE ${paidSince} AND t.type = 'EXPENSE'), 0)`,
+        `COALESCE(SUM(t.amount) FILTER (WHERE ${paidSince} AND t.kind = 'EXPENSE'), 0)`,
         'paidExpense',
       )
       .addSelect(
-        `COALESCE(SUM(CASE WHEN t.type = 'INCOME' THEN t.amount ELSE -t.amount END) FILTER (WHERE ${paidBefore}), 0)`,
+        `COALESCE(SUM(t.amount) FILTER (WHERE ${paidSince} AND t.kind = 'TRANSFER_IN'), 0)`,
+        'transfersIn',
+      )
+      .addSelect(
+        `COALESCE(SUM(t.amount) FILTER (WHERE ${paidSince} AND t.kind = 'TRANSFER'), 0)`,
+        'transfersOut',
+      )
+      .addSelect(
+        `COALESCE(SUM(CASE WHEN t.kind IN ('INCOME', 'TRANSFER_IN') THEN t.amount ELSE -t.amount END) FILTER (WHERE ${paidBefore}), 0)`,
         'disregardedNet',
       )
       .addSelect(`COUNT(*) FILTER (WHERE ${paidBefore})`, 'disregardedCount')
@@ -112,6 +154,21 @@ export class AccountBalanceService {
 
     const rows = await qb.getRawMany<BalanceRow>();
     return rows.map((row) => this.toBalance(row));
+  }
+
+  /**
+   * Saldo de UMA conta. Inclui as arquivadas de propósito: quem chama é o
+   * arquivamento, que precisa saber o saldo justamente da conta que está
+   * prestes a sair do consolidado.
+   */
+  async getBalance(
+    accountId: string,
+    userId: string,
+  ): Promise<AccountWithBalance> {
+    const balances = await this.getBalances(userId, true);
+    const balance = balances.find((b) => b.id === accountId);
+    if (!balance) throw new NotFoundException('Conta não encontrada');
+    return balance;
   }
 
   async getSummary(userId: string): Promise<AccountsBalanceSummary> {
@@ -143,9 +200,13 @@ export class AccountBalanceService {
         : row.initialDate;
     balance.paidIncome = new Decimal(row.paidIncome);
     balance.paidExpense = new Decimal(row.paidExpense);
+    balance.transfersIn = new Decimal(row.transfersIn);
+    balance.transfersOut = new Decimal(row.transfersOut);
     balance.currentBalance = balance.initialBalance
       .plus(balance.paidIncome)
-      .minus(balance.paidExpense);
+      .plus(balance.transfersIn)
+      .minus(balance.paidExpense)
+      .minus(balance.transfersOut);
     balance.archivedAt = row.archivedAt;
 
     const disregarded = new AccountDisregardedBefore();

@@ -18,6 +18,40 @@ import { DecimalTransformer } from '../../common/database/transformers/decimal.t
 
 export { TransactionType };
 
+/**
+ * O que a linha de `transactions` REPRESENTA.
+ *
+ * Superconjunto de `TransactionType` (que é o tipo da CATEGORIA), e enum
+ * separado de propósito, em TS e no Postgres — `categories_type_enum` e
+ * `transactions_type_enum` sempre foram tipos distintos. Se `TRANSFER`
+ * entrasse no enum compartilhado, `POST /categories` passaria a aceitar
+ * uma categoria de transferência, que o banco recusaria com 500.
+ *
+ * `TRANSFER` não é receita nem despesa: é o mesmo dinheiro mudando de
+ * conta. Fica fora de todo total de receita/despesa e de todo relatório
+ * de gasto por categoria — e fica por CONSTRUÇÃO, não por filtro que
+ * alguém precise lembrar de manter: os agregados são montados
+ * selecionando INCOME e EXPENSE, então quem não é nenhum dos dois nunca
+ * entra.
+ */
+export enum TransactionKind {
+  INCOME = 'INCOME',
+  EXPENSE = 'EXPENSE',
+  TRANSFER = 'TRANSFER',
+}
+
+/**
+ * Ponte entre o tipo da categoria e o tipo do lançamento. São enums
+ * distintos com valores que coincidem em INCOME/EXPENSE, e o TypeScript
+ * recusa compará-los direto.
+ */
+export function matchesCategoryType(
+  categoryType: TransactionType,
+  kind: TransactionKind,
+): boolean {
+  return (categoryType as string) === (kind as string);
+}
+
 export enum TransactionStatus {
   PENDING = 'PENDING',
   PAID = 'PAID',
@@ -29,6 +63,7 @@ export enum TransactionStatus {
 @Index('ix_tx_user_status_due', ['userId', 'status', 'dueDate'])
 @Index('ix_tx_parent', ['parentTransactionId'])
 @Index('ix_tx_user_account', ['userId', 'accountId'])
+@Index('ix_tx_user_destination_account', ['userId', 'destinationAccountId'])
 export class Transaction {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -40,8 +75,8 @@ export class Transaction {
   @JoinColumn({ name: 'userId' })
   user: User;
 
-  @Column({ type: 'enum', enum: TransactionType })
-  type: TransactionType;
+  @Column({ type: 'enum', enum: TransactionKind })
+  type: TransactionKind;
 
   @Column({
     type: 'enum',
@@ -68,8 +103,13 @@ export class Transaction {
   @JoinColumn({ name: 'categoryId' })
   category: Category | null;
 
-  @Column({ type: 'varchar', length: 80 })
-  categoryNameSnapshot: string;
+  /**
+   * Nulo APENAS em transferência, que não tem categoria para congelar.
+   * Em receita e despesa continua sempre preenchido — o CHECK
+   * `chk_transactions_transfer_shape` é quem garante os dois casos.
+   */
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  categoryNameSnapshot: string | null;
 
   /**
    * De onde o dinheiro sai ou para onde entra. OBRIGATÓRIO: lançamento sem
@@ -94,6 +134,34 @@ export class Transaction {
   @ManyToOne(() => Account, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'accountId' })
   account: Account;
+
+  /**
+   * Conta de DESTINO, preenchida só em `TRANSFER` — nela, `accountId` é a
+   * origem.
+   *
+   * Transferência é UM registro, não duas linhas (débito e crédito)
+   * ligadas por um id de grupo. Com duas linhas, o invariante "mover
+   * dinheiro não cria nem destrói dinheiro" passaria a depender de o
+   * código manter o par em sincronia: pagar uma perna e não a outra faz
+   * dinheiro sumir, cancelar uma só faz dinheiro nascer. Com uma linha, o
+   * invariante É a linha — um evento, um status, uma data de pagamento.
+   *
+   * O preço fica no cálculo de saldo, e é contido: a soma por conta passa
+   * a rodar contra uma relação derivada onde a transferência aparece duas
+   * vezes com sinais opostos (ver `AccountBalanceService`).
+   *
+   * A forma da linha é garantida pelo CHECK `chk_transactions_transfer_shape`:
+   * transferência exige destino, destino diferente da origem e categoria
+   * nula; não-transferência exige destino nulo. Transferência para si
+   * mesma e despesa com destino são impossíveis no banco, não apenas
+   * improváveis no service.
+   */
+  @Column({ type: 'uuid', nullable: true })
+  destinationAccountId: string | null;
+
+  @ManyToOne(() => Account, { onDelete: 'CASCADE', nullable: true })
+  @JoinColumn({ name: 'destinationAccountId' })
+  destinationAccount: Account | null;
 
   @Column({ type: 'date' })
   competenceDate: string;

@@ -143,6 +143,21 @@ describe('BudgetsService', () => {
     expect(result[0].spent.toFixed(2)).toBe('300.00');
   });
 
+  it('transferência não entra no gasto por categoria', async () => {
+    // Transferência tem categoryId nulo (garantido pelo CHECK
+    // `chk_transactions_transfer_shape`), então cai num grupo que nenhum
+    // orçamento consulta. A exclusão é por CONSTRUÇÃO: não há filtro de
+    // tipo nesta query para alguém esquecer de manter ao mexer nela.
+    queryBuilder.getRawMany.mockResolvedValueOnce([
+      { categoryId: 'cat-1', spent: '300.00' },
+      { categoryId: null, spent: '900.00' },
+    ]);
+
+    const result = await service.findForMonth(userId, '2026-08-17');
+
+    expect(result[0].spent.toFixed(2)).toBe('300.00');
+  });
+
   it('retorna spent zero para orçamento sem transações no mês', async () => {
     queryBuilder.getRawMany.mockResolvedValueOnce([]);
 

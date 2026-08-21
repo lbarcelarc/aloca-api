@@ -38,17 +38,20 @@ resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
 **Bloco 3 (20/08/2026): contas de caixa com saldo.** O fluxo passou a ter onde o
-dinheiro está — ver "Contas de caixa" mais abaixo.
+dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
+transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
+número derivado.
 
-296 testes unitários, todos passando e nenhum skipped (eram 273 antes do Bloco 3, que
-trouxe 23). Eram 418 antes do Bloco 1: os
+317 testes unitários, todos passando e nenhum skipped (eram 273 antes do Bloco 3, que
+trouxe 23, e 296 antes do 3b, que trouxe 21). Eram 418 antes do Bloco 1: os
 5 skipped eram as constraints de carteira, que só rodavam com `TEST_DATABASE_URL` e
 saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema do Neon em dia: 16 de 16 migrations aplicadas, a última sendo
-`Phase7aAccounts1787270000000` (Bloco 3) e as quatro anteriores os drops do Bloco 1 —
+Schema do Neon em dia: 17 de 17 migrations aplicadas, as duas últimas sendo
+`Phase7aAccounts1787270000000` (Bloco 3) e `Phase7bTransfers1787280000000` (Bloco 3b),
+e antes delas os quatro drops do Bloco 1 —
 `DropAuditLogs1787260000000`, `DropAllocationTargets1787260000100`,
 `DropGoals1787260000200` e `DropWallets1787260000300`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
@@ -311,6 +314,102 @@ Validado contra o Postgres real em 20/08/2026 (o mock de repositório não exerc
 e de reescrita do saldo inicial, e o cascade de usuário levando conta e lançamentos
 junto. O dado do smoke test foi apagado e o banco voltou a zero linhas.
 
+## Transferência entre contas e correção de pago — Bloco 3b (21/08/2026)
+
+Duas features com a mesma origem: **o saldo passou a ser derivado das transações**, e
+com isso dois defeitos que antes eram tolerávis viraram números errados na tela.
+
+### Transferência é um tipo próprio, não convenção
+
+Mover dinheiro da corrente para a poupança só saía como despesa numa conta e receita
+noutra, o que inflava receitas e despesas do mês com dinheiro que nunca entrou nem saiu
+do patrimônio e tornava o gasto por categoria inutilizável em qualquer mês com
+transferência.
+
+- **UM registro, não dois.** `type = TRANSFER` com `accountId` (origem) e
+  `destinationAccountId` (destino). Duas linhas ligadas por um id de grupo deixariam o
+  cálculo de saldo intocado — única vantagem — mas fariam o invariante "mover dinheiro
+  não cria nem destrói dinheiro" depender de o código manter o par em sincronia: pagar
+  uma perna e não a outra faz dinheiro sumir; cancelar uma só faz dinheiro nascer. Com
+  uma linha, o invariante É a linha.
+- **A forma da linha é garantida pelo banco**, não pelo service: o CHECK
+  `chk_transactions_transfer_shape` exige, em transferência, destino não nulo, destino
+  diferente da origem e categoria nula; e, em não-transferência, destino nulo e snapshot
+  de categoria preenchido. Transferência para si mesma e despesa com destino são
+  impossíveis, não apenas improváveis.
+- **Sem categoria** — categoria classifica gasto, e transferência não é gasto.
+  `categoryId` já era nullable (por causa do `ON DELETE SET NULL`); o que a migration
+  afrouxou foi `categoryNameSnapshot`, que não tem nome de categoria para congelar.
+- **Fica fora dos agregados por CONSTRUÇÃO, não por filtro.** `income` e `expense` do
+  `GET /transactions/summary` são montados selecionando o próprio tipo, então quem não é
+  nenhum dos dois nunca entra; o `spent` do orçamento agrupa por `categoryId`, e
+  transferência cai num grupo nulo que nenhum orçamento consulta. Não existe filtro para
+  alguém esquecer de manter ao mexer nessas queries — e há teste nos dois lugares.
+  Um bloco `transfers` novo aparece no summary, informativo e fora de `balance`, com o
+  mesmo tratamento que `canceled` já tinha.
+- **O saldo por conta junta contra uma relação derivada** (`MOVEMENTS`, um `UNION ALL`
+  que espelha a transferência no destino como `TRANSFER_IN`). Dois `leftJoin` sobre
+  `transactions` — um por origem, outro por destino — fariam produto cartesiano e
+  multiplicariam todo `SUM`, com o agravante de só errar em conta que tem
+  transferência: correto na maioria dos casos, que é o pior tipo de bug de dinheiro.
+- **Endpoint próprio, `POST /transactions/transfer`.** Não é organização, é forma: as
+  duas operações pedem campos incompatíveis (lançamento exige categoria e aceita
+  parcelamento; transferência exige destino, recusa categoria e não parcela), e num DTO
+  só a obrigatoriedade deixaria de ser verificável pelo class-validator. Efeito que
+  decidiu o desenho: **nenhum campo novo obrigatório em endpoint existente**, então o
+  app em produção não quebrou ao subir esta feature.
+- **Não é parcelável.** Parcelar uma compra é um compromisso único quebrado em
+  competências; "parcelar" uma transferência seria agendar N transferências
+  independentes, que já se faz criando N. E o `splitInstallments` joga o resíduo de
+  arredondamento na última parcela, o que não faz sentido em dinheiro que precisa chegar
+  inteiro.
+- **Contas arquivadas**: criar exige as duas ativas; transferência já existente continua
+  valendo (arquivar não congela o passado). E **arquivar conta com saldo diferente de
+  zero passou a ser recusado com 409**, mandando transferir antes: conta arquivada sai
+  do consolidado, então arquivar com dinheiro dentro fazia o número herói encolher sem
+  nada ter sido gasto. A regra só passou a ter saída com a transferência — antes não
+  havia como esvaziar uma conta, e recusar seria prender o usuário. Saldo negativo
+  também recusa: esconder dívida do consolidado deixaria o total otimista.
+
+### `PATCH /transactions/:id/unpay` — corrigir o que já foi pago
+
+`assertEditable` bloqueia edição de PAID desde a Fase 1. Era aceitável quando lançamento
+errado era só uma linha errada numa lista; com saldo derivado, um valor errado já pago
+mente no número herói **sem nenhum caminho de correção** — e o mesmo valia para
+exclusão.
+
+A saída é desfazer o pagamento: PAID volta a PENDING, `paidAt` volta a null, o
+lançamento volta à faixa editável pela regra que já existe, corrige-se e paga-se de
+novo. Excluir é o mesmo caminho, seguido de `DELETE`.
+
+**`assertEditable` NÃO foi afrouxada**: PAID continua imutável. O que passou a existir é
+uma transição de estado com nome, no formato de `/pay`, `/cancel`, `/archive` e
+`/unarchive` — a API já era uma máquina de estados com pares, e faltava o par de `/pay`.
+
+As três alternativas e por que foram descartadas:
+
+- **Editar PAID direto**: dissolve a imutabilidade sem um ato nomeado, e o saldo pula do
+  valor errado para o certo sem passar por um estado honesto.
+- **Lançamento de ajuste** (o padrão do saldo inicial da conta): consertaria o saldo
+  estragando o relatório de categoria. Como `amount` é sempre positivo e o sinal vem do
+  `type`, corrigir uma despesa de 150 para 120 exigiria uma RECEITA de 30, e o mês
+  passaria a mostrar 150 de gasto naquela categoria — o mesmo defeito que a
+  transferência acabou de resolver.
+- **Estorno + relançamento**: piora a distorção e gasta três linhas para representar um
+  evento só.
+
+**A distinção que decide qual usar**, e que vale para qualquer correção futura: `unpay` é
+para erro de REGISTRO (anotou errado o que aconteceu uma vez). Diferença REAL — o banco
+cobrou e estornou depois — são dois eventos no mundo, e o segundo é um lançamento novo
+comum, que sempre foi possível. Isso NÃO contradiz a regra do saldo inicial da conta: lá
+a diferença é sempre do segundo tipo, e `initialBalance` é um campo único cuja mudança
+move o saldo inteiro, sem linha para apontar.
+
+Custo assumido: não fica rastro de que houve correção. A auditoria saiu no Bloco 1
+porque em uso individual o log audita o próprio dono, e ressuscitá-la para isso seria
+desproporcional. Se o rastro fizer falta, o lugar barato é uma coluna na própria linha
+(`lastUnpaidAt`), não o módulo de volta.
+
 ## Próximo passo
 
 **Ajustar o `aloca-web` às contas, cadastrar a carteira REAL, e fechar as lacunas que o
@@ -396,6 +495,16 @@ src/
   competência mensal. Edição em lote só pode afetar parcelas futuras.
 
 **Contas de caixa e saldo**
+
+- Transferência entre contas é `type = TRANSFER`, um registro com origem e destino.
+  Nunca lançar par de receita/despesa para representar movimento entre contas próprias:
+  infla receita e despesa do mês com dinheiro que não entrou nem saiu.
+- Transferência não tem categoria e não entra em nenhum total de receita/despesa nem no
+  gasto por categoria. Ao mexer em agregado de transações, conferir que a exclusão
+  continua por construção (seleção por tipo, agrupamento por categoria) — não
+  acrescentar filtro de tipo que possa ser esquecido.
+- Corrigir ou excluir lançamento PAGO é `PATCH /:id/unpay` seguido de edição/exclusão.
+  Não afrouxar `assertEditable` para permitir edição direta de PAID.
 
 - Saldo de conta é sempre DERIVADO na leitura, nunca coluna materializada. Feature que
   precise de saldo consulta o `AccountBalanceService`; ninguém grava saldo em lugar
@@ -511,7 +620,7 @@ de deixar a janela aberta.
 contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
 dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
 `reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
-lista as 16 migrations aplicadas a partir do build.
+lista as 17 migrations aplicadas a partir do build.
 
 ### Variáveis de ambiente (todas obrigatórias, salvo indicação)
 
@@ -616,8 +725,8 @@ conferido no dia e de novo em 20/08/2026.
 Não é para reabrir sem decisão: expor a superfície da API é ato deliberado, e o
 default fechado existe para que continue sendo.
 
-Estado do schema em produção (Neon): 16 migrations aplicadas, a última sendo
-`Phase7aAccounts1787270000000` (Bloco 3). Conferir com
+Estado do schema em produção (Neon): 17 migrations aplicadas, as duas últimas sendo
+`Phase7aAccounts1787270000000` (Bloco 3) e `Phase7bTransfers1787280000000` (Bloco 3b). Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer

@@ -8,6 +8,7 @@ import { IsNull, Not, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import { Account } from './entities/account.entity';
 import { Transaction } from '../transactions/entities/transaction.entity';
+import { AccountBalanceService } from './account-balance.service';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 
@@ -18,6 +19,7 @@ export class AccountsService {
     private readonly accounts: Repository<Account>,
     @InjectRepository(Transaction)
     private readonly transactions: Repository<Transaction>,
+    private readonly balances: AccountBalanceService,
   ) {}
 
   /**
@@ -110,11 +112,40 @@ export class AccountsService {
     return this.accounts.save(account);
   }
 
+  /**
+   * Recusa conta com saldo diferente de zero.
+   *
+   * Conta arquivada sai do consolidado (`GET /accounts/summary`), então
+   * arquivar uma conta com dinheiro dentro faria o número herói encolher
+   * sem que nada tivesse sido gasto — dinheiro sumindo em silêncio, que é
+   * o erro que este projeto foi construído para não cometer. Mesmo
+   * espírito do "apagar carteira com conteúdo é recusado, nunca move
+   * patrimônio silenciosamente", da época das carteiras.
+   *
+   * A regra só passou a ter saída com a transferência entre contas: antes
+   * dela não havia como esvaziar uma conta, e recusar seria prender o
+   * usuário. Agora a mensagem tem para onde apontar.
+   *
+   * Saldo NEGATIVO também recusa, e de propósito: conta no vermelho tem
+   * dívida pendente, e escondê-la do consolidado deixaria o total
+   * otimista.
+   */
   async archive(id: string, userId: string): Promise<Account> {
     const account = await this.findOne(id, userId);
     if (account.archivedAt) {
       return account; // idempotente, como em categorias
     }
+
+    const balance = await this.balances.getBalance(id, userId);
+    if (!balance.currentBalance.isZero()) {
+      throw new ConflictException(
+        `"${account.name}" tem saldo de ${balance.currentBalance.toFixed(2)} ` +
+          'e não pode ser arquivada — conta arquivada sai do saldo ' +
+          'consolidado, e o dinheiro sumiria do total sem ter sido gasto. ' +
+          'Transfira o saldo para outra conta antes de arquivar.',
+      );
+    }
+
     account.archivedAt = new Date();
     return this.accounts.save(account);
   }

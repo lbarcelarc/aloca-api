@@ -12,6 +12,8 @@ interface RawRow {
   archivedAt: Date | null;
   paidIncome: string;
   paidExpense: string;
+  transfersIn: string;
+  transfersOut: string;
   disregardedNet: string;
   disregardedCount: string;
 }
@@ -34,6 +36,8 @@ describe('AccountBalanceService', () => {
     archivedAt: null,
     paidIncome: '0',
     paidExpense: '0',
+    transfersIn: '0',
+    transfersOut: '0',
     disregardedNet: '0',
     disregardedCount: '0',
     ...overrides,
@@ -128,12 +132,52 @@ describe('AccountBalanceService', () => {
   it('só conta lançamento PAGO, e a partir da data do saldo inicial', async () => {
     await service.getBalances(userId);
 
-    const income = selects.find((s) => s.includes("t.type = 'INCOME'"));
+    const income = selects.find((s) => s.includes("t.kind = 'INCOME'"));
     expect(income).toContain("t.status = 'PAID'");
     expect(income).toContain('t."paidAt"::date >= a."initialDate"');
     // PENDING é dinheiro que ainda não se moveu, e CANCELED nunca é
     // dinheiro: nenhum dos dois pode entrar no saldo de caixa.
     expect(selects.join(' ')).not.toContain('PENDING');
+  });
+
+  it('soma transferência recebida e subtrai a enviada', async () => {
+    rows = [
+      row({
+        initialBalance: '1000.00',
+        transfersIn: '500.00',
+        transfersOut: '200.00',
+      }),
+    ];
+
+    const [balance] = await service.getBalances(userId);
+
+    expect(balance.currentBalance.toFixed(2)).toBe('1300.00');
+    expect(balance.transfersIn.toFixed(2)).toBe('500.00');
+    expect(balance.transfersOut.toFixed(2)).toBe('200.00');
+  });
+
+  it('junta contra a relação derivada, e não com dois joins na mesma tabela', async () => {
+    await service.getBalances(userId);
+
+    // Dois leftJoin sobre `transactions` — um por accountId, outro por
+    // destinationAccountId — fariam produto cartesiano e multiplicariam
+    // todo SUM. O UNION ALL espelha a transferência no destino sem
+    // duplicar as linhas de receita e despesa.
+    const [source] = qb.leftJoin.mock.calls[0] as [string];
+    expect(source).toContain('UNION ALL');
+    expect(source).toContain("'TRANSFER_IN'");
+    expect(qb.leftJoin).toHaveBeenCalledTimes(1);
+  });
+
+  it('a transferência anterior ao saldo inicial entra no que ficou de fora, com o sinal certo', async () => {
+    rows = [row({ disregardedCount: '1', disregardedNet: '300.00' })];
+
+    const [balance] = await service.getBalances(userId);
+
+    expect(balance.disregardedBeforeInitialDate.net.toFixed(2)).toBe('300.00');
+    const disregarded = selects.find((s) => s.includes('CASE WHEN'));
+    // TRANSFER_IN soma junto com INCOME; TRANSFER (saída) subtrai.
+    expect(disregarded).toContain("t.kind IN ('INCOME', 'TRANSFER_IN')");
   });
 
   it('esconde as arquivadas por default e as inclui sob demanda', async () => {

@@ -114,4 +114,13 @@ export class TransactionsSummary {
 
   @ApiProperty({ type: TransactionsSummaryBalance })
   balance: TransactionsSummaryBalance;
+
+  @ApiProperty({
+    type: TransactionsSummaryTotals,
+    description:
+      'Transferências entre contas do próprio usuário. INFORMATIVO: não ' +
+      'entra em income, expense nem balance — é o mesmo dinheiro mudando ' +
+      'de conta, não dinheiro que entrou ou saiu do patrimônio.',
+  })
+  transfers: TransactionsSummaryTotals;
 }

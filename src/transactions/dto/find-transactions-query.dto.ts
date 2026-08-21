@@ -1,7 +1,9 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsDateString, IsEnum, IsOptional, IsUUID } from 'class-validator';
-import { TransactionType } from '../entities/category.entity';
-import { TransactionStatus } from '../entities/transaction.entity';
+import {
+  TransactionKind,
+  TransactionStatus,
+} from '../entities/transaction.entity';
 
 export class FindTransactionsQueryDto {
   @ApiPropertyOptional({
@@ -22,12 +24,15 @@ export class FindTransactionsQueryDto {
   status?: TransactionStatus;
 
   @ApiPropertyOptional({
-    enum: TransactionType,
-    example: TransactionType.EXPENSE,
+    enum: TransactionKind,
+    example: TransactionKind.EXPENSE,
+    description:
+      'INCOME, EXPENSE ou TRANSFER. Aceita TRANSFER para listar só as ' +
+      'transferências.',
   })
   @IsOptional()
-  @IsEnum(TransactionType)
-  type?: TransactionType;
+  @IsEnum(TransactionKind)
+  type?: TransactionKind;
 
   @ApiPropertyOptional({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
   @IsOptional()
@@ -36,7 +41,10 @@ export class FindTransactionsQueryDto {
 
   @ApiPropertyOptional({
     example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
-    description: 'Filtra os lançamentos de uma conta de caixa.',
+    description:
+      'Filtra os lançamentos de uma conta de caixa. Casa origem E ' +
+      'destino: o extrato de uma conta mostra a transferência que entrou ' +
+      'nela, não só a que saiu.',
   })
   @IsOptional()
   @IsUUID()

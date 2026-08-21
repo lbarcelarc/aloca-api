@@ -9,6 +9,7 @@ import Decimal from 'decimal.js';
 import { TransactionsService } from './transactions.service';
 import { Transaction, TransactionStatus } from './entities/transaction.entity';
 import { Category, TransactionType } from './entities/category.entity';
+import { TransactionKind } from './entities/transaction.entity';
 import { Account, AccountType } from '../accounts/entities/account.entity';
 
 describe('TransactionsService', () => {
@@ -226,7 +227,7 @@ describe('TransactionsService', () => {
     /** Query builder encadeável que devolve as linhas cruas do GROUP BY. */
     const mockRawRows = (
       rows: Array<{
-        type: TransactionType;
+        type: TransactionType | TransactionKind;
         status: TransactionStatus;
         sum: string | null;
         count: string;
@@ -284,6 +285,41 @@ describe('TransactionsService', () => {
       expect(result.balance.paid.toFixed(2)).toBe('1400.00');
       expect(result.balance.pending.toFixed(2)).toBe('400.00');
       expect(result.balance.total.toFixed(2)).toBe('1800.00');
+    });
+
+    it('transferência não entra em receita, despesa nem saldo', async () => {
+      mockRawRows([
+        {
+          type: TransactionType.INCOME,
+          status: TransactionStatus.PAID,
+          sum: '3500.00',
+          count: '5',
+        },
+        {
+          type: TransactionType.EXPENSE,
+          status: TransactionStatus.PAID,
+          sum: '2100.00',
+          count: '7',
+        },
+        {
+          type: TransactionKind.TRANSFER,
+          status: TransactionStatus.PAID,
+          sum: '900.00',
+          count: '2',
+        },
+      ]);
+
+      const result = await service.getSummary(userId, '2026-08-01');
+
+      // Transferência infla receita e despesa quando é lançada como par
+      // de receita/despesa — era exatamente o problema que o tipo próprio
+      // veio resolver. Aqui ela sai num bloco à parte, e o saldo do mês
+      // ignora os 900.
+      expect(result.income.paid.toFixed(2)).toBe('3500.00');
+      expect(result.expense.paid.toFixed(2)).toBe('2100.00');
+      expect(result.balance.paid.toFixed(2)).toBe('1400.00');
+      expect(result.transfers.paid.toFixed(2)).toBe('900.00');
+      expect(result.transfers.count.paid).toBe(2);
     });
 
     it('CANCELED aparece no payload mas nunca entra no total', async () => {
@@ -535,6 +571,203 @@ describe('TransactionsService', () => {
       // Não consultou conta nenhuma: só o accountId explícito no corpo
       // dispara a checagem de arquivamento.
       expect(accountsRepo.findOne).not.toHaveBeenCalled();
+    });
+  });
+  describe('transferência entre contas', () => {
+    const destino = { ...account, id: 'acc-2', name: 'Poupança' };
+
+    const transferir = () =>
+      service.createTransfer(userId, {
+        description: 'Reserva do mês',
+        fromAccountId: account.id,
+        toAccountId: destino.id,
+        amount: '500.00',
+        competenceDate: '2026-08-05',
+        dueDate: '2026-08-10',
+      });
+
+    beforeEach(() => {
+      accountsRepo.findOne
+        .mockResolvedValueOnce(account)
+        .mockResolvedValueOnce(destino);
+    });
+
+    it('cria UM registro com origem e destino, sem categoria', async () => {
+      const transfer = await transferir();
+
+      // Um registro, não duas linhas: o invariante "mover dinheiro não
+      // cria nem destrói dinheiro" é a própria linha.
+      expect(transfer.type).toBe(TransactionKind.TRANSFER);
+      expect(transfer.accountId).toBe(account.id);
+      expect(transfer.destinationAccountId).toBe(destino.id);
+      // Sem categoria é o que a mantém fora do relatório de gasto: o
+      // `spent` do orçamento agrupa por categoryId.
+      expect(transfer.categoryId).toBeNull();
+      expect(transfer.categoryNameSnapshot).toBeNull();
+    });
+
+    it('nasce PENDING e não é parcelável', async () => {
+      const transfer = await transferir();
+
+      // Enquanto PENDING o dinheiro não está em nenhuma das duas contas,
+      // que é a verdade de uma transferência agendada.
+      expect(transfer.status).toBe(TransactionStatus.PENDING);
+      expect(transfer.installmentTotal).toBe(1);
+      expect(transfer.installmentPlanAmount).toBeNull();
+      expect(transfer.parentTransactionId).toBeNull();
+    });
+
+    it('normaliza a competência para o dia 1, como todo lançamento', async () => {
+      const transfer = await transferir();
+      expect(transfer.competenceDate).toBe('2026-08-01');
+    });
+
+    it('recusa transferência para a própria conta', async () => {
+      await expect(
+        service.createTransfer(userId, {
+          description: 'x',
+          fromAccountId: account.id,
+          toAccountId: account.id,
+          amount: '10.00',
+          competenceDate: '2026-08-01',
+          dueDate: '2026-08-01',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('exige as DUAS contas ativas', async () => {
+      accountsRepo.findOne.mockReset();
+      accountsRepo.findOne
+        .mockResolvedValueOnce(account)
+        .mockResolvedValueOnce({
+          ...destino,
+          archivedAt: new Date('2026-08-01T00:00:00.000Z'),
+        });
+
+      await expect(transferir()).rejects.toThrow(ConflictException);
+    });
+
+    it('404 quando a conta de destino não é do usuário', async () => {
+      accountsRepo.findOne.mockReset();
+      accountsRepo.findOne
+        .mockResolvedValueOnce(account)
+        .mockResolvedValueOnce(null);
+
+      await expect(transferir()).rejects.toThrow(NotFoundException);
+    });
+
+    it('recusa pôr categoria numa transferência', async () => {
+      accountsRepo.findOne.mockReset();
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        id: 'tx-1',
+        userId,
+        type: TransactionKind.TRANSFER,
+        status: TransactionStatus.PENDING,
+        categoryId: null,
+        accountId: account.id,
+        destinationAccountId: destino.id,
+      });
+
+      await expect(
+        service.update('tx-1', userId, { categoryId: category.id }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('recusa pôr conta de destino numa despesa', async () => {
+      accountsRepo.findOne.mockReset();
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        id: 'tx-1',
+        userId,
+        type: TransactionKind.EXPENSE,
+        status: TransactionStatus.PENDING,
+        categoryId: category.id,
+        accountId: account.id,
+        destinationAccountId: null,
+      });
+      accountsRepo.findOne.mockResolvedValueOnce(destino);
+
+      await expect(
+        service.update('tx-1', userId, { destinationAccountId: destino.id }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('recusa editar a origem para a mesma conta do destino', async () => {
+      accountsRepo.findOne.mockReset();
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        id: 'tx-1',
+        userId,
+        type: TransactionKind.TRANSFER,
+        status: TransactionStatus.PENDING,
+        categoryId: null,
+        accountId: account.id,
+        destinationAccountId: destino.id,
+      });
+      accountsRepo.findOne.mockResolvedValueOnce(destino);
+
+      await expect(
+        service.update('tx-1', userId, { accountId: destino.id }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('correção de lançamento pago (unpay)', () => {
+    const paga = {
+      id: 'tx-1',
+      userId,
+      type: TransactionKind.EXPENSE,
+      status: TransactionStatus.PAID,
+      categoryId: 'cat-1',
+      accountId: 'acc-1',
+      amount: new Decimal('150.00'),
+      paidAt: new Date('2026-08-10T12:00:00.000Z'),
+    };
+
+    it('devolve PAID para PENDING e limpa o paidAt', async () => {
+      transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
+
+      const result = await service.unpay('tx-1', userId);
+
+      // Enquanto PENDING o valor sai do saldo da conta, que é a verdade:
+      // o valor certo ainda não foi informado.
+      expect(result.status).toBe(TransactionStatus.PENDING);
+      expect(result.paidAt).toBeNull();
+    });
+
+    it('destrava a edição do valor, sem afrouxar a regra de PAID', async () => {
+      transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
+      const pendente = await service.unpay('tx-1', userId);
+
+      transactionsRepo.findOne.mockResolvedValueOnce(pendente);
+      const corrigida = await service.update('tx-1', userId, {
+        amount: '120.00',
+      });
+
+      expect(corrigida.amount.toFixed(2)).toBe('120.00');
+    });
+
+    it('recusa desfazer o pagamento do que não está pago', async () => {
+      transactionsRepo.findOne.mockResolvedValueOnce({
+        ...paga,
+        status: TransactionStatus.PENDING,
+      });
+
+      await expect(service.unpay('tx-1', userId)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('a recusa de editar PAID aponta o caminho do unpay', async () => {
+      transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
+
+      await expect(
+        service.update('tx-1', userId, { amount: '120.00' }),
+      ).rejects.toThrow(/unpay/);
+    });
+
+    it('a recusa de excluir PAID aponta o mesmo caminho', async () => {
+      transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
+
+      await expect(service.remove('tx-1', userId)).rejects.toThrow(/unpay/);
     });
   });
 });

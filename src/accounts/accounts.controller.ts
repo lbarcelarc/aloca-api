@@ -132,10 +132,15 @@ export class AccountsController {
   @ApiOperation({
     summary: 'Arquiva uma conta',
     description:
-      'Conta arquivada some da seleção de lançamentos novos, sai do saldo consolidado e continua valendo no histórico. É a saída para uma conta com lançamentos, que não pode ser excluída. Idempotente.',
+      'Conta arquivada some da seleção de lançamentos novos, sai do saldo consolidado e continua valendo no histórico. É a saída para uma conta com lançamentos, que não pode ser excluída. Idempotente. RECUSA conta com saldo diferente de zero: como ela sai do consolidado, o dinheiro sumiria do total sem ter sido gasto — transfira o saldo antes (POST /transactions/transfer).',
   })
   @ApiResponse({ status: 200, description: 'Conta arquivada.' })
   @ApiResponse({ status: 404, description: 'Conta não encontrada.' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Conta com saldo diferente de zero. Transfira o saldo para outra conta antes de arquivar.',
+  })
   archive(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,

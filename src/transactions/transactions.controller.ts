@@ -22,6 +22,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { TransactionsService } from './transactions.service';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
+import { CreateTransferDto } from './dto/create-transfer.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { UpdateTransactionSeriesDto } from './dto/update-transaction-series.dto';
 import { MarkTransactionPaidDto } from './dto/mark-paid.dto';
@@ -65,6 +66,32 @@ export class TransactionsController {
     @Body() dto: CreateTransactionDto,
   ) {
     return this.transactionsService.create(user.userId, dto);
+  }
+
+  @Post('transfer')
+  @ApiOperation({
+    summary: 'Cria uma transferência entre duas contas do usuário',
+    description:
+      'UM registro com conta de origem e de destino, não duas linhas. Não tem categoria e não é parcelável: transferência não é gasto, é o mesmo dinheiro mudando de conta. Fica fora de income/expense em /transactions/summary e fora do gasto por categoria do orçamento. Nasce PENDING — o dinheiro só troca de conta no saldo quando ela é marcada como paga.',
+  })
+  @ApiResponse({ status: 201, description: 'Transferência criada.' })
+  @ApiResponse({
+    status: 404,
+    description: 'Conta de origem ou destino não encontrada.',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Origem e destino iguais.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Conta arquivada não aceita transferência nova.',
+  })
+  createTransfer(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateTransferDto,
+  ) {
+    return this.transactionsService.createTransfer(user.userId, dto);
   }
 
   @Get()
@@ -174,6 +201,28 @@ export class TransactionsController {
     @Body() dto: MarkTransactionPaidDto,
   ) {
     return this.transactionsService.markPaid(id, user.userId, dto);
+  }
+
+  @Patch(':id/unpay')
+  @ApiOperation({
+    summary: 'Desfaz o pagamento de uma transação PAID (volta a PENDING)',
+    description:
+      'É o caminho para CORRIGIR ou EXCLUIR um lançamento já pago, que a edição bloqueia. Desfaça o pagamento, corrija o valor (ou exclua) e pague de novo. Enquanto estiver PENDING o valor sai do saldo da conta, que é a verdade: o valor certo ainda não foi informado. Use para erro de REGISTRO (anotou errado o que aconteceu uma vez); diferença REAL — o banco cobrou e estornou depois — são dois eventos, e o segundo é um lançamento novo comum.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Pagamento desfeito, transação PENDING.',
+  })
+  @ApiResponse({ status: 404, description: 'Transação não encontrada.' })
+  @ApiResponse({
+    status: 400,
+    description: 'Só é possível desfazer o pagamento de uma transação PAID.',
+  })
+  unpay(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.transactionsService.unpay(id, user.userId);
   }
 
   @Patch(':id/cancel')
