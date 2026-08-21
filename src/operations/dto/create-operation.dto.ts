@@ -47,6 +47,30 @@ export class CreateOperationDto {
   @IsDateString()
   operationDate: string;
 
+  /**
+   * OPCIONAL, e é isso que permite quem usa só um dos módulos seguir
+   * usando. Informado, faz nascer a ponte com o caixa.
+   *
+   * Chama-se `cashAccountId`, e não `sourceAccountId`, porque numa VENDA a
+   * conta é o DESTINO do dinheiro — "source" seria mentira em metade dos
+   * casos. É a conta de caixa envolvida, em qualquer direção.
+   */
+  @ApiPropertyOptional({
+    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    description:
+      'Conta de caixa envolvida. Só em BUY/SELL. Informado, gera uma ' +
+      'TRANSFER vinculada: a compra DEBITA a conta pelo valor financeiro ' +
+      'efetivo (quantidade × preço + taxas) e a venda CREDITA (− taxas). ' +
+      'Omitido, a operação não toca no caixa — é opcional para não ' +
+      'obrigar quem usa só a carteira. Dividendo e JCP ainda não ' +
+      'movimentam caixa (respondem 400): provento é dinheiro NOVO, não o ' +
+      'mesmo dinheiro mudando de lugar, e a decisão de como representá-lo ' +
+      'é de outra rodada.',
+  })
+  @IsOptional()
+  @IsUUID()
+  cashAccountId?: string;
+
   @ApiPropertyOptional({
     example: '100',
     description: 'Obrigatório para BUY/SELL — quantidade negociada.',

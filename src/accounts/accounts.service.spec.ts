@@ -16,10 +16,11 @@ describe('AccountsService', () => {
     findOne: jest.Mock;
     softRemove: jest.Mock;
   };
-  let transactionsRepo: { count: jest.Mock };
+  let transactionsRepo: { count: jest.Mock; createQueryBuilder: jest.Mock };
   let balances: { getBalance: jest.Mock };
 
   const userId = 'user-1';
+  let movementCount = 0;
 
   const makeAccount = (overrides: Partial<Account> = {}): Account =>
     ({
@@ -46,7 +47,18 @@ describe('AccountsService', () => {
       findOne: jest.fn().mockResolvedValue(null),
       softRemove: jest.fn(),
     };
-    transactionsRepo = { count: jest.fn().mockResolvedValue(0) };
+    // countMovements usa query builder: precisa casar a conta nos DOIS
+    // lados (origem e destino), então não dá para ser um count por
+    // critério simples.
+    movementCount = 0;
+    transactionsRepo = {
+      count: jest.fn().mockResolvedValue(0),
+      createQueryBuilder: jest.fn(() => ({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getCount: jest.fn(() => Promise.resolve(movementCount)),
+      })),
+    };
     balances = {
       getBalance: jest
         .fn()
@@ -107,7 +119,7 @@ describe('AccountsService', () => {
   describe('saldo inicial só é reescrito enquanto não há lançamento', () => {
     it('aceita corrigir o saldo inicial de uma conta ainda vazia', async () => {
       accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
-      transactionsRepo.count.mockResolvedValueOnce(0);
+      movementCount = 0;
 
       const updated = await service.update('acc-1', userId, {
         initialBalance: '2540.75',
@@ -120,7 +132,7 @@ describe('AccountsService', () => {
 
     it('recusa com 409 quando a conta já tem lançamento, apontando o ajuste', async () => {
       accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
-      transactionsRepo.count.mockResolvedValueOnce(7);
+      movementCount = 7;
 
       await expect(
         service.update('acc-1', userId, { initialBalance: '2540.75' }),
@@ -131,7 +143,7 @@ describe('AccountsService', () => {
       accountsRepo.findOne
         .mockResolvedValueOnce(makeAccount())
         .mockResolvedValueOnce(null); // nome livre
-      transactionsRepo.count.mockResolvedValue(7);
+      movementCount = 7;
 
       const updated = await service.update('acc-1', userId, {
         name: 'Nubank (conta salário)',
@@ -140,7 +152,7 @@ describe('AccountsService', () => {
       expect(updated.name).toBe('Nubank (conta salário)');
       // Não chegou a consultar transações: sem mexer no saldo inicial, a
       // contagem é irrelevante.
-      expect(transactionsRepo.count).not.toHaveBeenCalled();
+      expect(transactionsRepo.createQueryBuilder).not.toHaveBeenCalled();
     });
   });
 
@@ -204,7 +216,7 @@ describe('AccountsService', () => {
   describe('exclusão', () => {
     it('recusa com 409 quando há lançamento, sugerindo arquivar', async () => {
       accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
-      transactionsRepo.count.mockResolvedValueOnce(3);
+      movementCount = 3;
 
       await expect(service.remove('acc-1', userId)).rejects.toThrow(
         ConflictException,
@@ -215,7 +227,7 @@ describe('AccountsService', () => {
     it('exclui pela entity carregada, e não por critério', async () => {
       const account = makeAccount();
       accountsRepo.findOne.mockResolvedValueOnce(account);
-      transactionsRepo.count.mockResolvedValueOnce(0);
+      movementCount = 0;
 
       await service.remove('acc-1', userId);
 

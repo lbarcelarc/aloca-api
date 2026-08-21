@@ -89,9 +89,7 @@ export class AccountsService {
     const changesOpening =
       dto.initialBalance !== undefined || dto.initialDate !== undefined;
     if (changesOpening) {
-      const transactionCount = await this.transactions.count({
-        where: { userId, accountId: id },
-      });
+      const transactionCount = await this.countMovements(userId, id);
       if (transactionCount > 0) {
         throw new ConflictException(
           `"${account.name}" já tem ${transactionCount} lançamento(s): o ` +
@@ -177,9 +175,7 @@ export class AccountsService {
   async remove(id: string, userId: string): Promise<void> {
     const account = await this.findOne(id, userId);
 
-    const transactionCount = await this.transactions.count({
-      where: { userId, accountId: id },
-    });
+    const transactionCount = await this.countMovements(userId, id);
     if (transactionCount > 0) {
       throw new ConflictException(
         `"${account.name}" tem ${transactionCount} lançamento(s) e não pode ` +
@@ -192,6 +188,27 @@ export class AccountsService {
     // softRemove(entity), nunca softDelete({id}): a exclusão pela entity
     // carregada passa pela validação e pelos hooks de entidade do TypeORM.
     await this.accounts.softRemove(account);
+  }
+
+  /**
+   * Conta os lançamentos que TOCAM a conta, nos dois lados.
+   *
+   * `accountId` sozinho não basta desde as transferências: uma
+   * transferência RECEBIDA tem a conta em `destinationAccountId`, e uma
+   * venda de ativo creditada nela tem `accountId` nulo. Contar só a
+   * origem deixaria excluir uma conta que é destino de transferência — a
+   * linha sobreviveria apontando para uma conta que o TypeORM não devolve
+   * mais, e o saldo de quem transferiu ficaria com uma perna no vazio.
+   */
+  private countMovements(userId: string, accountId: string): Promise<number> {
+    return this.transactions
+      .createQueryBuilder('t')
+      .where('t."userId" = :userId', { userId })
+      .andWhere(
+        '(t."accountId" = :accountId OR t."destinationAccountId" = :accountId)',
+        { accountId },
+      )
+      .getCount();
   }
 
   /**

@@ -770,4 +770,46 @@ describe('TransactionsService', () => {
       await expect(service.remove('tx-1', userId)).rejects.toThrow(/unpay/);
     });
   });
+  describe('lançamento vinculado a operação de investimento', () => {
+    const vinculado = {
+      id: 'tx-op',
+      userId,
+      type: TransactionKind.TRANSFER,
+      status: TransactionStatus.PAID,
+      categoryId: null,
+      accountId: 'acc-1',
+      destinationAccountId: null,
+      operationId: 'op-1',
+      amount: new Decimal('3499.90'),
+      paidAt: new Date('2026-01-05T12:00:00.000Z'),
+    };
+
+    // A linha pertence à OPERAÇÃO, não ao usuário: mexer nela por aqui
+    // faria o caixa dizer uma coisa e o portfólio outra — dois números
+    // discordando sobre o mesmo dinheiro, que é o defeito que a ponte
+    // veio consertar.
+    it.each([
+      ['editar', () => service.update('tx-op', userId, { amount: '10.00' })],
+      ['excluir', () => service.remove('tx-op', userId)],
+      ['cancelar', () => service.cancel('tx-op', userId)],
+      ['desfazer o pagamento', () => service.unpay('tx-op', userId)],
+      ['pagar', () => service.markPaid('tx-op', userId, {})],
+      [
+        'editar a série',
+        () => service.updateSeries('tx-op', userId, { description: 'x' }),
+      ],
+    ])('recusa %s a partir de Lançamentos', async (_label, act) => {
+      transactionsRepo.findOne.mockResolvedValueOnce({ ...vinculado });
+
+      await expect(act()).rejects.toThrow(ConflictException);
+    });
+
+    it('a recusa aponta a operação, para o front poder linkar', async () => {
+      transactionsRepo.findOne.mockResolvedValueOnce({ ...vinculado });
+
+      await expect(
+        service.update('tx-op', userId, { amount: '10.00' }),
+      ).rejects.toThrow(/\/operations\/op-1/);
+    });
+  });
 });

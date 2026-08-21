@@ -1,11 +1,22 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { OperationsService } from './operations.service';
 import { Operation, OperationType } from './entities/operation.entity';
 import { Asset, AssetClass } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
+import { Account, AccountType } from '../accounts/entities/account.entity';
+import {
+  Transaction,
+  TransactionKind,
+  TransactionStatus,
+} from '../transactions/entities/transaction.entity';
+import { DataSource } from 'typeorm';
 
 describe('OperationsService', () => {
   let service: OperationsService;
@@ -19,6 +30,14 @@ describe('OperationsService', () => {
   };
   let assetsRepo: { findOne: jest.Mock };
   let custodiansRepo: { findOne: jest.Mock };
+  let accountsRepo: { findOne: jest.Mock };
+  let transactionsRepo: {
+    create: jest.Mock;
+    save: jest.Mock;
+    find: jest.Mock;
+    softRemove: jest.Mock;
+  };
+  let dataSource: { transaction: jest.Mock };
 
   const userId = 'user-1';
   const asset = {
@@ -30,6 +49,19 @@ describe('OperationsService', () => {
     currency: 'BRL',
   } as Asset;
   const custodian = { id: 'custodian-1', userId, name: 'XP' } as Custodian;
+  const account = {
+    id: 'acc-1',
+    userId,
+    name: 'Corretora XP',
+    type: AccountType.CHECKING,
+    initialBalance: new Decimal('10000.00'),
+    initialDate: '2026-01-01',
+    archivedAt: null,
+  } as Account;
+
+  /** Primeiro movimento de caixa gravado, tipado. */
+  const savedMovement = (): Transaction =>
+    (transactionsRepo.save.mock.calls as unknown as Transaction[][])[0][0];
 
   beforeEach(async () => {
     operationsRepo = {
@@ -46,6 +78,29 @@ describe('OperationsService', () => {
     };
     assetsRepo = { findOne: jest.fn().mockResolvedValue(asset) };
     custodiansRepo = { findOne: jest.fn().mockResolvedValue(custodian) };
+    accountsRepo = { findOne: jest.fn().mockResolvedValue(account) };
+    transactionsRepo = {
+      create: jest.fn(
+        (data: Partial<Transaction>): Transaction => data as Transaction,
+      ),
+      save: jest.fn((data: Transaction): Promise<Transaction> =>
+        Promise.resolve({ ...data, id: data.id ?? 'tx-new' }),
+      ),
+      find: jest.fn().mockResolvedValue([]),
+      softRemove: jest.fn(),
+    };
+    // O manager da transação devolve os mesmos repositórios, então o teste
+    // enxerga o que foi gravado dentro dela.
+    const manager = {
+      getRepository: jest.fn((entity: unknown) =>
+        entity === Operation ? operationsRepo : transactionsRepo,
+      ),
+    };
+    dataSource = {
+      transaction: jest.fn((cb: (m: typeof manager) => Promise<unknown>) =>
+        cb(manager),
+      ),
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -53,6 +108,12 @@ describe('OperationsService', () => {
         { provide: getRepositoryToken(Operation), useValue: operationsRepo },
         { provide: getRepositoryToken(Asset), useValue: assetsRepo },
         { provide: getRepositoryToken(Custodian), useValue: custodiansRepo },
+        { provide: getRepositoryToken(Account), useValue: accountsRepo },
+        {
+          provide: getRepositoryToken(Transaction),
+          useValue: transactionsRepo,
+        },
+        { provide: DataSource, useValue: dataSource },
       ],
     }).compile();
 
@@ -182,5 +243,184 @@ describe('OperationsService', () => {
     await service.remove('op-1', userId);
 
     expect(operationsRepo.softRemove).toHaveBeenCalledWith(operation);
+  });
+  describe('ponte com o caixa', () => {
+    const comprar = (extra: Record<string, unknown> = {}) =>
+      service.create(userId, {
+        type: OperationType.BUY,
+        assetId: asset.id,
+        custodianId: custodian.id,
+        operationDate: '2026-01-05',
+        quantity: '100',
+        unitPrice: '34.90',
+        fees: '9.90',
+        cashAccountId: account.id,
+        ...extra,
+      });
+
+    it('sem cashAccountId, não toca no caixa', async () => {
+      await service.create(userId, {
+        type: OperationType.BUY,
+        assetId: asset.id,
+        custodianId: custodian.id,
+        operationDate: '2026-01-05',
+        quantity: '100',
+        unitPrice: '34.90',
+      });
+
+      // Opcional é o que permite quem usa só a carteira seguir usando.
+      expect(transactionsRepo.save).not.toHaveBeenCalled();
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('a compra debita o valor financeiro efetivo, com taxas', async () => {
+      const operation = await comprar();
+
+      const movement = savedMovement();
+      expect(movement.amount.toFixed(2)).toBe('3499.90');
+      expect(movement.accountId).toBe(account.id);
+      expect(movement.destinationAccountId).toBeNull();
+      expect(operation.cashMovement?.direction).toBe('DEBIT');
+    });
+
+    it('a venda credita a conta: origem vazia, conta no destino', async () => {
+      operationsRepo.find.mockResolvedValueOnce([
+        {
+          id: 'op-anterior',
+          userId,
+          assetId: asset.id,
+          custodianId: custodian.id,
+          type: OperationType.BUY,
+          operationDate: '2026-01-01',
+          quantity: new Decimal('100'),
+          unitPrice: new Decimal('30.00'),
+          fees: null,
+        } as Operation,
+      ]);
+
+      const operation = await service.create(userId, {
+        type: OperationType.SELL,
+        assetId: asset.id,
+        custodianId: custodian.id,
+        operationDate: '2026-02-10',
+        quantity: '100',
+        unitPrice: '40.00',
+        fees: '9.90',
+        cashAccountId: account.id,
+      });
+
+      const movement = savedMovement();
+      expect(movement.amount.toFixed(2)).toBe('3990.10');
+      expect(movement.accountId).toBeNull();
+      expect(movement.destinationAccountId).toBe(account.id);
+      expect(operation.cashMovement?.direction).toBe('CREDIT');
+    });
+
+    it('o movimento é TRANSFER e nunca despesa, sem categoria', async () => {
+      await comprar();
+
+      const movement = savedMovement();
+      // Aportar não é gastar: como EXPENSE, o relatório de gasto por
+      // categoria ficaria inutilizável em qualquer mês com aporte.
+      expect(movement.type).toBe(TransactionKind.TRANSFER);
+      expect(movement.categoryId).toBeNull();
+      expect(movement.categoryNameSnapshot).toBeNull();
+    });
+
+    it('nasce PAID na data da operação, senão o débito não apareceria', async () => {
+      await comprar();
+
+      const movement = savedMovement();
+      expect(movement.status).toBe(TransactionStatus.PAID);
+      expect(movement.paidAt?.toISOString().slice(0, 10)).toBe('2026-01-05');
+      expect(movement.competenceDate).toBe('2026-01-01');
+      expect(movement.operationId).toBe('op-new');
+    });
+
+    it('operação e movimento nascem na MESMA transação de banco', async () => {
+      await comprar();
+
+      // Em dois commits, uma falha no segundo deixaria a compra no
+      // portfólio sem o débito na conta — o furo que a ponte fecha,
+      // agora intermitente e mais difícil de perceber.
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('excluir a operação exclui o movimento junto', async () => {
+      const operation = { id: 'op-1', userId } as Operation;
+      const movement = { id: 'tx-1', operationId: 'op-1' } as Transaction;
+      operationsRepo.findOne.mockResolvedValueOnce(operation);
+      // mockResolvedValue, não Once: o findOne já consulta os movimentos
+      // para montar o `cashMovement` da resposta.
+      transactionsRepo.find.mockResolvedValue([movement]);
+
+      await service.remove('op-1', userId);
+
+      // A FK é CASCADE, mas softRemove não dispara FK nenhuma: sem a
+      // exclusão explícita, ficaria um débito na conta por uma compra
+      // que não existe mais.
+      expect(transactionsRepo.softRemove).toHaveBeenCalledWith([movement]);
+      expect(operationsRepo.softRemove).toHaveBeenCalledWith(operation);
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('recusa conta arquivada', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce({
+        ...account,
+        archivedAt: new Date('2026-01-01T00:00:00.000Z'),
+      });
+
+      await expect(comprar()).rejects.toThrow(ConflictException);
+    });
+
+    it('404 quando a conta não é do usuário', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(null);
+
+      await expect(comprar()).rejects.toThrow(NotFoundException);
+    });
+
+    it('recusa caixa em dividendo/JCP nesta versão', async () => {
+      // Provento é dinheiro NOVO, não o mesmo dinheiro mudando de lugar:
+      // seria INCOME, não TRANSFER, e essa decisão é de outra rodada.
+      await expect(
+        service.create(userId, {
+          type: OperationType.DIVIDEND,
+          assetId: asset.id,
+          custodianId: custodian.id,
+          operationDate: '2026-01-05',
+          totalAmount: '150.00',
+          cashAccountId: account.id,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('recusa venda cujas taxas superam o produto', async () => {
+      operationsRepo.find.mockResolvedValueOnce([
+        {
+          id: 'op-anterior',
+          userId,
+          assetId: asset.id,
+          custodianId: custodian.id,
+          type: OperationType.BUY,
+          operationDate: '2026-01-01',
+          quantity: new Decimal('100'),
+          unitPrice: new Decimal('30.00'),
+          fees: null,
+        } as Operation,
+      ]);
+
+      await expect(
+        service.create(userId, {
+          type: OperationType.SELL,
+          assetId: asset.id,
+          custodianId: custodian.id,
+          operationDate: '2026-02-10',
+          quantity: '1',
+          unitPrice: '10.00',
+          fees: '15.00',
+          cashAccountId: account.id,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 });

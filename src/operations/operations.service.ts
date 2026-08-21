@@ -1,20 +1,42 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import { Operation, OperationType } from './entities/operation.entity';
 import { Asset } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
+import { Account } from '../accounts/entities/account.entity';
+import {
+  Transaction,
+  TransactionKind,
+  TransactionStatus,
+} from '../transactions/entities/transaction.entity';
+import { normalizeToFirstOfMonth } from '../transactions/utils/date.util';
+import {
+  CashMovementDirection,
+  OperationCashMovement,
+} from './dto/operation-cash-movement.dto';
+import {
+  calculateCashMovementAmount,
+  cashMovementSides,
+  describeCashMovement,
+  InvalidCashMovementError,
+} from './utils/cash-movement.util';
 import { CreateOperationDto } from './dto/create-operation.dto';
 import { FindOperationsQueryDto } from './dto/find-operations-query.dto';
 import {
   calculatePosition,
   InsufficientCustodyError,
 } from './utils/position-calculator.util';
+
+export type OperationWithCashMovement = Operation & {
+  cashMovement: OperationCashMovement | null;
+};
 
 @Injectable()
 export class OperationsService {
@@ -25,9 +47,17 @@ export class OperationsService {
     private readonly assets: Repository<Asset>,
     @InjectRepository(Custodian)
     private readonly custodians: Repository<Custodian>,
+    @InjectRepository(Account)
+    private readonly accounts: Repository<Account>,
+    @InjectRepository(Transaction)
+    private readonly transactions: Repository<Transaction>,
+    private readonly dataSource: DataSource,
   ) {}
 
-  async create(userId: string, dto: CreateOperationDto): Promise<Operation> {
+  async create(
+    userId: string,
+    dto: CreateOperationDto,
+  ): Promise<OperationWithCashMovement> {
     const [asset, custodian] = await Promise.all([
       this.assets.findOne({ where: { id: dto.assetId, userId } }),
       this.custodians.findOne({ where: { id: dto.custodianId, userId } }),
@@ -65,10 +95,115 @@ export class OperationsService {
       throw error;
     }
 
-    return this.operations.save(candidate);
+    const account = dto.cashAccountId
+      ? await this.resolveCashAccount(userId, dto.cashAccountId, dto.type)
+      : null;
+
+    if (!account) {
+      const saved = await this.operations.save(candidate);
+      return this.withCashMovement(saved, null);
+    }
+
+    // Operação e movimento de caixa nascem na MESMA transação de banco.
+    // Em dois commits, uma falha no segundo deixaria a compra registrada
+    // no portfólio sem o débito na conta — que é exatamente o furo que
+    // este bloco veio fechar, agora de forma intermitente e mais difícil
+    // de perceber.
+    return this.dataSource.transaction(async (manager) => {
+      const saved = await manager.getRepository(Operation).save(candidate);
+      const movement = await this.writeCashMovement(
+        manager,
+        saved,
+        asset.ticker,
+        account.id,
+      );
+      return this.withCashMovement(saved, movement);
+    });
   }
 
-  findAll(userId: string, query: FindOperationsQueryDto): Promise<Operation[]> {
+  /**
+   * A conta precisa existir, ser do usuário e estar ativa — mesma regra de
+   * qualquer lançamento novo. E a operação precisa ser de compra ou venda.
+   */
+  private async resolveCashAccount(
+    userId: string,
+    cashAccountId: string,
+    type: OperationType,
+  ): Promise<Account> {
+    if (type !== OperationType.BUY && type !== OperationType.SELL) {
+      throw new BadRequestException(
+        'Só compra e venda movimentam caixa. Dividendo e JCP creditam ' +
+          'dinheiro NOVO na conta, que não é o mesmo dinheiro mudando de ' +
+          'lugar — representá-los é decisão de outra rodada.',
+      );
+    }
+
+    const account = await this.accounts.findOne({
+      where: { id: cashAccountId, userId },
+    });
+    if (!account) throw new NotFoundException('Conta não encontrada');
+    if (account.archivedAt) {
+      throw new ConflictException(
+        `A conta "${account.name}" está arquivada e não aceita ` +
+          'lançamentos novos. Desarquive-a ou escolha outra.',
+      );
+    }
+    return account;
+  }
+
+  /**
+   * Grava a TRANSFER vinculada. É TRANSFER e nunca EXPENSE: aportar não é
+   * gastar, e uma despesa aqui tornaria o relatório de gasto por categoria
+   * inutilizável em qualquer mês com aporte.
+   *
+   * Nasce PAID com `paidAt` na data da operação: operação é fato
+   * consumado, e uma transferência PENDING não moveria saldo nenhum —
+   * o débito não apareceria, que é o estado que se quer sair.
+   */
+  private async writeCashMovement(
+    manager: EntityManager,
+    operation: Operation,
+    ticker: string,
+    cashAccountId: string,
+  ): Promise<Transaction> {
+    let amount: Decimal;
+    try {
+      amount = calculateCashMovementAmount(operation);
+    } catch (error) {
+      if (error instanceof InvalidCashMovementError) {
+        throw new BadRequestException(error.message);
+      }
+      throw error;
+    }
+
+    const repo = manager.getRepository(Transaction);
+    const movement = repo.create({
+      userId: operation.userId,
+      type: TransactionKind.TRANSFER,
+      status: TransactionStatus.PAID,
+      amount,
+      description: describeCashMovement(operation, ticker),
+      categoryId: null,
+      categoryNameSnapshot: null,
+      ...cashMovementSides(operation.type, cashAccountId),
+      operationId: operation.id,
+      competenceDate: normalizeToFirstOfMonth(operation.operationDate),
+      dueDate: operation.operationDate,
+      paidAt: new Date(`${operation.operationDate}T12:00:00.000Z`),
+      parentTransactionId: null,
+      installmentNumber: 1,
+      installmentTotal: 1,
+      installmentPlanAmount: null,
+      notes: null,
+    });
+
+    return repo.save(movement);
+  }
+
+  async findAll(
+    userId: string,
+    query: FindOperationsQueryDto,
+  ): Promise<OperationWithCashMovement[]> {
     const qb = this.operations
       .createQueryBuilder('o')
       .where('o.userId = :userId', { userId })
@@ -86,21 +221,97 @@ export class OperationsService {
     if (query.type) {
       qb.andWhere('o.type = :type', { type: query.type });
     }
-    return qb.getMany();
+
+    const operations = await qb.getMany();
+    const movements = await this.findCashMovements(
+      userId,
+      operations.map((o) => o.id),
+    );
+    return operations.map((o) =>
+      this.withCashMovement(o, movements.get(o.id) ?? null),
+    );
   }
 
-  async findOne(id: string, userId: string): Promise<Operation> {
+  async findOne(
+    id: string,
+    userId: string,
+  ): Promise<OperationWithCashMovement> {
     const op = await this.operations.findOne({ where: { id, userId } });
     if (!op) throw new NotFoundException('Operação não encontrada');
-    return op;
+    const movements = await this.findCashMovements(userId, [op.id]);
+    return this.withCashMovement(op, movements.get(op.id) ?? null);
   }
 
+  /**
+   * Excluir a operação exclui o movimento de caixa junto, na MESMA
+   * transação. A linha vinculada pertence à operação: deixá-la para trás
+   * manteria um débito na conta por uma compra que não existe mais, e o
+   * saldo ficaria errado sem nada acusar.
+   *
+   * A FK é CASCADE, mas não resolve isto: `softRemove` não dispara FK
+   * nenhuma. A exclusão do par é explícita, aqui.
+   */
   async remove(id: string, userId: string): Promise<void> {
     const operation = await this.findOne(id, userId);
-    // softRemove(entity) em vez de softDelete({id}): exclusão por critério é
-    // query builder puro e pula a validação e os hooks de entidade do
-    // TypeORM, que a exclusão pela entity carregada respeita.
-    await this.operations.softRemove(operation);
+
+    await this.dataSource.transaction(async (manager) => {
+      const movements = await manager.getRepository(Transaction).find({
+        where: { operationId: operation.id, userId },
+      });
+      if (movements.length > 0) {
+        // softRemove(entity), nunca softDelete por critério.
+        await manager.getRepository(Transaction).softRemove(movements);
+      }
+      await manager.getRepository(Operation).softRemove(operation);
+    });
+  }
+
+  /**
+   * Movimentos de caixa das operações informadas, indexados por
+   * `operationId`. Um SELECT a mais por listagem, em vez de uma relação
+   * `OneToOne` na entity: a relação faria `Transaction` importar
+   * `Operation`, que precisa importar `Transaction` — import circular
+   * entre entidades, que o TypeORM tolera mas que quebra de formas
+   * difíceis de diagnosticar.
+   */
+  async findCashMovements(
+    userId: string,
+    operationIds: string[],
+  ): Promise<Map<string, Transaction>> {
+    if (operationIds.length === 0) return new Map();
+
+    const movements = await this.transactions.find({
+      where: { userId, operationId: In(operationIds) },
+    });
+
+    const byOperation = new Map<string, Transaction>();
+    for (const movement of movements) {
+      if (movement.operationId) byOperation.set(movement.operationId, movement);
+    }
+    return byOperation;
+  }
+
+  private withCashMovement(
+    operation: Operation,
+    movement: Transaction | null,
+  ): OperationWithCashMovement {
+    let cashMovement: OperationCashMovement | null = null;
+
+    if (movement) {
+      cashMovement = new OperationCashMovement();
+      cashMovement.transactionId = movement.id;
+      // Numa compra a conta está na origem; numa venda, no destino — o
+      // outro lado é o investimento, que não é conta nenhuma.
+      cashMovement.accountId = (movement.accountId ??
+        movement.destinationAccountId)!;
+      cashMovement.direction = movement.accountId
+        ? CashMovementDirection.DEBIT
+        : CashMovementDirection.CREDIT;
+      cashMovement.amount = movement.amount;
+      cashMovement.paidAt = movement.paidAt;
+    }
+
+    return Object.assign(operation, { cashMovement });
   }
 
   /** Busca as operations de um par (assetId, custodianId), prontas para calculatePosition. */

@@ -64,6 +64,10 @@ export enum TransactionStatus {
 @Index('ix_tx_parent', ['parentTransactionId'])
 @Index('ix_tx_user_account', ['userId', 'accountId'])
 @Index('ix_tx_user_destination_account', ['userId', 'destinationAccountId'])
+@Index('uq_transactions_operation', ['operationId'], {
+  unique: true,
+  where: '"operationId" IS NOT NULL AND "deletedAt" IS NULL',
+})
 export class Transaction {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -123,13 +127,25 @@ export class Transaction {
    * comportamento certo — um RESTRICT aqui seria mais uma FK entre tabelas
    * irmãs capaz de derrubar aquele delete (ver 6h no CLAUDE.md).
    *
+   * NULLABLE desde a ponte com investimento (Bloco 3c), e o invariante
+   * não se perdeu — mudou de lugar. Toda receita e despesa continua
+   * exigindo conta, e toda transferência exige pelo menos um lado em
+   * conta; quem garante isso agora é o CHECK
+   * `chk_transactions_transfer_shape`, não o tipo da coluna. É trocar uma
+   * garantia estrutural por outra do mesmo nível, não abrir mão dela.
+   *
+   * O caso que exigiu a troca: numa VENDA de ativo, o dinheiro ENTRA numa
+   * conta e sai do investimento, que não é conta nenhuma. O lado de fora
+   * do caixa é representado pela ausência de conta mais o `operationId`
+   * que diz para onde foi — nunca por uma conta fantasma "Investimentos".
+   *
    * NÃO tem snapshot do nome, ao contrário de `categoryNameSnapshot`: a
    * conta nunca é excluída enquanto tiver lançamento, então o nome está
    * sempre alcançável pela relação. O snapshot da categoria existe porque
    * lá a exclusão é possível e o `SET NULL` deixa a transação órfã.
    */
-  @Column({ type: 'uuid' })
-  accountId: string;
+  @Column({ type: 'uuid', nullable: true })
+  accountId: string | null;
 
   @ManyToOne(() => Account, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'accountId' })
@@ -158,6 +174,37 @@ export class Transaction {
    */
   @Column({ type: 'uuid', nullable: true })
   destinationAccountId: string | null;
+
+  /**
+   * Operação de investimento que ORIGINOU este movimento de caixa.
+   *
+   * Comprar uma ação por R$ 5.000 registrava a operação no portfólio e
+   * não debitava nada do caixa: o dinheiro aparecia parado na conta e
+   * aplicado ao mesmo tempo. Esta coluna é a ponte entre os dois lados.
+   *
+   * Quando preenchida, a linha é uma TRANSFER com EXATAMENTE UM lado em
+   * conta — o outro lado é o investimento:
+   *
+   *     Compra:  accountId = conta,  destinationAccountId = null
+   *     Venda:   accountId = null,   destinationAccountId = conta
+   *
+   * É TRANSFER e nunca EXPENSE: aportar não é gastar. Se aparecesse como
+   * despesa, o relatório de gasto por categoria ficaria inutilizável em
+   * qualquer mês com aporte.
+   *
+   * A linha PERTENCE À OPERAÇÃO, não ao usuário: nasce, muda e morre na
+   * mesma transação de banco da operação, dentro do `OperationsService`, e
+   * é imutável a partir da tela de Lançamentos (toda escrita responde 409
+   * apontando a operação). Sem isso, mexer na operação deixaria o saldo
+   * errado em silêncio.
+   *
+   * uuid simples, SEM relação do TypeORM, de propósito: uma `ManyToOne`
+   * aqui faria `Transaction` importar `Operation`, que já importa
+   * `Transaction` para montar o movimento — import circular entre
+   * entidades. O join vive no `OperationsService`, numa direção só.
+   */
+  @Column({ type: 'uuid', nullable: true })
+  operationId: string | null;
 
   @ManyToOne(() => Account, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'destinationAccountId' })

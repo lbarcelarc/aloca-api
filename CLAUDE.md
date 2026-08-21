@@ -37,21 +37,24 @@ carteiras (6b, removidas), auditoria (6c, removida), consistência de
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
-**Bloco 3 (20/08/2026): contas de caixa com saldo.** O fluxo passou a ter onde o
+**Bloco 3c (21/08/2026): a ponte entre caixa e investimento** — compra debita a conta,
+venda credita, por uma TRANSFER vinculada à operação. **Bloco 3 (20/08/2026): contas de
+caixa com saldo.** O fluxo passou a ter onde o
 dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-317 testes unitários, todos passando e nenhum skipped (eram 273 antes do Bloco 3, que
-trouxe 23, e 296 antes do 3b, que trouxe 21). Eram 418 antes do Bloco 1: os
+343 testes unitários, todos passando e nenhum skipped (eram 273 antes do Bloco 3, que
+trouxe 23; 296 antes do 3b, que trouxe 21; e 317 antes do 3c, que trouxe 26). Eram 418 antes do Bloco 1: os
 5 skipped eram as constraints de carteira, que só rodavam com `TEST_DATABASE_URL` e
 saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema do Neon em dia: 17 de 17 migrations aplicadas, as duas últimas sendo
-`Phase7aAccounts1787270000000` (Bloco 3) e `Phase7bTransfers1787280000000` (Bloco 3b),
-e antes delas os quatro drops do Bloco 1 —
+Schema do Neon em dia: 18 de 18 migrations aplicadas, as três últimas sendo
+`Phase7aAccounts1787270000000` (Bloco 3), `Phase7bTransfers1787280000000` (Bloco 3b) e
+`Phase7cInvestmentCashBridge1787290000000` (Bloco 3c), e antes delas os quatro drops do
+Bloco 1 —
 `DropAuditLogs1787260000000`, `DropAllocationTargets1787260000100`,
 `DropGoals1787260000200` e `DropWallets1787260000300`. Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
@@ -410,6 +413,81 @@ porque em uso individual o log audita o próprio dono, e ressuscitá-la para iss
 desproporcional. Se o rastro fizer falta, o lugar barato é uma coluna na própria linha
 (`lastUnpaidAt`), não o módulo de volta.
 
+## Ponte entre caixa e investimento — Bloco 3c (21/08/2026)
+
+**O furo conceitual central do produto.** Comprar uma ação por R$ 5.000 registrava a
+operação no portfólio e não debitava nada do caixa: o mesmo dinheiro aparecia parado na
+conta e aplicado ao mesmo tempo. Para um app que promete unir fluxo de caixa e carteira,
+os dois lados não podiam seguir sem se falar.
+
+- **`cashAccountId` OPCIONAL em `POST /operations`** (só BUY/SELL). Informado, nasce uma
+  `TRANSFER` vinculada por `transactions.operationId`. Opcional porque quem usa só a
+  carteira não pode ser obrigado a modelar o caixa — e porque nada novo podia virar
+  obrigatório em rota existente sem quebrar a produção.
+- **O nome é `cashAccountId`, não `sourceAccountId`**: numa VENDA a conta é o DESTINO do
+  dinheiro, e "source" seria mentira em metade dos casos.
+- **O destino que não é conta.** O investimento não é uma conta, e inventar uma
+  ("Investimentos") faria aparecer no consolidado um saldo que não é dinheiro
+  disponível. O lado de fora do caixa é a AUSÊNCIA de conta mais o `operationId` que diz
+  para onde o dinheiro foi:
+
+      compra:  accountId = conta,  destinationAccountId = null
+      venda:   accountId = null,   destinationAccountId = conta
+
+  O CHECK não foi afrouxado, foi **generalizado de "os dois lados" para "exatamente um
+  destino"**: transferência entre contas segue exigindo as duas, diferentes e sem
+  operação; transferência com operação exige exatamente um lado em conta
+  (`(accountId IS NULL) <> (destinationAccountId IS NULL)`). Um `UNIQUE` parcial em
+  `operationId` impede uma operação de acumular dois movimentos.
+  **`AccountBalanceService` não mudou uma linha**: o `UNION ALL` já casava a perna de
+  saída pelo `accountId` e a de entrada pelo `destinationAccountId`, e um lado nulo
+  simplesmente não casa com conta nenhuma.
+- **`accountId` deixou de ser `NOT NULL` na coluna, e o invariante não se perdeu** —
+  mudou de lugar. Receita e despesa seguem exigindo conta; transferência exige pelo menos
+  um lado. Quem garante é o CHECK. Trocar uma garantia estrutural por outra do mesmo
+  nível não é o mesmo que abrir mão dela.
+- **O valor é o financeiro EFETIVO**: `quantidade × preço + taxas` na compra, `− taxas`
+  na venda. **Não é a base de custo da posição, e está certo assim.** O preço médio
+  incorpora as taxas rateadas por cota (100 ações a 34,90 com 9,90 de corretagem dão PM
+  34,999); o caixa registra o desembolso de 3.499,90. Debitar `quantidade × preço`
+  tiraria menos do que saiu, com erro pequeno, silencioso e cumulativo. Venda cujas
+  taxas superem o produto responde 400 — valor negativo inverteria o sinal do movimento
+  no saldo.
+- **É `TRANSFER` e nunca `EXPENSE`: aportar não é gastar.** Como despesa, o relatório de
+  gasto por categoria ficaria inutilizável em qualquer mês com aporte.
+- **Nasce PAID na data da operação**: operação é fato consumado, e transferência PENDING
+  não moveria saldo nenhum — o débito não apareceria, que é justamente o estado do qual
+  se quer sair.
+- **Ciclo de vida: a linha pertence à OPERAÇÃO, não ao usuário.** Nasce e morre na MESMA
+  transação de banco da operação, dentro do `OperationsService` (dois commits deixariam
+  a compra no portfólio sem o débito na conta — o mesmo furo, agora intermitente). E é
+  imutável a partir de Lançamentos: `update`, `updateSeries`, `pay`, `unpay`, `cancel` e
+  `remove` respondem 409 apontando `/operations/:id`. O payload carrega `operationId`
+  para o front marcar a origem e linkar.
+- **A FK é CASCADE mas não resolve a exclusão**: `softRemove` não dispara FK nenhuma, e
+  por isso a remoção do par é explícita no service.
+- **Sem `operations.sourceAccountId`.** O vínculo mora só em `transactions.operationId`:
+  guardar a conta nos dois lugares criaria dois estados capazes de discordar sobre onde
+  o dinheiro saiu, que é o erro que este bloco existe para eliminar. `operationId` é uuid
+  simples, SEM relação do TypeORM — uma `ManyToOne` faria `Transaction` importar
+  `Operation`, que já importa `Transaction`, e import circular entre entidades quebra de
+  formas difíceis de diagnosticar. O join vive no `OperationsService`, numa direção só.
+
+**Dividendo e JCP ficaram de fora, e a recusa é explícita (400).** Não é o mesmo
+problema: compra e venda são o mesmo dinheiro mudando de lugar (`TRANSFER`, patrimônio
+inalterado), enquanto provento é dinheiro NOVO entrando — a posição não perde valor
+quando o dividendo cai na conta, então o tipo certo seria `INCOME`. E aí bate de frente
+com a regra do "Não fazer" sobre não tratar dividendo como receita de caixa, que merece
+a própria decisão em vez de uma carona. Há ainda o problema fiscal: **JCP tem 15%
+retido na fonte**, então o valor creditado é líquido, e `operations.totalAmount` hoje não
+declara se é bruto ou líquido — o `tax` apura `totalIrWithheldAtSource` a partir desse
+mesmo campo. Fazer a ponte antes de resolver isso seria escolher um número no escuro.
+
+**Bug latente corrigido junto**, do Bloco 3b: `AccountsService` contava lançamentos só
+por `accountId`, então uma conta que fosse apenas DESTINO de transferências passava
+como "sem movimento" e podia ser excluída, deixando a linha apontando para uma conta que
+o TypeORM não devolve mais. Agora conta os dois lados (`countMovements`).
+
 ## Próximo passo
 
 **Ajustar o `aloca-web` às contas, cadastrar a carteira REAL, e fechar as lacunas que o
@@ -505,6 +583,13 @@ src/
   acrescentar filtro de tipo que possa ser esquecido.
 - Corrigir ou excluir lançamento PAGO é `PATCH /:id/unpay` seguido de edição/exclusão.
   Não afrouxar `assertEditable` para permitir edição direta de PAID.
+- Operação de investimento com `cashAccountId` gera UMA `TRANSFER` vinculada, gravada na
+  MESMA transação de banco da operação. Essa linha pertence à operação: nunca alterá-la
+  ou removê-la fora do `OperationsService`, e nunca deixar os dois lados em commits
+  separados.
+- O valor do movimento de caixa é o financeiro efetivo (com taxas somadas na compra e
+  subtraídas na venda), NUNCA a base de custo da posição. São dois números com
+  significados diferentes, e confundi-los erra o saldo por pouco e para sempre.
 
 - Saldo de conta é sempre DERIVADO na leitura, nunca coluna materializada. Feature que
   precise de saldo consulta o `AccountBalanceService`; ninguém grava saldo em lugar
@@ -620,7 +705,7 @@ de deixar a janela aberta.
 contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
 dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
 `reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
-lista as 17 migrations aplicadas a partir do build.
+lista as 18 migrations aplicadas a partir do build.
 
 ### Variáveis de ambiente (todas obrigatórias, salvo indicação)
 
@@ -725,8 +810,8 @@ conferido no dia e de novo em 20/08/2026.
 Não é para reabrir sem decisão: expor a superfície da API é ato deliberado, e o
 default fechado existe para que continue sendo.
 
-Estado do schema em produção (Neon): 17 migrations aplicadas, as duas últimas sendo
-`Phase7aAccounts1787270000000` (Bloco 3) e `Phase7bTransfers1787280000000` (Bloco 3b). Conferir com
+Estado do schema em produção (Neon): 18 migrations aplicadas, a última sendo
+`Phase7cInvestmentCashBridge1787290000000` (Bloco 3c). Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer

@@ -313,6 +313,7 @@ export class TransactionsService {
     dto: UpdateTransactionDto,
   ): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
+    this.assertNotOperationBound(tx);
     this.assertEditable(tx);
 
     if (dto.categoryId && dto.categoryId !== tx.categoryId) {
@@ -386,6 +387,7 @@ export class TransactionsService {
     dto: UpdateTransactionSeriesDto,
   ): Promise<Transaction[]> {
     const anchor = await this.findOne(id, userId);
+    this.assertNotOperationBound(anchor);
     const rootId = anchor.parentTransactionId ?? anchor.id;
 
     const series = await this.transactions.find({
@@ -438,6 +440,7 @@ export class TransactionsService {
     dto: MarkTransactionPaidDto,
   ): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
+    this.assertNotOperationBound(tx);
     if (tx.status !== TransactionStatus.PENDING) {
       throw new BadRequestException(
         'Só é possível marcar como paga uma transação PENDING',
@@ -488,6 +491,7 @@ export class TransactionsService {
    */
   async unpay(id: string, userId: string): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
+    this.assertNotOperationBound(tx);
     if (tx.status !== TransactionStatus.PAID) {
       throw new BadRequestException(
         'Só é possível desfazer o pagamento de uma transação PAID',
@@ -500,6 +504,7 @@ export class TransactionsService {
 
   async cancel(id: string, userId: string): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
+    this.assertNotOperationBound(tx);
     if (tx.status === TransactionStatus.PAID) {
       throw new BadRequestException(
         'Não é possível cancelar uma transação já paga',
@@ -511,6 +516,7 @@ export class TransactionsService {
 
   async remove(id: string, userId: string): Promise<void> {
     const tx = await this.findOne(id, userId);
+    this.assertNotOperationBound(tx);
     if (tx.status === TransactionStatus.PAID) {
       throw new BadRequestException(
         'Não é possível excluir uma transação já paga. Desfaça o pagamento ' +
@@ -558,6 +564,29 @@ export class TransactionsService {
       throw new ConflictException(
         `A conta "${account.name}" está arquivada e não aceita lançamentos ` +
           'novos. Desarquive-a ou escolha outra.',
+      );
+    }
+  }
+
+  /**
+   * A transação vinculada a uma operação de investimento PERTENCE À
+   * OPERAÇÃO, não ao usuário: nasce, muda e morre com ela, dentro do
+   * `OperationsService`. Toda escrita a partir da tela de Lançamentos é
+   * recusada, e a mensagem leva ao lugar certo.
+   *
+   * Sem isso, editar o valor do débito de uma compra deixaria o caixa
+   * dizendo uma coisa e o portfólio outra — dois números discordando sobre
+   * o mesmo dinheiro, que é o defeito que a ponte veio consertar.
+   *
+   * Vale para pagar, desfazer pagamento, cancelar, editar e excluir: o
+   * movimento não tem vida própria em NENHUMA dessas dimensões.
+   */
+  private assertNotOperationBound(tx: Transaction): void {
+    if (tx.operationId) {
+      throw new ConflictException(
+        'Este lançamento pertence a uma operação de investimento e não é ' +
+          'editável aqui. Altere ou exclua a operação ' +
+          `(/operations/${tx.operationId}) — o movimento de caixa segue junto.`,
       );
     }
   }

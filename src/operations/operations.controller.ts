@@ -34,17 +34,23 @@ export class OperationsController {
     summary:
       'Registra um evento no ledger (compra, venda, split, bonificação, dividendo/JCP)',
     description:
-      'SELL é validado contra a custódia disponível NAQUELA corretora específica — nunca agregada entre corretoras.',
+      'SELL é validado contra a custódia disponível NAQUELA corretora específica — nunca agregada entre corretoras. ' +
+      'Informe cashAccountId (opcional, só BUY/SELL) para a operação debitar ou creditar uma conta de caixa: nasce uma TRANSFER vinculada, com o valor financeiro efetivo (quantidade × preço + taxas na compra, − taxas na venda), na mesma transação de banco. Esse lançamento pertence à operação e é imutável na tela de Lançamentos.',
   })
   @ApiResponse({ status: 201, description: 'Operação registrada.' })
   @ApiResponse({
     status: 404,
-    description: 'Ativo ou corretora/custodiante não encontrada.',
+    description:
+      'Ativo, corretora/custodiante ou conta de caixa não encontrada.',
   })
   @ApiResponse({
     status: 400,
     description:
-      'Venda excede a custódia disponível nessa corretora, quantidade/valor <= 0, ou splitRatioFrom igual a splitRatioTo.',
+      'Venda excede a custódia disponível nessa corretora, quantidade/valor <= 0, splitRatioFrom igual a splitRatioTo, cashAccountId em operação que não é BUY/SELL, ou taxas maiores que o produto da venda.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Conta de caixa arquivada não aceita lançamentos novos.',
   })
   create(
     @CurrentUser() user: AuthenticatedUser,
@@ -83,7 +89,7 @@ export class OperationsController {
   @ApiOperation({
     summary: 'Remove (soft delete) uma operação',
     description:
-      'A posição é sempre recalculada a partir do ledger vigente — remover uma operação retroativa pode alterar o histórico de custódia/PM de operações posteriores.',
+      'A posição é sempre recalculada a partir do ledger vigente — remover uma operação retroativa pode alterar o histórico de custódia/PM de operações posteriores. O movimento de caixa vinculado, se houver, é removido na mesma transação.',
   })
   @ApiResponse({ status: 200, description: 'Operação removida.' })
   @ApiResponse({ status: 404, description: 'Operação não encontrada.' })
