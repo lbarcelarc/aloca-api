@@ -44,8 +44,46 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-343 testes unitários, todos passando e nenhum skipped (eram 273 antes do Bloco 3, que
-trouxe 23; 296 antes do 3b, que trouxe 21; e 317 antes do 3c, que trouxe 26). Eram 418 antes do Bloco 1: os
+343 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+antes do 3b, que trouxe 21; e 317 antes do 3c, que trouxe 26), **mais 17 testes de
+constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
+343 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+
+### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
+
+Voltaram no padrão que existia para as carteiras, e pela razão que a ausência deles
+tornou visível: as garantias estruturais desta fase — o CHECK
+`chk_transactions_transfer_shape` e o índice `uq_transactions_operation` — tinham sido
+verificadas **só pelo caminho feliz**, contra produção. Os specs unitários provam que o
+service não TENTA gravar linha malformada; estes provam que o **Postgres a RECUSA**, que
+é a diferença entre a garantia existir e a gente acreditar que existe.
+
+Cobrem os três grupos de regra do CHECK (forma da transferência entre contas, forma do
+movimento vinculado a operação, e a exclusão mútua entre transferência e categoria),
+mais o índice parcial que impede uma operação de acumular dois movimentos de caixa.
+
+Rodam dentro de uma transação com ROLLBACK — nada é persistido, nem quando falham — e
+**não reaproveitam `DATABASE_URL`** de propósito: escrever no banco da aplicação por
+acidente é justamente o que não pode acontecer.
+
+```
+docker run -d --name aloca-test-pg -e POSTGRES_PASSWORD=test \
+  -e POSTGRES_DB=aloca_test -p 55432:5432 postgres:16-alpine
+
+export TESTURL='postgres://postgres:test@localhost:55432/aloca_test'
+DATABASE_URL="$TESTURL" npm run migration:run     # cria o schema no banco de teste
+TEST_DATABASE_URL="$TESTURL" npm run test:constraints
+```
+
+Verificado em 21/08/2026 que **não são vazios**: com o CHECK derrubado, 11 dos 17
+falham; derrubando também o índice único, 12. Um spec de constraint que passa com a
+constraint ausente não estaria testando nada.
+
+`postgresSslOptions` ganhou uma exceção para `localhost`/loopback, porque Postgres local
+não fala TLS e sem isso o banco de teste não recebia nem as migrations. O comportamento
+contra o Neon (host remoto) é exatamente o de antes, com verificação de certificado
+ligada — a decisão de host local não usa heurística de nome, só o pacote não sair da
+máquina. Eram 418 antes do Bloco 1: os
 5 skipped eram as constraints de carteira, que só rodavam com `TEST_DATABASE_URL` e
 saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
@@ -482,6 +520,12 @@ a própria decisão em vez de uma carona. Há ainda o problema fiscal: **JCP tem
 retido na fonte**, então o valor creditado é líquido, e `operations.totalAmount` hoje não
 declara se é bruto ou líquido — o `tax` apura `totalIrWithheldAtSource` a partir desse
 mesmo campo. Fazer a ponte antes de resolver isso seria escolher um número no escuro.
+
+**`PATCH /operations/:id` não existe**, e é por isso que a sincronização do movimento
+aparece só em `create` e `remove`. O aviso para quem for construí-lo está no docblock de
+`OperationsService.writeCashMovement`, com os quatro casos que a edição precisa cobrir
+(valor, data, ganhou conta, perdeu conta) e a regra de que `cash-movement.util.ts` é a
+ÚNICA fonte do cálculo. Edição que não sincronize deixa o saldo errado EM SILÊNCIO.
 
 **Bug latente corrigido junto**, do Bloco 3b: `AccountsService` contava lançamentos só
 por `accountId`, então uma conta que fosse apenas DESTINO de transferências passava

@@ -34,6 +34,15 @@ import {
   InsufficientCustodyError,
 } from './utils/position-calculator.util';
 
+/**
+ * Ledger de investimentos e, desde o Bloco 3c, a ponte com o caixa: uma
+ * operação com `cashAccountId` grava uma TRANSFER vinculada
+ * (`transactions.operationId`) na MESMA transação de banco.
+ *
+ * **Quem for criar o `PATCH /operations/:id` (que ainda não existe) leia o
+ * aviso no docblock de `writeCashMovement` antes.** Edição que não
+ * sincronize o movimento deixa o saldo da conta errado em silêncio.
+ */
 export type OperationWithCashMovement = Operation & {
   cashMovement: OperationCashMovement | null;
 };
@@ -152,6 +161,39 @@ export class OperationsService {
   }
 
   /**
+   * ================================================================
+   * AVISO PARA QUEM FOR CONSTRUIR O `PATCH /operations/:id`
+   * ================================================================
+   *
+   * O endpoint de EDIÇÃO de operação não existe (só POST, GET e DELETE), e
+   * é por isso que a sincronização do movimento de caixa só aparece em
+   * `create` e `remove`. Não é esquecimento: hoje não há caminho de
+   * edição, então o par não tem como divergir.
+   *
+   * No dia em que a edição existir, ela PRECISA sincronizar o movimento —
+   * e sincronizar significa os quatro casos, não só o óbvio:
+   *
+   *   1. Mudou quantidade, preço ou taxas  -> recalcular o `amount`.
+   *   2. Mudou a data                      -> recalcular `paidAt`,
+   *                                           `dueDate` e `competenceDate`.
+   *   3. Ganhou `cashAccountId` (não tinha) -> CRIAR o movimento.
+   *   4. Perdeu `cashAccountId` (tinha)     -> REMOVER o movimento.
+   *
+   * Tudo na MESMA transação de banco da operação, como em `create` e
+   * `remove`. Editar a operação sem isso deixa o saldo da conta errado EM
+   * SILÊNCIO — nada falha, nada avisa, e o número só é desmentido por
+   * alguém que confira o extrato do banco à mão. É a pior classe de erro
+   * deste projeto, e a que a ponte inteira existe para eliminar.
+   *
+   * O valor NUNCA é recalculado por fora: `cash-movement.util.ts` é a
+   * ÚNICA fonte do cálculo (`calculateCashMovementAmount` para o valor,
+   * `cashMovementSides` para a direção). Reimplementar a fórmula na
+   * edição é como o caixa e o portfólio voltam a discordar — em especial
+   * a parte das taxas, que somam na compra e subtraem na venda, e que não
+   * é a base de custo da posição.
+   *
+   * ================================================================
+   *
    * Grava a TRANSFER vinculada. É TRANSFER e nunca EXPENSE: aportar não é
    * gastar, e uma despesa aqui tornaria o relatório de gasto por categoria
    * inutilizável em qualquer mês com aporte.

@@ -7,7 +7,10 @@ export const typeOrmConfig = (config: ConfigService): TypeOrmModuleOptions => ({
   // getOrThrow: sem DATABASE_URL o serviço deve morrer no boot com a causa
   // explícita, e não tentar conectar num default e falhar de forma obscura.
   url: config.getOrThrow<string>('DATABASE_URL'),
-  ssl: postgresSslOptions(),
+  ssl: postgresSslOptions(
+    process.env,
+    config.getOrThrow<string>('DATABASE_URL'),
+  ),
   synchronize: false,
   autoLoadEntities: true,
   logging: config.get<string>('NODE_ENV') !== 'production',
