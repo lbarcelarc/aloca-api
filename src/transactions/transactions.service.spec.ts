@@ -231,6 +231,10 @@ describe('TransactionsService', () => {
         status: TransactionStatus;
         sum: string | null;
         count: string;
+        sumIn?: string | null;
+        countIn?: string;
+        sumOut?: string | null;
+        countOut?: string;
       }>,
     ) => {
       const qb = {
@@ -320,6 +324,80 @@ describe('TransactionsService', () => {
       expect(result.balance.paid.toFixed(2)).toBe('1400.00');
       expect(result.transfers.paid.toFixed(2)).toBe('900.00');
       expect(result.transfers.count.paid).toBe(2);
+    });
+
+    describe('recorte por conta enxerga os DOIS lados da transferência', () => {
+      it('filtra por origem OU destino, nunca só pela origem', async () => {
+        const qb = mockRawRows([]);
+
+        await service.getSummary(userId, '2026-08-01', 'acc-1');
+
+        // Só por `accountId`, a transferência RECEBIDA sumia do resumo, e
+        // o crédito de uma venda de ativo — que tem accountId nulo e a
+        // conta no destino — sumia por inteiro.
+        const filtros = (qb.andWhere.mock.calls as unknown as string[][]).map(
+          (c) => c[0],
+        );
+        expect(
+          filtros.some(
+            (f) =>
+              f.includes('"accountId" = :accountId') &&
+              f.includes('"destinationAccountId" = :accountId'),
+          ),
+        ).toBe(true);
+      });
+
+      it('quebra as transferências em entrada e saída', async () => {
+        mockRawRows([
+          {
+            type: TransactionKind.TRANSFER,
+            status: TransactionStatus.PAID,
+            sum: '800.00',
+            count: '3',
+            sumIn: '500.00',
+            countIn: '1',
+            sumOut: '300.00',
+            countOut: '2',
+          },
+        ]);
+
+        const result = await service.getSummary(userId, '2026-08-01', 'acc-1');
+
+        // Um total que mistura entrada e saída não significa nada: R$ 0
+        // tanto pode ser "não houve movimento" quanto "entrou e saiu o
+        // mesmo valor".
+        expect(result.transfersIn.paid.toFixed(2)).toBe('500.00');
+        expect(result.transfersOut.paid.toFixed(2)).toBe('300.00');
+        expect(result.transfersIn.count.paid).toBe(1);
+        expect(result.transfersOut.count.paid).toBe(2);
+
+        // Filtrando por UMA conta, as duas pernas são disjuntas: o CHECK
+        // impede a mesma conta nos dois lados.
+        expect(
+          result.transfersIn.paid.plus(result.transfersOut.paid).toFixed(2),
+        ).toBe(result.transfers.paid.toFixed(2));
+      });
+
+      it('a quebra por direção não contamina receita e despesa', async () => {
+        mockRawRows([
+          {
+            type: TransactionType.EXPENSE,
+            status: TransactionStatus.PAID,
+            sum: '2100.00',
+            count: '7',
+            sumIn: '0',
+            countIn: '0',
+            sumOut: '0',
+            countOut: '0',
+          },
+        ]);
+
+        const result = await service.getSummary(userId, '2026-08-01', 'acc-1');
+
+        expect(result.expense.paid.toFixed(2)).toBe('2100.00');
+        expect(result.transfersIn.paid.toFixed(2)).toBe('0.00');
+        expect(result.transfersOut.paid.toFixed(2)).toBe('0.00');
+      });
     });
 
     it('CANCELED aparece no payload mas nunca entra no total', async () => {

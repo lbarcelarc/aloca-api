@@ -118,9 +118,34 @@ export class TransactionsSummary {
   @ApiProperty({
     type: TransactionsSummaryTotals,
     description:
-      'Transferências entre contas do próprio usuário. INFORMATIVO: não ' +
-      'entra em income, expense nem balance — é o mesmo dinheiro mudando ' +
-      'de conta, não dinheiro que entrou ou saiu do patrimônio.',
+      'Transferências entre contas do próprio usuário, cada uma contada ' +
+      'UMA vez. INFORMATIVO: não entra em income, expense nem balance — é ' +
+      'o mesmo dinheiro mudando de conta, não dinheiro que entrou ou saiu ' +
+      'do patrimônio. Com accountId, cobre os dois lados: a que saiu da ' +
+      'conta e a que entrou nela.',
   })
   transfers: TransactionsSummaryTotals;
+
+  @ApiProperty({
+    type: TransactionsSummaryTotals,
+    description:
+      'A parte de `transfers` que ENTROU. Com accountId, são as que têm a ' +
+      'conta como destino (inclui o crédito de venda de ativo, cuja ' +
+      'origem é o investimento e não uma conta). Sem accountId, são todas ' +
+      'as que têm alguma conta de destino.',
+  })
+  transfersIn: TransactionsSummaryTotals;
+
+  @ApiProperty({
+    type: TransactionsSummaryTotals,
+    description:
+      'A parte de `transfers` que SAIU. Com accountId, são as que têm a ' +
+      'conta como origem (inclui o débito de compra de ativo). ' +
+      'FILTRANDO POR CONTA, transfersIn + transfersOut = transfers, ' +
+      'porque uma transferência não pode ter a mesma conta nos dois ' +
+      'lados. SEM filtro de conta, a soma das duas é MAIOR que ' +
+      '`transfers`: uma transferência entre duas contas aparece nas duas ' +
+      'pontas, e é isso que se quer ver num resumo geral.',
+  })
+  transfersOut: TransactionsSummaryTotals;
 }

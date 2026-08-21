@@ -30,6 +30,26 @@ import {
 import { splitInstallments } from './utils/installment.util';
 import { addMonths, normalizeToFirstOfMonth } from './utils/date.util';
 
+interface SummaryRow {
+  type: TransactionKind;
+  status: TransactionStatus;
+  sum: string | null;
+  count: string;
+  sumIn: string | null;
+  countIn: string;
+  sumOut: string | null;
+  countOut: string;
+}
+
+interface SummaryColumns {
+  sum: 'sum' | 'sumIn' | 'sumOut';
+  count: 'count' | 'countIn' | 'countOut';
+}
+
+const ROW_COLUMNS: SummaryColumns = { sum: 'sum', count: 'count' };
+const IN_LEG_COLUMNS: SummaryColumns = { sum: 'sumIn', count: 'countIn' };
+const OUT_LEG_COLUMNS: SummaryColumns = { sum: 'sumOut', count: 'countOut' };
+
 @Injectable()
 export class TransactionsService {
   constructor(
@@ -221,12 +241,27 @@ export class TransactionsService {
   ): Promise<TransactionsSummary> {
     const referenceMonth = month ? normalizeToFirstOfMonth(month) : null;
 
+    // Direção da transferência EM RELAÇÃO ao recorte pedido. Filtrando por
+    // uma conta, a perna de saída é a que tem a conta na origem e a de
+    // entrada é a que tem a conta no destino; sem filtro, é a existência
+    // de cada lado que decide.
+    const outLeg = accountId
+      ? `t.type = 'TRANSFER' AND t."accountId" = :accountId`
+      : `t.type = 'TRANSFER' AND t."accountId" IS NOT NULL`;
+    const inLeg = accountId
+      ? `t.type = 'TRANSFER' AND t."destinationAccountId" = :accountId`
+      : `t.type = 'TRANSFER' AND t."destinationAccountId" IS NOT NULL`;
+
     const qb = this.transactions
       .createQueryBuilder('t')
       .select('t.type', 'type')
       .addSelect('t.status', 'status')
       .addSelect('SUM(t.amount)', 'sum')
       .addSelect('COUNT(*)', 'count')
+      .addSelect(`SUM(t.amount) FILTER (WHERE ${inLeg})`, 'sumIn')
+      .addSelect(`COUNT(*) FILTER (WHERE ${inLeg})`, 'countIn')
+      .addSelect(`SUM(t.amount) FILTER (WHERE ${outLeg})`, 'sumOut')
+      .addSelect(`COUNT(*) FILTER (WHERE ${outLeg})`, 'countOut')
       .where('t.userId = :userId', { userId })
       .groupBy('t.type')
       .addGroupBy('t.status');
@@ -235,15 +270,20 @@ export class TransactionsService {
       qb.andWhere('t.competenceDate = :referenceMonth', { referenceMonth });
     }
     if (accountId) {
-      qb.andWhere('t.accountId = :accountId', { accountId });
+      // OS DOIS LADOS. Filtrar só por `accountId` contava apenas a perna
+      // de DÉBITO: transferência recebida some, e o crédito de uma venda
+      // de ativo — que tem `accountId` nulo e a conta no destino — some
+      // por inteiro. Não é o problema de produto cartesiano que o UNION
+      // ALL resolveu no saldo (aqui não há join para multiplicar linha
+      // nenhuma); é a mesma família de erro, olhar um lado de uma coisa
+      // que tem dois.
+      qb.andWhere(
+        '(t."accountId" = :accountId OR t."destinationAccountId" = :accountId)',
+        { accountId },
+      );
     }
 
-    const rows = await qb.getRawMany<{
-      type: TransactionKind;
-      status: TransactionStatus;
-      sum: string | null;
-      count: string;
-    }>();
+    const rows = await qb.getRawMany<SummaryRow>();
 
     const summary = new TransactionsSummary();
     summary.referenceMonth = referenceMonth;
@@ -256,6 +296,19 @@ export class TransactionsService {
     // entrou nem saiu do patrimônio, é o mesmo dinheiro mudando de conta.
     // Mesmo tratamento que CANCELED já tinha.
     summary.transfers = this.buildTotals(rows, TransactionKind.TRANSFER);
+    // A quebra por direção existe porque um total de transferências que
+    // mistura entrada e saída não significa nada: R$ 0 tanto pode ser
+    // "não houve movimento" quanto "entrou e saiu o mesmo valor".
+    summary.transfersIn = this.buildTotals(
+      rows,
+      TransactionKind.TRANSFER,
+      IN_LEG_COLUMNS,
+    );
+    summary.transfersOut = this.buildTotals(
+      rows,
+      TransactionKind.TRANSFER,
+      OUT_LEG_COLUMNS,
+    );
 
     summary.balance = new TransactionsSummaryBalance();
     summary.balance.pending = summary.income.pending.minus(
@@ -268,23 +321,19 @@ export class TransactionsService {
   }
 
   private buildTotals(
-    rows: Array<{
-      type: TransactionKind;
-      status: TransactionStatus;
-      sum: string | null;
-      count: string;
-    }>,
+    rows: SummaryRow[],
     type: TransactionKind,
+    columns: SummaryColumns = ROW_COLUMNS,
   ): TransactionsSummaryTotals {
     // Grupo ausente (nenhuma linha daquele tipo/status) é zero, nunca null:
     // a resposta tem sempre a mesma forma, com ou sem movimento no mês.
     const sumOf = (status: TransactionStatus): Decimal => {
       const row = rows.find((r) => r.type === type && r.status === status);
-      return new Decimal(row?.sum ?? 0);
+      return new Decimal(row?.[columns.sum] ?? 0);
     };
     const countOf = (status: TransactionStatus): number => {
       const row = rows.find((r) => r.type === type && r.status === status);
-      return Number(row?.count ?? 0);
+      return Number(row?.[columns.count] ?? 0);
     };
 
     const totals = new TransactionsSummaryTotals();

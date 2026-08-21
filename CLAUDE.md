@@ -44,10 +44,10 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-343 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+346 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; e 317 antes do 3c, que trouxe 26), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-343 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+346 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -387,7 +387,8 @@ transferência.
   transferência cai num grupo nulo que nenhum orçamento consulta. Não existe filtro para
   alguém esquecer de manter ao mexer nessas queries — e há teste nos dois lugares.
   Um bloco `transfers` novo aparece no summary, informativo e fora de `balance`, com o
-  mesmo tratamento que `canceled` já tinha.
+  mesmo tratamento que `canceled` já tinha, quebrado em `transfersIn`/`transfersOut`
+  (ver a correção de 21/08 logo abaixo).
 - **O saldo por conta junta contra uma relação derivada** (`MOVEMENTS`, um `UNION ALL`
   que espelha a transferência no destino como `TRANSFER_IN`). Dois `leftJoin` sobre
   `transactions` — um por origem, outro por destino — fariam produto cartesiano e
@@ -526,6 +527,25 @@ aparece só em `create` e `remove`. O aviso para quem for construí-lo está no 
 `OperationsService.writeCashMovement`, com os quatro casos que a edição precisa cobrir
 (valor, data, ganhou conta, perdeu conta) e a regra de que `cash-movement.util.ts` é a
 ÚNICA fonte do cálculo. Edição que não sincronize deixa o saldo errado EM SILÊNCIO.
+
+**Correção de 21/08/2026 — `GET /transactions/summary?accountId=` via um lado só.** O
+filtro por conta era `t.accountId = :accountId`, então o resumo contava apenas a perna de
+DÉBITO: transferência recebida sumia, e o crédito de uma venda de ativo — que tem
+`accountId` nulo e a conta no destino — sumia por inteiro. O saldo em `GET /accounts`
+sempre contou as duas pernas, então os dois endpoints discordavam sobre a mesma conta.
+
+**Não era o problema que o UNION ALL resolveu no saldo**, e a distinção importa para
+quem for mexer nisso: lá havia dois `leftJoin` capazes de multiplicar linhas por produto
+cartesiano; aqui não há join nenhum, e o filtro simplesmente olhava um lado de uma coisa
+que tem dois. Mesma família de erro, causas diferentes — a correção é o `OR` no filtro,
+não um UNION.
+
+Junto veio a quebra por direção (`transfersIn`/`transfersOut`), porque um total que
+mistura entrada e saída não significa nada: R$ 0 tanto pode ser "não houve movimento"
+quanto "entrou e saiu o mesmo valor". Filtrando por conta,
+`transfersIn + transfersOut = transfers` (o CHECK impede a mesma conta nos dois lados);
+SEM filtro, a soma das duas é MAIOR que `transfers`, porque uma transferência entre
+contas aparece nas duas pontas — que é o que se quer ver num resumo geral.
 
 **Bug latente corrigido junto**, do Bloco 3b: `AccountsService` contava lançamentos só
 por `accountId`, então uma conta que fosse apenas DESTINO de transferências passava
