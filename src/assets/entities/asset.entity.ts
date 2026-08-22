@@ -46,6 +46,14 @@ export class Asset {
   @Column({ type: 'char', length: 3 })
   currency: string;
 
+  /**
+   * Lote de importação que criou este registro, ou null se foi cadastrado
+   * à mão. É o que permite desfazer uma importação inteira — inclusive os
+   * cadastros que ela inventou a partir de um mapeamento errado.
+   */
+  @Column({ type: 'uuid', nullable: true })
+  importBatchId: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

@@ -37,6 +37,7 @@ carteiras (6b, removidas), auditoria (6c, removida), consistência de
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
+**Bloco 3d (22/08/2026): importação do CSV de negociação da B3.**
 **Bloco 3c (21/08/2026): a ponte entre caixa e investimento** — compra debita a conta,
 venda credita, por uma TRANSFER vinculada à operação. **Bloco 3 (20/08/2026): contas de
 caixa com saldo.** O fluxo passou a ter onde o
@@ -44,10 +45,10 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-346 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
-antes do 3b, que trouxe 21; e 317 antes do 3c, que trouxe 26), **mais 17 testes de
+382 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; e 346 antes do 3d, que trouxe 36), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-346 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+382 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -89,7 +90,8 @@ saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema do Neon em dia: 18 de 18 migrations aplicadas, as três últimas sendo
+Schema do Neon em dia: 19 de 19 migrations aplicadas, a última sendo
+`Phase7dImports1787300000000` (Bloco 3d) e as três anteriores sendo
 `Phase7aAccounts1787270000000` (Bloco 3), `Phase7bTransfers1787280000000` (Bloco 3b) e
 `Phase7cInvestmentCashBridge1787290000000` (Bloco 3c), e antes delas os quatro drops do
 Bloco 1 —
@@ -552,6 +554,73 @@ por `accountId`, então uma conta que fosse apenas DESTINO de transferências pa
 como "sem movimento" e podia ser excluída, deixando a linha apontando para uma conta que
 o TypeORM não devolve mais. Agora conta os dois lados (`countMovements`).
 
+## Importação de operações — Bloco 3d (22/08/2026)
+
+Cadastrar um ano de operações à mão é o momento em que projetos pessoais de finanças
+morrem, e era o único obstáculo até o primeiro uso real. Sem histórico COMPLETO o preço
+médio sai errado, o replay do ledger fica truncado e a apuração do ano não serve para
+declarar nada — não há meio-termo.
+
+Escopo estreito de propósito: **só o CSV do relatório de negociação da B3**. Nota de
+corretagem é PDF com layout por corretora, e vira um projeto próprio de parsing.
+
+- **O formato NÃO é assumido.** A B3 publica mais de um relatório (Negociação e
+  Movimentação têm colunas diferentes), o export às vezes vem em xlsx e o layout muda
+  sem aviso. A detecção por apelidos de cabeçalho apenas PROPÕE um mapeamento; o preview
+  mostra qual foi e aceita `columnMapping` sobrescrevendo coluna a coluna. Quando não
+  identifica o essencial, responde 400 **devolvendo os cabeçalhos do arquivo** em vez de
+  adivinhar — mapeamento chutado produziria um ledger inteiro errado com aparência de
+  correto.
+- **Parser de CSV escrito à mão** (~50 linhas, com testes): trata `;` ou `,`, BOM do
+  Excel, aspas escapadas, CRLF, número pt-BR (`1.234,56`, que `Number()` leria como
+  1.234) e data `DD/MM/AAAA`. Zero dependência nova — com o histórico de deploys
+  derrubados pelo lock, um `npm install` para ler CSV não se paga.
+- **DUAS ausências no arquivo viram aviso obrigatório**, e o `confirm` exige
+  `acknowledgedWarnings: true` (aviso que não bloqueia é decoração): (1) **eventos
+  corporativos** não vêm, e desdobramento, grupamento e bonificação MUDAM o preço médio;
+  (2) **corretagem também não vem** — está na nota —, então todo lote nasce com preço
+  médio levemente SUBESTIMADO. A segunda apareceu ao ler o formato e é da mesma família
+  da primeira: erro pequeno, silencioso e cumulativo.
+- **Conferência de posição no preview**: quantidade e preço médio resultantes por par,
+  pelo MESMO `calculatePosition` do portfólio (não uma soma paralela que poderia
+  divergir da que vale), para comparar com o extrato da corretora antes de confirmar.
+  **Divergência ali é o sinal de que falta um evento corporativo.** Verificado no
+  ambiente local: a posição do portfólio depois do import bate dígito a dígito com a
+  prévia (PETR4 57 @ 34,91308411).
+- **Mercado fracionário unificado**: `PETR4F` vira `PETR4`, porque é o mesmo ativo para
+  custódia e preço médio e separá-los partiria a posição. Só acontece quando a coluna
+  `Mercado` diz "Fracionário" — cortar a última letra por conta própria transformaria um
+  ticker legítimo em outro. Sem essa coluna mapeada, não mexe e AVISA.
+- **Ativos e corretoras são criados automaticamente, mas nunca em silêncio**: o preview
+  lista o que será criado. A **classe do ativo é PROPOSTA** por heurístico de ticker
+  (final 32–35 → BDR) e vem editável, porque **classe dirige regra fiscal** (BDR não tem
+  a isenção de R$ 20 mil) e chutá-la em silêncio invalidaria a apuração do ano.
+  Corretora casa por nome ignorando caixa, e `custodianIds` mapeia o nome do arquivo
+  para uma já cadastrada.
+- **Importação NÃO movimenta caixa**, e `cashAccountId` é recusado com 400. A razão é
+  mais forte que "o histórico é anterior ao saldo inicial": o `initialBalance` da conta
+  **já embute** o efeito dessas compras e vendas, então debitá-las de novo tiraria o
+  mesmo dinheiro duas vezes.
+- **O mesmo arquivo duas vezes tem duas defesas, porque uma não basta**: `fileHash`
+  (sha256) unique entre lotes ativos recusa o arquivo idêntico; e o **dedup por linha**,
+  que é o que importa na prática, casa por (par, tipo, data, quantidade, preço)
+  **contando multiplicidade** — dois exports com período sobreposto são arquivos
+  diferentes com negócios repetidos, e dois negócios idênticos no mesmo dia são dois
+  negócios de verdade, que colapsar perderia.
+- **`importBatchId` em operações, ativos E corretoras.** Não é só nas operações porque
+  mapeamento errado inventa cadastro (o valor "34,90" virando ticker), e desfazer
+  precisa limpar isso — senão a primeira tentativa errada deixaria lixo permanente no
+  catálogo. `DELETE /imports/:id` remove tudo numa transação, preserva o cadastro que
+  passou a ser usado à mão, e **libera o arquivo** para nova tentativa (a unique é
+  parcial em `undoneAt IS NULL`).
+- **Desfazer RECUSA com 409 se deixar venda sem custódia** — o caso real de importar o
+  histórico, lançar uma venda à mão em cima dele e depois desfazer o lote. Sem a
+  checagem, `calculatePosition` passaria a estourar em TODA leitura de portfólio e de
+  apuração, com a causa três passos atrás.
+- Fluxo em duas fases **stateless**: o arquivo é reenviado no `confirm` com o `fileHash`
+  do preview, que é o que amarra o lote confirmado ao que foi conferido na tela. Sem
+  rascunho no banco e sem estado no processo.
+
 ## Próximo passo
 
 **Ajustar o `aloca-web` às contas, cadastrar a carteira REAL, e fechar as lacunas que o
@@ -593,6 +662,7 @@ contra ela que o front é validado a cada feature.
 src/
 ├── auth/            # JWT, refresh token, guards
 ├── users/           # cadastro, perfil
+├── imports/         # importação de operações (CSV de negociação da B3)
 ├── transactions/    # fluxo de caixa, parcelas, recorrências
 ├── accounts/        # contas de caixa (onde o dinheiro está) e saldo derivado
 ├── budgets/         # orçamento por categoria
@@ -651,6 +721,9 @@ src/
   MESMA transação de banco da operação. Essa linha pertence à operação: nunca alterá-la
   ou removê-la fora do `OperationsService`, e nunca deixar os dois lados em commits
   separados.
+- Importação de operações NUNCA movimenta caixa e NUNCA importa evento corporativo. Os
+  dois avisos são obrigatórios na tela e o confirm exige que tenham sido lidos: sem
+  evento corporativo o preço médio sai errado com aparência de correto.
 - O valor do movimento de caixa é o financeiro efetivo (com taxas somadas na compra e
   subtraídas na venda), NUNCA a base de custo da posição. São dois números com
   significados diferentes, e confundi-los erra o saldo por pouco e para sempre.
@@ -769,7 +842,7 @@ de deixar a janela aberta.
 contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
 dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
 `reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
-lista as 18 migrations aplicadas a partir do build.
+lista as 19 migrations aplicadas a partir do build.
 
 ### Variáveis de ambiente (todas obrigatórias, salvo indicação)
 
@@ -874,8 +947,8 @@ conferido no dia e de novo em 20/08/2026.
 Não é para reabrir sem decisão: expor a superfície da API é ato deliberado, e o
 default fechado existe para que continue sendo.
 
-Estado do schema em produção (Neon): 18 migrations aplicadas, a última sendo
-`Phase7cInvestmentCashBridge1787290000000` (Bloco 3c). Conferir com
+Estado do schema em produção (Neon): 19 migrations aplicadas, a última sendo
+`Phase7dImports1787300000000` (Bloco 3d). Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer

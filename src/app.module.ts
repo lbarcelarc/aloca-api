@@ -12,6 +12,7 @@ import { BudgetsModule } from './budgets/budgets.module';
 import { AssetsModule } from './assets/assets.module';
 import { CustodiansModule } from './custodians/custodians.module';
 import { OperationsModule } from './operations/operations.module';
+import { ImportsModule } from './imports/imports.module';
 import { PortfolioModule } from './portfolio/portfolio.module';
 import { FixedIncomeModule } from './fixed-income/fixed-income.module';
 import { TaxModule } from './tax/tax.module';
@@ -35,6 +36,7 @@ import { MarketDataModule } from './market-data/market-data.module';
     AssetsModule,
     CustodiansModule,
     OperationsModule,
+    ImportsModule,
     PortfolioModule,
     FixedIncomeModule,
     TaxModule,

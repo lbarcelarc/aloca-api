@@ -127,6 +127,14 @@ export class Operation {
   @Column({ type: 'varchar', length: 500, nullable: true })
   notes: string | null;
 
+  /**
+   * Lote de importação que criou este registro, ou null se foi cadastrado
+   * à mão. É o que permite desfazer uma importação inteira — inclusive os
+   * cadastros que ela inventou a partir de um mapeamento errado.
+   */
+  @Column({ type: 'uuid', nullable: true })
+  importBatchId: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
