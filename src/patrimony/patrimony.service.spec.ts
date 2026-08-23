@@ -3,6 +3,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import Decimal from 'decimal.js';
 import { PatrimonyService } from './patrimony.service';
 import { AssetClass } from '../assets/entities/asset.entity';
+import { Operation } from '../operations/entities/operation.entity';
 import {
   FixedIncomeApplication,
   FixedIncomeIndexType,
@@ -41,13 +42,40 @@ function position(partial: Partial<PortfolioPosition>): PortfolioPosition {
 
 describe('PatrimonyService', () => {
   let service: PatrimonyService;
-  let fixedIncomeRepo: { find: jest.Mock };
+  let fixedIncomeRepo: {
+    find: jest.Mock;
+    findOne: jest.Mock;
+    createQueryBuilder: jest.Mock;
+  };
+  let operationsRepo: {
+    find: jest.Mock;
+    findOne: jest.Mock;
+    createQueryBuilder: jest.Mock;
+  };
+  let assetsRepo: { find: jest.Mock };
   let portfolioService: { listPositions: jest.Mock };
+
+  /** Query builder encadeável que devolve `rows`. */
+  const stubQueryBuilder = (rows: unknown[] = []) => ({
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    getMany: jest.fn().mockResolvedValue(rows),
+  });
 
   const userId = 'user-1';
 
   beforeEach(async () => {
-    fixedIncomeRepo = { find: jest.fn().mockResolvedValue([]) };
+    fixedIncomeRepo = {
+      find: jest.fn().mockResolvedValue([]),
+      findOne: jest.fn().mockResolvedValue(null),
+      createQueryBuilder: jest.fn(() => stubQueryBuilder()),
+    };
+    operationsRepo = {
+      find: jest.fn().mockResolvedValue([]),
+      findOne: jest.fn().mockResolvedValue(null),
+      createQueryBuilder: jest.fn(() => stubQueryBuilder()),
+    };
+    assetsRepo = { find: jest.fn().mockResolvedValue([]) };
     portfolioService = { listPositions: jest.fn().mockResolvedValue([]) };
 
     const moduleRef = await Test.createTestingModule({
@@ -57,6 +85,8 @@ describe('PatrimonyService', () => {
           provide: getRepositoryToken(FixedIncomeApplication),
           useValue: fixedIncomeRepo,
         },
+        { provide: getRepositoryToken(Operation), useValue: operationsRepo },
+        { provide: getRepositoryToken(Asset), useValue: assetsRepo },
         { provide: PortfolioService, useValue: portfolioService },
       ],
     }).compile();

@@ -37,7 +37,8 @@ carteiras (6b, removidas), auditoria (6c, removida), consistência de
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
-**Bloco 3d (22/08/2026): importação do CSV de negociação da B3.**
+**Bloco 3e (23/08/2026): snapshot mensal de patrimônio, com `basis` desde a primeira
+linha.** **Bloco 3d (22/08/2026): importação do CSV de negociação da B3.**
 **Bloco 3c (21/08/2026): a ponte entre caixa e investimento** — compra debita a conta,
 venda credita, por uma TRANSFER vinculada à operação. **Bloco 3 (20/08/2026): contas de
 caixa com saldo.** O fluxo passou a ter onde o
@@ -45,12 +46,12 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-408 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+426 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
-tamanho, que trouxeram 20; e 402 antes da correção das despesas de venda na apuração,
-que trouxe 6), **mais 17 testes de
+tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
+e 408 antes do snapshot mensal, que trouxe 18), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-408 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+426 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -92,7 +93,8 @@ saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema do Neon em dia: 19 de 19 migrations aplicadas, a última sendo
+Schema do Neon em dia: 20 de 20 migrations aplicadas, a última sendo
+`Phase7ePatrimonySnapshots1787310000000` (Bloco 3e), antes dela
 `Phase7dImports1787300000000` (Bloco 3d) e as três anteriores sendo
 `Phase7aAccounts1787270000000` (Bloco 3), `Phase7bTransfers1787280000000` (Bloco 3b) e
 `Phase7cInvestmentCashBridge1787290000000` (Bloco 3c), e antes delas os quatro drops do
@@ -651,6 +653,57 @@ corretagem é PDF com layout por corretora, e vira um projeto próprio de parsin
   do preview, que é o que amarra o lote confirmado ao que foi conferido na tela. Sem
   rascunho no banco e sem estado no processo.
 
+## Snapshot mensal de patrimônio — Bloco 3e (23/08/2026)
+
+O app tinha FOTO, não filme: toda tela mostra o estado de agora, e a pergunta que se faz
+todo mês é "estou melhorando". Guardar é barato.
+
+- **`basis` (COST | MARKET) nasce com os dois valores**, mesmo sem cotação no sistema, e
+  `MARKET` é recusado com 400 explicando por quê. A razão é que não há conserto
+  retroativo: no dia em que o market-data existir, uma série sem esse campo passaria a
+  misturar "quanto custou" com "quanto vale" e ninguém saberia dizer qual ponto é qual.
+- **O rótulo VIAJA COM O DADO.** Todo ponto sai com `answers` ("Quanto eu aportei ao
+  longo do tempo") e `doesNotAnswer` ("Quanto meu patrimônio rendeu — isso exige preço de
+  mercado"). No payload, não na documentação: assim não dá para desenhar o gráfico sem
+  ter em mãos a pergunta que ele responde. Patrimônio a custo e patrimônio a mercado são
+  perguntas diferentes, as duas úteis.
+- **DATA DE CORTE, não "estado de agora".** O valor é calculado até o ÚLTIMO DIA do mês
+  de referência. Sem isso, rodar o disparo no dia 5 gravaria o mês anterior com as
+  operações dos dias 1 a 5 dentro — e como o serviço hiberna no free tier, não existe a
+  opção de capturar à meia-noite da virada. Verificado com dado real: julho fechou em
+  3.600 com uma compra de 99.000 lançada em agosto, que ficou de fora.
+- **`getCostCompositionAt` NÃO é `getCompositionByClass`.** Além do corte, a renda fixa
+  entra pelo **principal**, não pelo valor com juros: `COST` responde "quanto aportei", e
+  juros acumulados são rendimento, não aporte. **Achado incômodo registrado**: o
+  `getCurrentTotal` de hoje (e portanto o dashboard) soma posições a custo COM renda fixa
+  a valor corrente — um número MISTO, que não é nem uma coisa nem outra. A série a custo
+  vai divergir do dashboard, e a divergência é do dashboard. Não foi mexido aqui porque
+  mudaria contrato de rota existente.
+- **As quatro classes todo mês, zeros inclusive.** Classe zerada é uma linha com `0`, não
+  ausência de linha: num gráfico, ausência vira lacuna interpolada e esconde justamente a
+  queda que se quer ver. Série sem buraco por construção.
+- **A série a custo é RECONSTRUÍVEL, e isso derruba o problema do gatilho.** O ledger tem
+  todas as datas, então o patrimônio a custo numa data passada é função dele — o que é
+  irreconstruível é o MARKET. Consequências: `POST /patrimony/snapshots/backfill` gera a
+  série inteira desde a primeira movimentação (serve para ter o histórico logo depois de
+  importar), e **o disparo mensal NÃO precisa ser confiável** — se o cron externo falhar
+  três meses, o backfill recompõe. O gatilho é conveniência, não integridade.
+- **Idempotência com comportamento por NATUREZA do dado**: gravar duas vezes nunca
+  duplica o ponto (unique em `userId, referenceMonth, basis, assetClass`). Em `COST` o
+  valor é RECALCULADO a partir do ledger, porque o passado muda (import retroativo,
+  evento corporativo lançado depois) e um snapshot congelado passaria a discordar do
+  próprio sistema; a resposta diz `recalculated` e o `previousTotal`. `MARKET`, quando
+  existir, será imutável: preço de uma data passada não é reproduzível, e recalcular
+  seria inventar número com cara de histórico.
+- **Mês corrente é recusado**: mês em aberto muda a cada operação, e a série existe para
+  ter pontos estáveis.
+- **Aviso de meses obsoletos.** Uma operação retroativa entra na base de custo de TODOS
+  os meses seguintes, não só do dela. Regravar só o mês alvo conserta um ponto e deixa os
+  posteriores mentindo, com o gráfico desenhando normalmente — divergência silenciosa
+  entre pontos da mesma série. Quando isso acontece, a resposta traz
+  `staleMonthsWarning` apontando o backfill. Não regrava sozinho porque o backfill
+  percorre todos os meses e é decisão de quem chama.
+
 ## Próximo passo
 
 **Ajustar o `aloca-web` às contas, cadastrar a carteira REAL, e fechar as lacunas que o
@@ -700,6 +753,7 @@ src/
 ├── operations/      # compra/venda, eventos corporativos
 ├── portfolio/        # preço médio, custódia, rentabilidade
 ├── tax/              # apuração de IR — módulo mais delicado do projeto
+├── patrimony/         # patrimônio consolidado + snapshot mensal da série
 ├── projection/        # juros compostos
 ├── dashboard/         # agregador da tela Início — ÚNICA exceção à organização por
                       domínio, explicada no docblock de dashboard.module.ts
@@ -886,7 +940,7 @@ de deixar a janela aberta.
 contra `src/`, mas produção usa `migration:run:prod` → `typeorm -d
 dist/common/database/data-source.js`, que depende só de `typeorm`, `pg`, `dotenv` e
 `reflect-metadata` — todos em `dependencies`. Validado: `npm run migration:show:prod`
-lista as 19 migrations aplicadas a partir do build.
+lista as 20 migrations aplicadas a partir do build.
 
 ### Variáveis de ambiente (todas obrigatórias, salvo indicação)
 
@@ -991,8 +1045,8 @@ conferido no dia e de novo em 20/08/2026.
 Não é para reabrir sem decisão: expor a superfície da API é ato deliberado, e o
 default fechado existe para que continue sendo.
 
-Estado do schema em produção (Neon): 19 migrations aplicadas, a última sendo
-`Phase7dImports1787300000000` (Bloco 3d). Conferir com
+Estado do schema em produção (Neon): 20 migrations aplicadas, a última sendo
+`Phase7ePatrimonySnapshots1787310000000` (Bloco 3e). Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
 ## Não fazer

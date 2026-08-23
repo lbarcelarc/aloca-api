@@ -9,6 +9,11 @@ import {
 } from '../fixed-income/entities/fixed-income-application.entity';
 import { calculateRedemption } from '../fixed-income/utils/redemption-calculator.util';
 import { PortfolioService } from '../portfolio/portfolio.service';
+import { Operation } from '../operations/entities/operation.entity';
+import { Asset } from '../assets/entities/asset.entity';
+import { calculatePosition } from '../operations/utils/position-calculator.util';
+
+export type CompositionAtDate = Record<AssetClass, Decimal>;
 
 export interface CompositionEntry {
   assetClass: AssetClass;
@@ -26,8 +31,113 @@ export class PatrimonyService {
   constructor(
     @InjectRepository(FixedIncomeApplication)
     private readonly fixedIncomeApplications: Repository<FixedIncomeApplication>,
+    @InjectRepository(Operation)
+    private readonly operations: Repository<Operation>,
+    @InjectRepository(Asset)
+    private readonly assets: Repository<Asset>,
     private readonly portfolioService: PortfolioService,
   ) {}
+
+  /**
+   * Composição por classe A CUSTO DE AQUISIÇÃO, com DATA DE CORTE.
+   *
+   * É o cálculo do snapshot mensal, e ele NÃO é o mesmo de
+   * `getCompositionByClass`. Duas diferenças, ambas deliberadas:
+   *
+   * 1. **Tem corte.** Considera só operações até `date` e aplicações
+   *    ainda não resgatadas naquela data. Sem isso, gravar o snapshot de
+   *    julho no dia 5 de agosto incluiria as compras de agosto.
+   * 2. **Renda fixa entra pelo PRINCIPAL**, e não pelo valor com juros
+   *    acumulados. `basis = COST` responde "quanto eu aportei", e juros
+   *    acumulados são rendimento, não aporte. (O
+   *    `getCompositionByClass` de hoje soma posições a custo COM renda
+   *    fixa a valor corrente — um número misto, que é o que o dashboard
+   *    mostra. A série a custo vai divergir dele, e a divergência é do
+   *    dashboard.)
+   *
+   * Devolve as QUATRO classes sempre, zeros inclusive: classe zerada tem
+   * que virar uma linha com 0, senão o gráfico interpola por cima da
+   * queda.
+   */
+  async getCostCompositionAt(
+    userId: string,
+    date: string,
+  ): Promise<CompositionAtDate> {
+    const composition = {
+      [AssetClass.ACAO]: new Decimal(0),
+      [AssetClass.BDR]: new Decimal(0),
+      [AssetClass.CRIPTO]: new Decimal(0),
+      [AssetClass.RENDA_FIXA]: new Decimal(0),
+    };
+
+    const [operations, assets, applications] = await Promise.all([
+      this.operations
+        .createQueryBuilder('o')
+        .where('o.userId = :userId', { userId })
+        .andWhere('o.operationDate <= :date', { date })
+        .getMany(),
+      this.assets.find({ where: { userId } }),
+      this.fixedIncomeApplications
+        .createQueryBuilder('a')
+        .where('a.userId = :userId', { userId })
+        .andWhere('a.applicationDate <= :date', { date })
+        // Resgatada DEPOIS do corte ainda estava na carteira naquele dia.
+        .andWhere('(a.redemptionDate IS NULL OR a.redemptionDate > :date)', {
+          date,
+        })
+        .getMany(),
+    ]);
+
+    const classByAsset = new Map(assets.map((a) => [a.id, a.class]));
+
+    // Replay por par (ativo, custodiante), como o portfólio faz: preço
+    // médio e custódia são fatos do par, e somar por cima disso é o que
+    // dá o custo total da classe.
+    const byPair = new Map<string, Operation[]>();
+    for (const op of operations) {
+      const key = `${op.assetId}|${op.custodianId}`;
+      byPair.set(key, [...(byPair.get(key) ?? []), op]);
+    }
+
+    for (const [key, ops] of byPair) {
+      const assetId = key.split('|')[0];
+      const assetClass = classByAsset.get(assetId);
+      if (!assetClass) continue;
+      const position = calculatePosition(ops);
+      composition[assetClass] = composition[assetClass].plus(
+        position.totalCost,
+      );
+    }
+
+    for (const application of applications) {
+      composition[AssetClass.RENDA_FIXA] = composition[
+        AssetClass.RENDA_FIXA
+      ].plus(application.principal);
+    }
+
+    return composition;
+  }
+
+  /** Data da primeira movimentação do usuário, ou null se não houver. */
+  async getFirstMovementDate(userId: string): Promise<string | null> {
+    const [firstOperation, firstApplication] = await Promise.all([
+      this.operations.findOne({
+        where: { userId },
+        order: { operationDate: 'ASC' },
+      }),
+      this.fixedIncomeApplications.findOne({
+        where: { userId },
+        order: { applicationDate: 'ASC' },
+      }),
+    ]);
+
+    const dates = [
+      firstOperation?.operationDate,
+      firstApplication?.applicationDate,
+    ].filter((date): date is string => Boolean(date));
+
+    return dates.length === 0 ? null : dates.sort()[0];
+  }
 
   /** Soma "a mercado-modelo" (calculateRedemption com data de hoje, sem persistir) de todas as aplicações ATIVAS. */
   async getFixedIncomeCurrentValue(userId: string): Promise<Decimal> {
