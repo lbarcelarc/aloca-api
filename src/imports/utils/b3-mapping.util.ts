@@ -14,7 +14,8 @@ export type B3Field =
   | 'quantity'
   | 'unitPrice'
   | 'institution'
-  | 'market';
+  | 'market'
+  | 'fees';
 
 export type ColumnMapping = Partial<Record<B3Field, string>>;
 
@@ -61,6 +62,11 @@ const HEADER_ALIASES: Record<B3Field, string[]> = {
   unitPrice: ['preco', 'preco unitario', 'preco medio', 'valor unitario'],
   institution: ['instituicao', 'corretora', 'participante'],
   market: ['mercado', 'tipo de mercado'],
+  // Não existe no relatório da B3 (as taxas estão na NOTA), mas existe em
+  // export de corretora. Quando a coluna vem, ela é a fonte e o rateio por
+  // nota é recusado — duas fontes de taxa no mesmo import somariam duas
+  // vezes.
+  fees: ['taxas', 'corretagem', 'custos', 'taxa', 'despesas'],
 };
 
 /** Sem acento, sem caixa, sem espaço duplo — o cabeçalho vem inconsistente. */

@@ -45,10 +45,11 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-382 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
-antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; e 346 antes do 3d, que trouxe 36), **mais 17 testes de
+402 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
+tamanho, que trouxeram 20), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-382 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+402 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -575,12 +576,29 @@ corretagem é PDF com layout por corretora, e vira um projeto próprio de parsin
   Excel, aspas escapadas, CRLF, número pt-BR (`1.234,56`, que `Number()` leria como
   1.234) e data `DD/MM/AAAA`. Zero dependência nova — com o histórico de deploys
   derrubados pelo lock, um `npm install` para ler CSV não se paga.
+- **TAXAS: informadas por NOTA, rateadas proporcionalmente** (`noteCosts`, um item por
+  dia + corretora). A corretagem não está no CSV porque **está na nota**, e a nota é por
+  pregão, com um total só cobrindo todos os negócios do dia: **a taxa individual de cada
+  negócio não existe em lugar nenhum, nem na nota**. Distribuir é a única forma possível,
+  inclusive para quem faz à mão. O rateio é proporcional ao VALOR FINANCEIRO (a maior
+  parte do custo já é proporcional ao volume por natureza — emolumentos e liquidação são
+  percentuais; dividir igualmente cobraria o mesmo de um negócio de R$ 100 e de um de
+  R$ 10.000), com o RESÍDUO no último, mesmo desenho de `splitInstallments`: a soma das
+  partes tem que ser exatamente o total da nota, senão sobra ou falta centavo na base de
+  cálculo do IR. A parte de cada negócio aparece no preview em `trades[].fees` **e já
+  está dentro do preço médio conferido** — se a conferência ignorasse as taxas, o número
+  conferido não seria o número gravado. Existe também uma coluna `fees` mapeável, para
+  quando a fonte trouxer taxa por linha; as duas juntas são RECUSADAS, porque somariam a
+  taxa duas vezes. Nota que não casa com negócio nenhum é ERRO, não aviso: é quase sempre
+  data ou corretora digitada errado, e passar batido deixaria o custo daquele pregão de
+  fora sem ninguém notar.
 - **DUAS ausências no arquivo viram aviso obrigatório**, e o `confirm` exige
   `acknowledgedWarnings: true` (aviso que não bloqueia é decoração): (1) **eventos
   corporativos** não vêm, e desdobramento, grupamento e bonificação MUDAM o preço médio;
-  (2) **corretagem também não vem** — está na nota —, então todo lote nasce com preço
-  médio levemente SUBESTIMADO. A segunda apareceu ao ler o formato e é da mesma família
-  da primeira: erro pequeno, silencioso e cumulativo.
+  (2) **corretagem também não vem** — está na nota. O segundo aviso é CONDICIONAL desde
+  que `noteCosts` existe: só aparece quando sobra negócio sem taxa, e diz quantos são.
+  Repetir "as taxas não vêm no arquivo" para quem acabou de informar as notas treinaria a
+  ignorar o aviso.
 - **Conferência de posição no preview**: quantidade e preço médio resultantes por par,
   pelo MESMO `calculatePosition` do portfólio (não uma soma paralela que poderia
   divergir da que vale), para comparar com o extrato da corretora antes de confirmar.
@@ -617,6 +635,17 @@ corretagem é PDF com layout por corretora, e vira um projeto próprio de parsin
   histórico, lançar uma venda à mão em cima dele e depois desfazer o lote. Sem a
   checagem, `calculatePosition` passaria a estourar em TODA leitura de portfólio e de
   apuração, com a causa três passos atrás.
+- **LIMITES DE TAMANHO** (o multer bufferiza o arquivo inteiro em memória e o parser
+  materializa todas as linhas; sem teto, um arquivo grande derruba o serviço no free
+  tier, e não só a importação): **2 MB** por arquivo (~20 mil negócios da B3, mais que
+  uma década de investidor pessoal, e ~20 MB de string e objetos depois do parse),
+  **10.000 linhas** (o teto de bytes não protege de um arquivo patológico com linhas
+  minúsculas), **500 negócios e 100 rejeições ecoados na resposta** — quem chamou já tem
+  o arquivo, e o pior caso é justamente o mapeamento errado, em que TODA linha é
+  rejeitada. Os dois últimos vêm com a contagem total e um sinalizador de truncado:
+  número escondido é pior que número grande. O estouro vira **413 com a mensagem que diz
+  o limite e a saída** — o `@nestjs/platform-express` já traduz o `LIMIT_FILE_SIZE` do
+  multer, mas com "File too large", que está certo e não ajuda ninguém.
 - Fluxo em duas fases **stateless**: o arquivo é reenviado no `confirm` com o `fileHash`
   do preview, que é o que amarra o lote confirmado ao que foi conferido na tela. Sem
   rascunho no banco e sem estado no processo.
@@ -721,6 +750,9 @@ src/
   MESMA transação de banco da operação. Essa linha pertence à operação: nunca alterá-la
   ou removê-la fora do `OperationsService`, e nunca deixar os dois lados em commits
   separados.
+- Importar sem informar as taxas (`noteCosts`) deixa o preço médio ABAIXO do real, e
+  preço médio errado é imposto errado. Se as notas não estiverem à mão na hora, o certo é
+  não confirmar o lote — ou desfazê-lo e reimportar com elas.
 - Importação de operações NUNCA movimenta caixa e NUNCA importa evento corporativo. Os
   dois avisos são obrigatórios na tela e o confirm exige que tenham sido lidos: sem
   evento corporativo o preço médio sai errado com aparência de correto.

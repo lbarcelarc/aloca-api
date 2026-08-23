@@ -31,14 +31,20 @@ import {
   parseBrazilianNumber,
   parseSide,
 } from './utils/b3-mapping.util';
-import { ConfirmImportDto, PreviewImportDto } from './dto/import-b3.dto';
+import {
+  ConfirmImportDto,
+  NoteCostDto,
+  PreviewImportDto,
+} from './dto/import-b3.dto';
 import { ImportPositionPreview } from './dto/import-b3.dto';
 import {
   ImportPreview,
   ImportResult,
+  NoteCostSummary,
   ParsedTrade,
   RejectedRow,
 } from './imports.types';
+import { allocateByValue, noteKey } from './utils/note-costs.util';
 
 export interface UploadedCsv {
   originalname: string;
@@ -60,17 +66,36 @@ export interface UploadedCsv {
  * silencioso e cumulativo — a mesma classe que a ponte de caixa evitou ao
  * usar o valor financeiro efetivo em vez de quantidade × preço.
  */
-export const IMPORT_WARNINGS = [
+/**
+ * LIMITES DE TAMANHO. O multer bufferiza o arquivo inteiro em memória e o
+ * parser materializa todas as linhas: sem teto, um arquivo grande derruba
+ * o serviço no free tier do Render (512 MB), e não só a importação.
+ *
+ * - 2 MB: uma linha do relatório da B3 tem ~100 bytes, então isto são
+ *   ~20 mil negócios — mais que uma década de investidor pessoal. Com o
+ *   parse, 2 MB viram algo como 20 MB de string e objetos em JS, que cabe
+ *   folgado.
+ * - 10.000 linhas: o teto de bytes não protege de um arquivo patológico
+ *   com muitas linhas minúsculas.
+ * - 500 negócios e 100 rejeições ecoados na RESPOSTA: quem chamou já tem
+ *   o arquivo; o que a resposta precisa carregar é a conferência e os
+ *   problemas. O pior caso é justamente o mapeamento errado, em que TODA
+ *   linha é rejeitada. Os dois vêm com a contagem total e um sinalizador
+ *   de truncado — número escondido é pior que número grande.
+ */
+export const MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_ROWS = 10_000;
+export const MAX_ECHOED_TRADES = 500;
+export const MAX_ECHOED_REJECTED = 100;
+
+export const CORPORATE_EVENTS_WARNING =
   'EVENTOS CORPORATIVOS NÃO SÃO IMPORTADOS. O relatório de negociação da B3 ' +
-    'lista apenas compras e vendas. Desdobramento, grupamento e bonificação ' +
-    'alteram o preço médio e precisam ser lançados à mão em /operations. Se a ' +
-    'posição conferida abaixo divergir do extrato da corretora, é ' +
-    'provavelmente isso que está faltando.',
-  'CORRETAGEM E TAXAS NÃO VÊM NO ARQUIVO. Elas estão na nota de corretagem, ' +
-    'que não é importada. As operações nascem sem taxa, então o preço médio ' +
-    'fica levemente ABAIXO do real. Corrija na operação quando o valor exato ' +
-    'importar (apuração de IR).',
-];
+  'lista apenas compras e vendas. Desdobramento, grupamento e bonificação ' +
+  'alteram o preço médio e precisam ser lançados à mão em /operations. Se a ' +
+  'posição conferida abaixo divergir do extrato da corretora, é ' +
+  'provavelmente isso que está faltando.';
+
+export const IMPORT_WARNINGS = [CORPORATE_EVENTS_WARNING];
 
 @Injectable()
 export class ImportsService {
@@ -104,7 +129,9 @@ export class ImportsService {
       );
     }
 
+    const noteCosts = this.applyNoteCosts(trades, mapping, dto.noteCosts ?? []);
     const plan = await this.buildPlan(userId, trades, dto);
+    const withoutFees = trades.filter((trade) => trade.fees === null).length;
 
     return {
       fileName: file.originalname,
@@ -114,12 +141,22 @@ export class ImportsService {
       rowCount: table.rows.length,
       importable: plan.toCreate.length,
       duplicates: plan.duplicates,
-      rejected,
+      rejected: rejected.slice(0, MAX_ECHOED_REJECTED),
+      rejectedCount: rejected.length,
+      rejectedTruncated: rejected.length > MAX_ECHOED_REJECTED,
+      noteCosts,
+      tradesWithoutFees: withoutFees,
       newAssets: plan.newAssets,
       newCustodians: plan.newCustodians,
       positions: plan.positions,
-      warnings: this.warningsFor(mapping, fractionalSeen),
-      trades,
+      warnings: this.warningsFor(
+        mapping,
+        fractionalSeen,
+        withoutFees,
+        trades.length,
+      ),
+      trades: trades.slice(0, MAX_ECHOED_TRADES),
+      tradesTruncated: trades.length > MAX_ECHOED_TRADES,
     };
   }
 
@@ -162,7 +199,9 @@ export class ImportsService {
       );
     }
 
+    const noteCosts = this.applyNoteCosts(trades, mapping, dto.noteCosts ?? []);
     const plan = await this.buildPlan(userId, trades, dto);
+    const withoutFees = trades.filter((trade) => trade.fees === null).length;
     if (plan.toCreate.length === 0) {
       throw new BadRequestException(
         'Nenhuma operação nova para importar: todas as linhas do arquivo já ' +
@@ -203,8 +242,10 @@ export class ImportsService {
           operationDate: trade.date,
           quantity: new Decimal(trade.quantity),
           unitPrice: new Decimal(trade.unitPrice),
-          // Sem taxa: o arquivo não traz corretagem. Ver IMPORT_WARNINGS.
-          fees: null,
+          // Da coluna, ou a parte que coube no rateio da nota. `null`
+          // quando não veio nenhuma das duas — e aí o preço médio desta
+          // operação nasce abaixo do real, que é o que o aviso diz.
+          fees: trade.fees === null ? null : new Decimal(trade.fees),
           splitRatioFrom: null,
           splitRatioTo: null,
           bonusQuantity: null,
@@ -224,7 +265,14 @@ export class ImportsService {
         createdAssets: plan.newAssets.map((a) => a.ticker),
         createdCustodians: plan.newCustodians.map((c) => c.name),
         positions: plan.positions,
-        warnings: this.warningsFor(mapping, fractionalSeen),
+        noteCosts,
+        tradesWithoutFees: withoutFees,
+        warnings: this.warningsFor(
+          mapping,
+          fractionalSeen,
+          withoutFees,
+          trades.length,
+        ),
       };
     });
   }
@@ -340,6 +388,13 @@ export class ImportsService {
     if (table.headers.length === 0) {
       throw new BadRequestException('Arquivo vazio ou sem cabeçalho');
     }
+    if (table.rows.length > MAX_ROWS) {
+      throw new BadRequestException(
+        `O arquivo tem ${table.rows.length} linhas e o limite é ${MAX_ROWS}. ` +
+          'Divida o período em arquivos menores e importe um por vez — cada ' +
+          'um vira um lote próprio, que pode ser desfeito separadamente.',
+      );
+    }
 
     const mapping: ColumnMapping = {
       ...detectMapping(table.headers),
@@ -401,6 +456,13 @@ export class ImportsService {
       const fractional = isFractionalMarket(cell('market'));
       if (fractional) fractionalSeen = true;
 
+      // Taxa da COLUNA, quando o arquivo traz. Coluna mapeada mas célula
+      // vazia é zero declarado, não ausência: quem mapeou a coluna está
+      // dizendo que o arquivo é a fonte das taxas.
+      const feesFromColumn = mapping.fees
+        ? (parseBrazilianNumber(cell('fees')) ?? new Decimal(0))
+        : null;
+
       trades.push({
         line,
         date: date!,
@@ -410,17 +472,122 @@ export class ImportsService {
         unitPrice: unitPrice!.toFixed(8),
         institution: cell('institution').trim() || 'Não informada',
         fractional,
+        fees: feesFromColumn ? feesFromColumn.toFixed(2) : null,
       });
     });
 
     return { hash, table, mapping, trades, rejected, fractionalSeen };
   }
 
+  /**
+   * Distribui o total de cada nota entre os negócios dela, gravando a
+   * parte de cada um em `trade.fees`.
+   *
+   * Recusa `noteCosts` junto com a coluna de taxas: duas fontes de taxa no
+   * mesmo import somariam duas vezes, e o erro sairia como preço médio
+   * alto demais — do lado oposto do que estamos consertando, e igualmente
+   * invisível.
+   *
+   * Nota que não casa com negócio nenhum é ERRO, não aviso: é quase sempre
+   * data ou nome de corretora digitados errado, e passar batido deixaria o
+   * custo daquele pregão de fora sem ninguém notar.
+   */
+  private applyNoteCosts(
+    trades: ParsedTrade[],
+    mapping: ColumnMapping,
+    noteCosts: NoteCostDto[],
+  ): NoteCostSummary[] {
+    if (noteCosts.length === 0) return [];
+
+    if (mapping.fees) {
+      throw new BadRequestException(
+        'O arquivo já traz uma coluna de taxas mapeada, então noteCosts não ' +
+          'é aceito: as duas fontes juntas somariam a taxa duas vezes. Use ' +
+          'uma ou outra.',
+      );
+    }
+
+    const byNote = new Map<string, ParsedTrade[]>();
+    for (const trade of trades) {
+      byNote.set(noteKey(trade.date, trade.institution), [
+        ...(byNote.get(noteKey(trade.date, trade.institution)) ?? []),
+        trade,
+      ]);
+    }
+
+    const summaries: NoteCostSummary[] = [];
+
+    for (const note of noteCosts) {
+      // Sem corretora, a nota vale para todos os negócios do dia — só é
+      // seguro para quem opera numa corretora só, e a descrição do campo
+      // diz isso.
+      const target = note.institution
+        ? (byNote.get(noteKey(note.date, note.institution)) ?? [])
+        : trades.filter((trade) => trade.date === note.date);
+
+      if (target.length === 0) {
+        throw new BadRequestException(
+          `A nota de ${note.date}` +
+            (note.institution ? ` (${note.institution})` : '') +
+            ' não corresponde a nenhum negócio do arquivo. Confira a data e ' +
+            'o nome da corretora — do jeito que estão, o custo desse pregão ' +
+            'ficaria de fora sem aviso.',
+        );
+      }
+
+      const total = new Decimal(note.total);
+      const values = target.map((trade) =>
+        new Decimal(trade.quantity).times(trade.unitPrice),
+      );
+      const parts = allocateByValue(total, values);
+
+      target.forEach((trade, i) => {
+        // Somar em vez de substituir: duas notas apontando para o mesmo
+        // pregão (uma com corretora, outra sem) não podem se sobrescrever
+        // em silêncio.
+        trade.fees = new Decimal(trade.fees ?? 0).plus(parts[i]).toFixed(2);
+      });
+
+      summaries.push({
+        date: note.date,
+        institution: note.institution ?? 'todas',
+        total: total.toFixed(2),
+        tradeCount: target.length,
+        allocated: parts
+          .reduce((acc, part) => acc.plus(part), new Decimal(0))
+          .toFixed(2),
+      });
+    }
+
+    return summaries;
+  }
+
   private warningsFor(
     mapping: ColumnMapping,
     fractionalSeen: boolean,
+    tradesWithoutFees: number,
+    totalTrades: number,
   ): string[] {
     const warnings = [...IMPORT_WARNINGS];
+
+    // O aviso de corretagem agora depende do que foi informado: repetir
+    // "as taxas não vêm no arquivo" para quem acabou de informar as notas
+    // treinaria a ignorar o aviso.
+    if (tradesWithoutFees === totalTrades && totalTrades > 0) {
+      warnings.push(
+        'NENHUM NEGÓCIO TEM TAXA. A corretagem não vem no relatório da B3 — ' +
+          'está na NOTA. Sem ela, o preço médio importado nasce ABAIXO do ' +
+          'real e a apuração de IR sai errada. Informe o total de cada nota ' +
+          'em noteCosts (dia + corretora), ou mapeie uma coluna de taxas se ' +
+          'o arquivo tiver uma.',
+      );
+    } else if (tradesWithoutFees > 0) {
+      warnings.push(
+        `${tradesWithoutFees} de ${totalTrades} negócios ficaram SEM TAXA: ` +
+          'o preço médio deles nasce abaixo do real. Faltou a nota de algum ' +
+          'pregão em noteCosts.',
+      );
+    }
 
     if (!mapping.market) {
       warnings.push(
@@ -627,7 +794,9 @@ export class ImportsService {
         operationDate: trade.date,
         quantity: new Decimal(trade.quantity),
         unitPrice: new Decimal(trade.unitPrice),
-        fees: null,
+        // A conferência tem que refletir o preço médio COM as taxas: é
+        // ele que vai ser comparado com o extrato da corretora.
+        fees: trade.fees === null ? null : new Decimal(trade.fees),
         // `calculatePosition` desempata negócios do MESMO dia por
         // `createdAt`, e estas operações ainda não existem no banco. A
         // ordem do arquivo é o desempate certo: é a ordem em que a

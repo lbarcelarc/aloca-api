@@ -14,6 +14,12 @@ export interface ParsedTrade {
   unitPrice: string;
   institution: string;
   fractional: boolean;
+  /**
+   * Taxa deste negócio: da coluna, quando o arquivo traz; ou a parte que
+   * lhe coube no rateio do custo da nota. `null` quando não há nenhuma
+   * das duas — e aí o preço médio nasce subestimado.
+   */
+  fees: string | null;
 }
 
 export interface RejectedRow {
@@ -34,6 +40,15 @@ export interface NewCustodianPreview {
   tradeCount: number;
 }
 
+/** Uma nota conferida: quanto foi informado e quanto foi distribuído. */
+export interface NoteCostSummary {
+  date: string;
+  institution: string;
+  total: string;
+  tradeCount: number;
+  allocated: string;
+}
+
 export interface ImportPreview {
   fileName: string;
   fileHash: string;
@@ -46,12 +61,20 @@ export interface ImportPreview {
   /** Já existentes no ledger, que serão ignorados. */
   duplicates: number;
   rejected: RejectedRow[];
+  /** Total de linhas rejeitadas, que `rejected` pode não trazer inteiro. */
+  rejectedCount: number;
+  rejectedTruncated: boolean;
+  noteCosts: NoteCostSummary[];
+  /** Negócios sem taxa nenhuma — o preço médio deles fica subestimado. */
+  tradesWithoutFees: number;
   newAssets: NewAssetPreview[];
   newCustodians: NewCustodianPreview[];
   /** Conferência: quantidade e preço médio resultantes por par. */
   positions: ImportPositionPreview[];
   warnings: string[];
+  /** Amostra: com arquivo grande, vem truncado (ver `tradesTruncated`). */
   trades: ParsedTrade[];
+  tradesTruncated: boolean;
 }
 
 export interface ImportResult {
@@ -62,5 +85,7 @@ export interface ImportResult {
   createdAssets: string[];
   createdCustodians: string[];
   positions: ImportPositionPreview[];
+  noteCosts: NoteCostSummary[];
+  tradesWithoutFees: number;
   warnings: string[];
 }

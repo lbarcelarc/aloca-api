@@ -136,9 +136,12 @@ describe('ImportsService', () => {
       expect(
         preview.warnings.some((w) => w.includes('EVENTOS CORPORATIVOS')),
       ).toBe(true);
-      // O arquivo não traz corretagem, então o preço médio nasce
-      // subestimado — mesmo tipo de erro pequeno e cumulativo.
-      expect(preview.warnings.some((w) => w.includes('CORRETAGEM'))).toBe(true);
+      // Sem noteCosts, todos os negócios ficam sem taxa e o preço médio
+      // nasce subestimado — mesmo tipo de erro pequeno e cumulativo.
+      expect(
+        preview.warnings.some((w) => w.includes('NENHUM NEGÓCIO TEM TAXA')),
+      ).toBe(true);
+      expect(preview.tradesWithoutFees).toBe(3);
     });
 
     it('rejeita linha inválida sem derrubar o lote', async () => {
@@ -481,6 +484,179 @@ describe('ImportsService', () => {
         ConflictException,
       );
       expect(operationsRepo.softRemove).not.toHaveBeenCalled();
+    });
+  });
+  describe('taxas: custo da nota rateado', () => {
+    const comNota = (total = '9.90') => ({
+      noteCosts: [{ date: '2026-01-05', total }],
+    });
+
+    it('rateia o total da nota entre os negócios do pregão', async () => {
+      const preview = await service.preview(userId, file(), comNota());
+
+      // Só um negócio em 05/01: a nota inteira vai para ele.
+      const [primeiro] = preview.trades;
+      expect(primeiro.date).toBe('2026-01-05');
+      expect(primeiro.fees).toBe('9.90');
+      expect(preview.noteCosts[0].allocated).toBe('9.90');
+      expect(preview.noteCosts[0].tradeCount).toBe(1);
+    });
+
+    it('a taxa entra no preço médio da CONFERÊNCIA', async () => {
+      const semNota = await service.preview(userId, file(), {});
+      const comTaxa = await service.preview(userId, file(), comNota('100.00'));
+
+      // É o preço médio com taxa que vai ser comparado com o extrato da
+      // corretora — se a conferência ignorasse as taxas, o número
+      // conferido não seria o número gravado.
+      expect(
+        comTaxa.positions[0].avgPrice.greaterThan(
+          semNota.positions[0].avgPrice,
+        ),
+      ).toBe(true);
+    });
+
+    it('divide proporcionalmente quando o pregão tem vários negócios', async () => {
+      const preview = await service.preview(
+        userId,
+        file(
+          [
+            'Data do Negócio;Tipo de Movimentação;Instituição;Código de Negociação;Quantidade;Preço',
+            '05/01/2026;Compra;XP;PETR4;100;10,00',
+            '05/01/2026;Compra;XP;VALE3;100;30,00',
+          ].join('\n'),
+        ),
+        { noteCosts: [{ date: '2026-01-05', total: '20.00' }] },
+      );
+
+      // 1.000 e 3.000 -> 25% e 75% da nota.
+      expect(preview.trades.map((t) => t.fees)).toEqual(['5.00', '15.00']);
+    });
+
+    it('erra alto quando a nota não casa com negócio nenhum', async () => {
+      // Data ou corretora digitada errado: passar batido deixaria o custo
+      // daquele pregão de fora sem ninguém notar.
+      await expect(
+        service.preview(userId, file(), {
+          noteCosts: [{ date: '2026-07-01', total: '9.90' }],
+        }),
+      ).rejects.toThrow(/não corresponde a nenhum negócio/);
+    });
+
+    it('recusa nota junto com coluna de taxas mapeada', async () => {
+      // As duas fontes somariam a taxa duas vezes.
+      await expect(
+        service.preview(
+          userId,
+          file(
+            [
+              'Data do Negócio;Tipo de Movimentação;Instituição;Código de Negociação;Quantidade;Preço;Taxas',
+              '05/01/2026;Compra;XP;PETR4;100;34,90;9,90',
+            ].join('\n'),
+          ),
+          { noteCosts: [{ date: '2026-01-05', total: '9.90' }] },
+        ),
+      ).rejects.toThrow(/duas vezes/);
+    });
+
+    it('usa a coluna de taxas quando o arquivo traz uma', async () => {
+      const preview = await service.preview(
+        userId,
+        file(
+          [
+            'Data do Negócio;Tipo de Movimentação;Instituição;Código de Negociação;Quantidade;Preço;Corretagem',
+            '05/01/2026;Compra;XP;PETR4;100;34,90;9,90',
+          ].join('\n'),
+        ),
+        {},
+      );
+
+      expect(preview.columnMapping.fees).toBe('Corretagem');
+      expect(preview.trades[0].fees).toBe('9.90');
+      expect(preview.tradesWithoutFees).toBe(0);
+      expect(preview.warnings.some((w) => w.includes('SEM TAXA'))).toBe(false);
+    });
+
+    it('avisa quando só PARTE dos pregões tem nota', async () => {
+      const preview = await service.preview(userId, file(), comNota());
+
+      expect(preview.tradesWithoutFees).toBe(2);
+      expect(preview.warnings.some((w) => w.includes('2 de 3 negócios'))).toBe(
+        true,
+      );
+    });
+
+    it('grava a taxa rateada na operação', async () => {
+      const { fileHash } = await service.preview(userId, file(), comNota());
+
+      const result = await service.confirm(userId, file(), {
+        ...comNota(),
+        fileHash,
+        acknowledgedWarnings: true,
+      });
+
+      const saved = (operationsRepo.save.mock.calls as Operation[][][])[0][0];
+      const primeiro = saved.find((op) => op.operationDate === '2026-01-05');
+      expect(primeiro?.fees?.toFixed(2)).toBe('9.90');
+      expect(result.noteCosts[0].total).toBe('9.90');
+    });
+  });
+
+  describe('limites de tamanho', () => {
+    it('recusa arquivo com mais linhas que o teto', async () => {
+      const header =
+        'Data do Negócio;Tipo de Movimentação;Instituição;Código de Negociação;Quantidade;Preço';
+      const linhas = Array.from(
+        { length: 10_001 },
+        () => '05/01/2026;Compra;XP;PETR4;1;10,00',
+      );
+
+      await expect(
+        service.preview(userId, file([header, ...linhas].join('\n')), {}),
+      ).rejects.toThrow(/limite é 10000/);
+    });
+
+    it('trunca os negócios ecoados, mas nunca a contagem', async () => {
+      const header =
+        'Data do Negócio;Tipo de Movimentação;Instituição;Código de Negociação;Quantidade;Preço';
+      const linhas = Array.from(
+        { length: 600 },
+        (_, i) => `05/01/2026;Compra;XP;PETR4;${i + 1};10,00`,
+      );
+
+      const preview = await service.preview(
+        userId,
+        file([header, ...linhas].join('\n')),
+        {},
+      );
+
+      // Quem chamou já tem o arquivo; a resposta carrega a conferência e
+      // os problemas, não 600 linhas.
+      expect(preview.trades).toHaveLength(500);
+      expect(preview.tradesTruncated).toBe(true);
+      expect(preview.rowCount).toBe(600);
+      expect(preview.importable).toBe(600);
+    });
+
+    it('trunca as rejeitadas com a contagem completa', async () => {
+      const header =
+        'Data do Negócio;Tipo de Movimentação;Instituição;Código de Negociação;Quantidade;Preço';
+      const linhas = Array.from(
+        { length: 150 },
+        () => 'data errada;Compra;XP;PETR4;1;10,00',
+      );
+
+      const preview = await service.preview(
+        userId,
+        file([header, ...linhas].join('\n')),
+        {},
+      );
+
+      // O pior caso é justamente o mapeamento errado, em que TODA linha
+      // é rejeitada.
+      expect(preview.rejected).toHaveLength(100);
+      expect(preview.rejectedCount).toBe(150);
+      expect(preview.rejectedTruncated).toBe(true);
     });
   });
 });

@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsArray,
   IsBoolean,
   IsEnum,
   IsObject,
@@ -7,8 +8,10 @@ import {
   IsString,
   IsUUID,
   Length,
+  Matches,
+  ValidateNested,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { plainToInstance, Transform } from 'class-transformer';
 import Decimal from 'decimal.js';
 import { AssetClass } from '../../assets/entities/asset.entity';
 import {
@@ -71,6 +74,60 @@ export class ColumnMappingDto {
   @IsOptional()
   @IsString()
   market?: string;
+
+  @ApiPropertyOptional({
+    example: 'Taxas',
+    description:
+      'Taxa POR NEGÓCIO. Não existe no relatório da B3 (as taxas estão na ' +
+      'nota), mas existe em export de corretora. Se esta coluna for ' +
+      'mapeada, `noteCosts` é recusado: duas fontes de taxa no mesmo ' +
+      'import somariam duas vezes.',
+  })
+  @IsOptional()
+  @IsString()
+  fees?: string;
+}
+
+/**
+ * Custo total de UMA nota de corretagem — o documento é por pregão, por
+ * corretora, e traz um total só cobrindo todos os negócios do dia.
+ *
+ * A taxa individual de cada negócio não existe nem na nota: distribuir é
+ * a única forma possível. O rateio é proporcional ao valor financeiro
+ * (ver `allocateByValue`) e a parte de cada negócio aparece no preview,
+ * negócio a negócio, antes de qualquer gravação.
+ */
+export class NoteCostDto {
+  @ApiProperty({
+    example: '2026-01-05',
+    description: 'Data do pregão a que a nota se refere.',
+  })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'date deve estar no formato YYYY-MM-DD',
+  })
+  date: string;
+
+  @ApiPropertyOptional({
+    example: 'XP INVESTIMENTOS CCTVM S/A',
+    description:
+      'Corretora da nota, como aparece no arquivo. Omitido, o custo vale ' +
+      'para TODOS os negócios daquele dia — o que só é seguro para quem ' +
+      'opera numa corretora só.',
+  })
+  @IsOptional()
+  @IsString()
+  institution?: string;
+
+  @ApiProperty({
+    example: '9.90',
+    description:
+      'Custo TOTAL da nota: corretagem + emolumentos + liquidação + ISS. ' +
+      'É o número que a nota mostra.',
+  })
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/, {
+    message: 'total deve ser um valor monetário válido, ex: "9.90"',
+  })
+  total: string;
 }
 
 export class PreviewImportDto {
@@ -107,6 +164,30 @@ export class PreviewImportDto {
   @Transform(parseJsonField)
   @IsObject()
   custodianIds?: Record<string, string>;
+
+  @ApiPropertyOptional({
+    type: [NoteCostDto],
+    description:
+      'Custos das notas de corretagem, um item por (dia, corretora). São ' +
+      'rateados proporcionalmente ao valor financeiro de cada negócio, e o ' +
+      'preview mostra quanto coube a cada um. Sem isso, o preço médio ' +
+      'importado nasce ABAIXO do real — o que erra a apuração de IR.',
+  })
+  @IsOptional()
+  // `plainToInstance` DENTRO do transform, e não `@Type`: quando as duas
+  // decorações disputam a mesma propriedade, o `@Transform` vence e a
+  // conversão do `@Type` nunca roda — os itens chegariam como objeto cru,
+  // e o `whitelist` do ValidationPipe recusaria cada campo com "property
+  // date should not exist".
+  @Transform(({ value }) => {
+    const parsed = parseJsonField({ value });
+    return Array.isArray(parsed)
+      ? plainToInstance(NoteCostDto, parsed)
+      : parsed;
+  })
+  @IsArray()
+  @ValidateNested({ each: true })
+  noteCosts?: NoteCostDto[];
 }
 
 export class ConfirmImportDto extends PreviewImportDto {
