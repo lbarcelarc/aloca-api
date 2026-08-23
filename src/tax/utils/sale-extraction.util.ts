@@ -12,7 +12,17 @@ export interface RawSaleEvent {
   assetId: string;
   operationDate: string;
   referenceMonth: string;
+  /**
+   * Valor BRUTO da alienação (quantidade × preço), SEM descontar as
+   * despesas — e a assimetria com `ganho` é deliberada, não descuido.
+   *
+   * É por este número que a isenção mensal é aferida (R$ 20 mil em ações,
+   * R$ 35 mil em cripto), e o limite é sobre o TOTAL DAS ALIENAÇÕES do
+   * mês. Descontar a corretagem daqui aumentaria artificialmente quanto
+   * se pode vender antes de perder a isenção.
+   */
   valorVenda: Decimal;
+  /** Líquido: valor da venda − custo de aquisição − despesas da venda. */
   ganho: Decimal;
 }
 
@@ -39,7 +49,19 @@ export function extractRawSaleEvents(operations: Operation[]): RawSaleEvent[] {
 
     const valorVenda = op.quantity!.times(op.unitPrice!);
     const custo = op.quantity!.times(entry.positionBefore.avgPrice);
-    const ganho = valorVenda.minus(custo);
+    // Despesas da VENDA (corretagem, emolumentos, liquidação) reduzem o
+    // ganho tributável: são custo de alienação. Sem isto o imposto sai
+    // MAIOR que o devido — o erro cai contra o contribuinte, e em
+    // silêncio.
+    //
+    // Não há contagem dupla com as taxas da COMPRA: aquelas entram no
+    // `totalCost` do replay (ver `applyOperation`, caso BUY) e chegam aqui
+    // já dentro do `avgPrice`, portanto dentro do `custo`. As taxas da
+    // venda, ao contrário, são ignoradas pelo position-calculator de
+    // propósito — venda não altera o PM das cotas remanescentes —, então
+    // este é o ÚNICO lugar em que elas entram.
+    const despesasDaVenda = op.fees ?? new Decimal(0);
+    const ganho = valorVenda.minus(custo).minus(despesasDaVenda);
 
     sales.push({
       assetId: op.assetId,

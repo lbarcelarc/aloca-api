@@ -45,11 +45,12 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-402 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+408 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
-tamanho, que trouxeram 20), **mais 17 testes de
+tamanho, que trouxeram 20; e 402 antes da correção das despesas de venda na apuração,
+que trouxe 6), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-402 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+408 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -787,6 +788,17 @@ src/
 
 - Isenção de R$ 20 mil/mês em vendas de ações e R$ 35 mil/mês em cripto: apurada sobre
   o total de vendas do mês, nunca por operação individual.
+- **Despesas entram UMA vez, e cada uma pelo seu lado.** As da COMPRA entram pelo
+  `totalCost` do replay e chegam à apuração dentro do preço médio; as da VENDA são
+  ignoradas de propósito pelo position-calculator (venda não altera o PM das
+  remanescentes) e são descontadas do ganho em `extractRawSaleEvents` — o único lugar em
+  que aparecem. Somá-las de novo em qualquer um dos dois lados é contagem dupla; ignorar
+  as da venda faz o imposto sair MAIOR que o devido. **Corrigido em 23/08/2026**: o
+  cálculo ignorava as taxas de venda, e o erro caía contra o contribuinte, em silêncio.
+- **A isenção é aferida pelo valor BRUTO da alienação**, sem descontar despesas — a
+  assimetria com o ganho (que é líquido) é deliberada. O limite é sobre o total das
+  alienações do mês; descontar a corretagem dali aumentaria artificialmente quanto se
+  pode vender isento.
 - Prejuízo em uma classe de ativo (ex: cripto) não compensa lucro em outra (ex: ações).
 - Compra e venda do mesmo ativo no mesmo dia é sinalizada automaticamente como day
   trade (tributação 20%) e tratada em saldo separado do swing trade (15%).

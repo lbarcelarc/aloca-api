@@ -105,4 +105,130 @@ describe('extractSaleEvents', () => {
 
     expect(extractSaleEvents(operations, new Set())).toHaveLength(0);
   });
+  describe('despesas e base de custo', () => {
+    it('desconta as taxas da VENDA do ganho tributável', () => {
+      const operations = [
+        op({
+          type: OperationType.BUY,
+          operationDate: '2026-01-05',
+          quantity: dec('100'),
+          unitPrice: dec('10'),
+        }),
+        op({
+          type: OperationType.SELL,
+          operationDate: '2026-02-10',
+          quantity: dec('100'),
+          unitPrice: dec('15'),
+          fees: dec('9.90'),
+        }),
+      ];
+
+      const [venda] = extractSaleEvents(operations, new Set());
+
+      // 1.500 de venda − 1.000 de custo − 9,90 de despesa. Sem o desconto,
+      // o imposto sairia maior que o devido — erro contra o contribuinte,
+      // e em silêncio.
+      expect(venda.ganho.toFixed(2)).toBe('490.10');
+    });
+
+    it('a isenção continua sendo aferida pelo valor BRUTO da alienação', () => {
+      const operations = [
+        op({
+          type: OperationType.BUY,
+          operationDate: '2026-01-05',
+          quantity: dec('100'),
+          unitPrice: dec('10'),
+        }),
+        op({
+          type: OperationType.SELL,
+          operationDate: '2026-02-10',
+          quantity: dec('100'),
+          unitPrice: dec('15'),
+          fees: dec('9.90'),
+        }),
+      ];
+
+      const [venda] = extractSaleEvents(operations, new Set());
+
+      // A assimetria com o ganho é deliberada: o limite mensal (R$ 20 mil)
+      // é sobre o TOTAL DAS ALIENAÇÕES. Descontar a corretagem daqui
+      // aumentaria artificialmente quanto se pode vender isento.
+      expect(venda.valorVenda.toFixed(2)).toBe('1500.00');
+    });
+
+    it('as taxas da COMPRA entram pelo preço médio, e uma vez só', () => {
+      const operations = [
+        op({
+          type: OperationType.BUY,
+          operationDate: '2026-01-05',
+          quantity: dec('100'),
+          unitPrice: dec('10'),
+          fees: dec('20.00'),
+        }),
+        op({
+          type: OperationType.SELL,
+          operationDate: '2026-02-10',
+          quantity: dec('100'),
+          unitPrice: dec('15'),
+        }),
+      ];
+
+      const [venda] = extractSaleEvents(operations, new Set());
+
+      // Custo = 1.000 + 20 de corretagem, já dentro do PM (10,20). Ganho
+      // de 480, e não 460: a taxa da compra é descontada UMA vez, pelo
+      // custo. Se este número virar 460, alguém passou a somá-la de novo
+      // aqui.
+      expect(venda.ganho.toFixed(2)).toBe('480.00');
+    });
+
+    it('venda parcial só leva a parte proporcional do custo, mas a taxa inteira', () => {
+      const operations = [
+        op({
+          type: OperationType.BUY,
+          operationDate: '2026-01-05',
+          quantity: dec('100'),
+          unitPrice: dec('10'),
+          fees: dec('20.00'),
+        }),
+        op({
+          type: OperationType.SELL,
+          operationDate: '2026-02-10',
+          quantity: dec('40'),
+          unitPrice: dec('15'),
+          fees: dec('5.00'),
+        }),
+      ];
+
+      const [venda] = extractSaleEvents(operations, new Set());
+
+      // 600 − (40 × 10,20) − 5 = 600 − 408 − 5. A despesa pertence INTEIRA
+      // à venda que a gerou; só o custo de aquisição é proporcional.
+      expect(venda.ganho.toFixed(2)).toBe('187.00');
+    });
+
+    it('taxa maior que o lucro vira prejuízo, que é compensável', () => {
+      const operations = [
+        op({
+          type: OperationType.BUY,
+          operationDate: '2026-01-05',
+          quantity: dec('100'),
+          unitPrice: dec('10'),
+        }),
+        op({
+          type: OperationType.SELL,
+          operationDate: '2026-02-10',
+          quantity: dec('100'),
+          unitPrice: dec('10.05'),
+          fees: dec('30.00'),
+        }),
+      ];
+
+      const [venda] = extractSaleEvents(operations, new Set());
+
+      // 5 de lucro bruto menos 30 de despesa: a operação deu prejuízo de
+      // verdade, e é assim que ela tem que entrar na apuração.
+      expect(venda.ganho.toFixed(2)).toBe('-25.00');
+    });
+  });
 });

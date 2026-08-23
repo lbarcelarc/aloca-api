@@ -77,4 +77,30 @@ describe('extractCryptoSaleEvents', () => {
 
     expect(extractCryptoSaleEvents(operations)).toHaveLength(0);
   });
+  it('desconta a taxa da venda também na cripto', () => {
+    // Cripto reaproveita a mesma extração das ações, então a correção
+    // vale para as duas — este teste é o que garante que continue assim
+    // se alguém separar os caminhos.
+    const operations = [
+      op({
+        type: OperationType.BUY,
+        operationDate: '2026-01-05',
+        quantity: dec('1'),
+        unitPrice: dec('150000'),
+      }),
+      op({
+        type: OperationType.SELL,
+        operationDate: '2026-01-20',
+        quantity: dec('1'),
+        unitPrice: dec('180000'),
+        fees: dec('450.00'),
+      }),
+    ];
+
+    const [venda] = extractCryptoSaleEvents(operations);
+
+    expect(venda.ganho.toFixed(2)).toBe('29550.00');
+    // A isenção de R$ 35 mil segue sendo aferida pelo valor bruto.
+    expect(venda.valorVenda.toFixed(2)).toBe('180000.00');
+  });
 });

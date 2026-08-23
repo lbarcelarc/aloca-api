@@ -3,13 +3,12 @@ import { MulterErrorFilter } from './multer-error.filter';
 
 describe('MulterErrorFilter', () => {
   const filter = new MulterErrorFilter();
-  const host = {} as never;
 
   it('troca o "File too large" do Nest por uma mensagem acionável', () => {
     // A mensagem original está certa e não ajuda: não diz o limite, o
     // tamanho enviado, nem a saída.
     try {
-      filter.catch(new PayloadTooLargeException('File too large'), host);
+      filter.catch(new PayloadTooLargeException('File too large'));
       fail('deveria ter relançado');
     } catch (error) {
       expect(error).toBeInstanceOf(PayloadTooLargeException);
@@ -23,15 +22,13 @@ describe('MulterErrorFilter', () => {
       code: 'LIMIT_FILE_SIZE',
     });
 
-    expect(() => filter.catch(multerError, host)).toThrow(
-      PayloadTooLargeException,
-    );
+    expect(() => filter.catch(multerError)).toThrow(PayloadTooLargeException);
   });
 
   it('deixa passar o que não é limite de upload', () => {
     // Esconder defeito atrás de 4xx é o mesmo problema na direção
     // contrária — mesma escolha do UniqueViolationFilter.
     const outro = new Error('qualquer outra coisa');
-    expect(() => filter.catch(outro, host)).toThrow(outro);
+    expect(() => filter.catch(outro)).toThrow(outro);
   });
 });
