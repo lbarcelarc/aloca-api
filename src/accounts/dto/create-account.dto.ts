@@ -1,5 +1,14 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsString, Matches, MaxLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsEnum,
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { AccountType } from '../entities/account.entity';
 
 /**
@@ -45,4 +54,39 @@ export class CreateAccountDto {
     message: 'initialDate deve estar no formato YYYY-MM-DD',
   })
   initialDate: string;
+
+  /**
+   * OBRIGATÓRIOS em CREDIT_CARD e RECUSADOS nos demais tipos — validação
+   * que o class-validator não consegue fazer sozinho (depende do valor de
+   * outro campo), então mora no service e é garantida pelo CHECK do banco.
+   * O opcional aqui é de forma, não de regra.
+   */
+  @ApiPropertyOptional({
+    example: 25,
+    minimum: 1,
+    maximum: 31,
+    description:
+      'Dia do fechamento da fatura. Só em CREDIT_CARD, e obrigatório nele. ' +
+      'Dia 29-31 é clampado ao último dia dos meses curtos.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(31)
+  closingDay?: number;
+
+  @ApiPropertyOptional({
+    example: 5,
+    minimum: 1,
+    maximum: 31,
+    description:
+      'Dia do vencimento da fatura. Só em CREDIT_CARD, e obrigatório nele. ' +
+      'É ele que dá NOME à fatura: a fatura é identificada pelo mês em que ' +
+      'vence, não pelo mês em que fecha.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(31)
+  dueDay?: number;
 }

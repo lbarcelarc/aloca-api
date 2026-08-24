@@ -52,6 +52,22 @@ export class AccountWithBalance {
   @ApiProperty({ enum: AccountType, example: AccountType.CHECKING })
   type: AccountType;
 
+  @ApiProperty({
+    example: null,
+    nullable: true,
+    description: 'Dia do fechamento. Não nulo apenas em CREDIT_CARD.',
+  })
+  closingDay: number | null;
+
+  @ApiProperty({
+    example: null,
+    nullable: true,
+    description:
+      'Dia do vencimento, que é o que dá nome à fatura. Não nulo apenas ' +
+      'em CREDIT_CARD.',
+  })
+  dueDay: number | null;
+
   @ApiProperty({ example: '2540.75' })
   @ResponseScale(MONEY_SCALE)
   initialBalance: Decimal;
@@ -115,6 +131,10 @@ export class AccountWithBalance {
  * fora de uso; deixá-la no total faria "quanto eu tenho agora" incluir
  * dinheiro que a pessoa já não considera seu caixa. O saldo dela continua
  * consultável em `GET /accounts?includeArchived=true`.
+ *
+ * E soma apenas as contas de CAIXA: a dívida de cartão sai em campo
+ * próprio, nunca dentro do total — ver o docblock de
+ * `AccountBalanceService.getSummary`.
  */
 export class AccountsBalanceSummary {
   @ApiProperty({
@@ -126,9 +146,23 @@ export class AccountsBalanceSummary {
 
   @ApiProperty({
     example: 2,
-    description: 'Quantas contas ativas entraram na soma.',
+    description: 'Quantas contas de CAIXA ativas entraram na soma.',
   })
   accountCount: number;
+
+  @ApiProperty({
+    example: '1170.00',
+    description:
+      'Dívida das faturas em aberto, somada e POSITIVA (deve-se isso). ' +
+      'Fica FORA de totalBalance de propósito: "quanto eu tenho" e ' +
+      '"quanto eu devo" são duas perguntas, e o total misto não responde ' +
+      'nenhuma. Zero quando não há cartão.',
+  })
+  @ResponseScale(MONEY_SCALE)
+  creditCardDebt: Decimal;
+
+  @ApiProperty({ example: 1, description: 'Quantos cartões ativos.' })
+  creditCardCount: number;
 
   @ApiProperty({ example: '2026-08-20T18:12:04.512Z' })
   generatedAt: string;

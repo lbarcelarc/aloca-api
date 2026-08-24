@@ -24,6 +24,8 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { AccountsService } from './accounts.service';
 import { AccountBalanceService } from './account-balance.service';
+import { CardInvoiceService } from './card-invoice.service';
+import { CardInvoice } from './dto/card-invoice.dto';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { FindAccountsQueryDto } from './dto/find-accounts-query.dto';
@@ -40,6 +42,7 @@ export class AccountsController {
   constructor(
     private readonly accountsService: AccountsService,
     private readonly balanceService: AccountBalanceService,
+    private readonly invoiceService: CardInvoiceService,
   ) {}
 
   @Post()
@@ -104,13 +107,60 @@ export class AccountsController {
     return this.accountsService.findOne(id, user.userId);
   }
 
+  @Get(':id/invoices')
+  @ApiOperation({
+    summary: 'Meses de fatura que este cartão tem',
+    description:
+      'Mais recente primeiro. A fatura é DERIVADA das transações — não ' +
+      'existe tabela de faturas —, então esta lista é o conjunto de ' +
+      'competências que o cartão alcançou.',
+  })
+  @ApiResponse({ status: 200, description: 'Lista de meses (YYYY-MM-01).' })
+  @ApiResponse({
+    status: 400,
+    description: 'A conta não é um cartão de crédito.',
+  })
+  listInvoices(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.invoiceService.listMonths(id, user.userId);
+  }
+
+  @Get(':id/invoices/:month')
+  @ApiOperation({
+    summary: 'Uma fatura do cartão',
+    description:
+      'O mês é o de VENCIMENTO, não o de fechamento — e a convenção sai ' +
+      'no próprio payload (`convention`), para a tela nunca precisar ' +
+      'inferi-la. Aceita YYYY-MM ou YYYY-MM-DD.',
+  })
+  @ApiOkResponse({ type: CardInvoice })
+  @ApiResponse({
+    status: 400,
+    description: 'A conta não é um cartão, ou o mês está mal formado.',
+  })
+  getInvoice(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('month') month: string,
+  ) {
+    return this.invoiceService.getInvoice(id, user.userId, month);
+  }
+
   @Patch(':id')
   @ApiOperation({
     summary: 'Atualiza nome, tipo ou (só sem lançamentos) o saldo inicial',
     description:
       'name e type são sempre editáveis. initialBalance e initialDate só enquanto a conta não tiver nenhum lançamento — depois disso reescrevê-los deslocaria o saldo atual inteiro sem deixar rastro, e a correção certa é um lançamento de ajuste.',
   })
-  @ApiResponse({ status: 200, description: 'Conta atualizada.' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Conta atualizada. Se closingDay ou dueDay mudaram, a resposta traz ' +
+      'closingRuleChangeWarning dizendo o que a mudança NÃO fez: nenhuma ' +
+      'fatura é reatribuída.',
+  })
   @ApiResponse({ status: 404, description: 'Conta não encontrada.' })
   @ApiResponse({
     status: 409,

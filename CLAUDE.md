@@ -46,13 +46,14 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-439 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+509 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
-408 antes do snapshot mensal, que trouxe 18; e 426 antes das guardas de exclusão de
-cadastro, que trouxeram 13), **mais 17 testes de
+408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
+cadastro, que trouxeram 13; e 439 antes do cartão de crédito, que trouxe 70 — 38 deles
+só da regra de fechamento, quase todos de propriedade), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-439 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+509 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -768,6 +769,117 @@ preço médio são calculados POR ativo e POR corretora.
   aparecer, o conserto é reviver a linha que tem operações e apagar a duplicata
   vazia — não migration.
 
+## Cartão de crédito por fatura — Bloco 4a (24/08/2026)
+
+Antecipado do Bloco 4. Compra no cartão não é dinheiro saindo da conta hoje: é
+obrigação que vence numa fatura, e sem isso o fluxo de caixa não conseguia
+representar a maior parte do gasto de quem usa cartão.
+
+- **O cartão é uma `account` do tipo `CREDIT_CARD`, não entidade própria**, e a razão
+  é estrutural: o pagamento da fatura é uma transferência banco → cartão, e o CHECK
+  `chk_transactions_transfer_shape` já exige que os dois lados de uma transferência sem
+  operação sejam CONTAS. Com o cartão fora de `accounts`, aquele CHECK precisaria de um
+  terceiro formato (como ganhou no Bloco 3c) e o `UNION ALL` do `AccountBalanceService`
+  de um terceiro braço. **Nenhuma migration tocou em `transactions`** — a ponte já
+  existia.
+- **A fatura é DERIVADA, e não existe tabela `invoices`.** O argumento não é "porque
+  saldo também é": a fatura é função das transações mais o dia de fechamento, e
+  materializar criaria um segundo estado que só está certo enquanto ninguém editar o
+  passado — e editar o passado é caminho SUPORTADO aqui (`unpay` existe para isso).
+- **O que derruba o argumento a favor de materializar: a atribuição é CONGELADA.** A
+  regra de fechamento roda UMA VEZ, no nascimento da linha, e o resultado fica em
+  `competenceDate`; a fatura agrupa por esse valor gravado, nunca recalculando de
+  `closingDay`. Sem isso, mudar o dia de fechamento reescreveria em silêncio faturas já
+  vistas e pagas — o único input irreproduzível, análogo ao preço de mercado que obrigou
+  o snapshot a materializar. Congelando, ele deixa de existir. Mesmo mecanismo do
+  `categoryNameSnapshot`. **A fronteira onde materializar volta a ser certo**: importar
+  a fatura do EMISSOR, que é fato externo — e aí é conciliação, não cache.
+- **A fatura é identificada pelo mês do VENCIMENTO** (fechamento 25 + vencimento 5:
+  compra de 26/08 fecha em 25/09 e vence em 05/10, logo é a fatura de OUTUBRO). É o mês
+  em que o dinheiro sai do banco. O custo é real e foi aceito: essa compra aparece no
+  orçamento de outubro, dois meses depois. Por isso **a convenção VIAJA NO PAYLOAD**
+  (`convention.identifiedBy` / `closingRule` / `isNot`), como `answers` faz no snapshot:
+  a tela nunca infere qual mês é.
+- **O fechamento é INCLUSIVO**: compra no dia 25 entra na fatura que fecha no dia 25. É
+  decisão gravada e testada, não um operador de comparação escondido — o erro aqui move
+  dinheiro de mês sem alterar nenhum total anual, e nenhum relatório denuncia.
+- **Teste de PROPRIEDADE, não só caso a caso** (`invoice.util.spec.ts`): varrendo três
+  anos dia a dia em dez configurações de cartão, o mês da fatura nunca anda para trás e
+  nunca pula. Andar para trás significaria data em duas faturas; pular significaria
+  fatura que nenhuma compra poderia alimentar. Verificado que não é vazio: com o
+  fechamento exclusivo 4 testes caem, sem o clamp de dia 2 caem, e com o desempate de
+  `dueDay == closingDay` invertido 3 caem.
+- **A compra NASCE PAGA, com `paidAt` = data da compra.** Precedente do Bloco 3c
+  ("operação é fato consumado"): no cartão o dinheiro andou na hora, do limite para o
+  lojista. O que ainda não andou é o pagamento ao banco, que é o outro evento. A
+  alternativa — nascer PENDING e virar PAID quando a fatura fosse paga — foi descartada
+  porque quitar uma fatura passaria a ter que virar N linhas de uma vez, e meia virada
+  faz dinheiro sumir: o problema que a transferência de UMA linha existe para não ter.
+- **Parcelamento não mudou de mecânica.** As parcelas já nasciam com
+  `addMonths(primeira competência, i)`, e competência de cartão é dia 1 de meses de
+  vencimento consecutivos — ou seja, "as N próximas faturas" sai de graça. O que muda é
+  de onde vem a primeira competência (da regra, não do cliente) e o status (PAGA).
+  Consequência assumida: um 12x deixa as 12 parcelas pagas de cara e o saldo do cartão
+  mostra os R$ 1.200 inteiros, não R$ 100 — que é o número certo, o limite foi
+  comprometido inteiro hoje. A fatura de cada mês continua em R$ 100.
+- **O pagamento da fatura é `TRANSFER`, no endpoint que já existia.** Lançá-lo como
+  despesa contaria o mesmo gasto duas vezes (a despesa já foi registrada na compra) e
+  inutilizaria o relatório por categoria em todo mês com fatura — terceira ocorrência do
+  mesmo padrão, depois do par receita/despesa (3b) e do aporte como despesa (3c). **O
+  vínculo com a fatura é a `competenceDate` da transferência**, sem coluna nova; é
+  convenção de service e não garantia de banco, e a alternativa (`invoiceId`) só
+  existiria com a tabela recusada acima.
+- **Transferência a partir do cartão é recusada** (saque no crédito, pagar cartão com
+  cartão): não é dinheiro andando entre contas próprias, é empréstimo com juros que o
+  sistema não modela ou dívida trocando de credor.
+- **A dívida do cartão fica FORA do `totalBalance`** de `GET /accounts/summary` e sai em
+  `creditCardDebt`, positiva. Somá-la transformaria "quanto eu tenho agora" em
+  patrimônio líquido, em silêncio. Quem tem R$ 5.000 no banco e R$ 1.200 de fatura tem
+  cinco mil e deve mil e duzentos; o total misto não responde nenhuma das duas. Não há
+  caso legado — nenhum cartão existia antes.
+- **`PATCH /accounts/:id` avisa o que a mudança NÃO fez.** Trocar `closingDay` ou
+  `dueDay` responde com `closingRuleChangeWarning`, no formato do `staleMonthsWarning`:
+  diz a mudança, quantos lançamentos continuam onde estavam e que a regra vale das
+  próximas compras em diante. É o ponto em que o usuário se engana, e o silêncio
+  pareceria confirmação de que as faturas antigas se reorganizaram.
+- **A única coisa não congelada é a DATA DE FECHAMENTO exibida** de uma fatura passada:
+  ela sai pela regra atual, porque ciclo passado não é recuperável sem guardar dado por
+  ciclo. O smoke test pegou isso (a fatura de setembro dizia ter fechado em 20/08 com
+  uma compra de 25/08 dentro); a correção foi ler o **vencimento da própria linha**
+  (`transactions.dueDate`, que é congelado) em vez de recalculá-lo, e documentar o
+  `closingDate` como "regra atual". `closed` não depende só dele.
+
+Migration `Phase8aCreditCards1787320000000`, **aditiva** (valor novo no enum, duas
+colunas nullable, um CHECK que toda conta existente já satisfaz). **A armadilha do enum
+está resolvida por tipo novo com troca de coluna, não por `ALTER TYPE ... ADD VALUE`**:
+o Postgres não deixa usar na mesma transação um valor acrescentado a um enum existente,
+o CHECK referencia `'CREDIT_CARD'` literalmente, e migration que falha derruba o
+`start:render` inteiro — indisponibilidade total, não uma rota a menos. Tipo
+recém-criado pode ser usado na mesma transação, então tudo fica atômico. O `down`
+RECUSA se houver cartão, em vez de converter dívida em saldo de caixa em silêncio.
+
+Validado contra Postgres 16 real em 24/08/2026: `up`, `down`, `up` de novo; o CHECK
+recusando cartão sem os dias, conta de caixa com os dias e dia fora da faixa; e o fluxo
+inteiro por HTTP — compra antes, NO dia e depois do fechamento, 12x caindo em 12
+faturas, pagamento zerando a fatura sem mexer no caixa, estorno caindo na fatura
+seguinte, e a compra pós-mudança usando a regra nova enquanto as antigas não se moveram.
+
+### Pendência declarada: `spent` do orçamento não tem sinal
+
+`BudgetsService.findForMonth` agrupa por `categoryId` somando `amount` **sem filtrar
+`type`**, e `upsert` não valida que a categoria do orçamento é de despesa. Hoje é
+inofensivo porque categoria de despesa só carrega linha de despesa.
+
+**O estorno de cartão é o que vai expor isso**: o estorno é `INCOME` com categoria de
+receita, então ele **não reduz** o orçamento da categoria em que a compra entrou — o
+gasto do mês fica superestimado e nada acusa. Estorno em cartão é rotina; em dinheiro
+não era.
+
+Ficou FORA do Bloco 4a de propósito: é mudança de comportamento em rota existente
+(`GET /budgets`), a lacuna já existia sem cartão, e o certo é decidi-la sozinha. A saída
+provável é o `spent` somar com sinal por tipo, o que exige também decidir se orçamento
+em categoria de receita passa a ser recusado.
+
 ## Próximo passo
 
 **Ajustar o `aloca-web` às contas, cadastrar a carteira REAL, e fechar as lacunas que o
@@ -892,6 +1004,22 @@ src/
   que o resto do projeto foi construído para não cometer.
 - Conta arquivada não recebe lançamento novo e não entra no saldo consolidado; conta
   com lançamento não é excluível (a saída é arquivar).
+
+**Cartão de crédito**
+
+- Compra no cartão é `POST /transactions/card-purchase`, nunca `POST /transactions`: a
+  competência e o vencimento saem da regra de fechamento, não do cliente. `POST
+  /transactions` recusa conta `CREDIT_CARD` com 400.
+- A atribuição de fatura é CONGELADA em `competenceDate` no nascimento da linha. Nenhuma
+  leitura pode reaplicar a regra de fechamento sobre a data da compra — isso faria mudar
+  o `closingDay` reescrever faturas passadas em silêncio.
+- Pagamento de fatura é `TRANSFER` banco → cartão, nunca despesa: a despesa já foi
+  registrada na compra, e lançá-la de novo conta o mesmo gasto duas vezes.
+- Dívida de cartão nunca entra no `totalBalance` do consolidado. "Quanto eu tenho" e
+  "quanto eu devo" são duas perguntas, e o total misto não responde nenhuma.
+- Estorno é evento NOVO (`type: INCOME` no cartão), nunca edição da compra original — ele
+  cai na fatura aberta na data em que aconteceu, reduzindo uma fatura POSTERIOR, que é o
+  que o emissor faz.
 
 **Custódia e preço médio**
 
@@ -1139,6 +1267,10 @@ Estado do schema em produção (Neon): 20 migrations aplicadas, a última sendo
   mesmo dinheiro apareceria duas vezes, o patrimônio sairia inflado e nada no sistema
   acusaria o erro. A ressalva está em `transactions/default-categories.ts`, com teste
   que falha se alguém acrescentar uma.
+- **Não criar tabela de faturas de cartão.** A fatura é derivada do agrupamento por
+  (conta, competência), e a competência é congelada no nascimento da linha — o que
+  eliminava o único input irreproduzível. Materializar só volta a fazer sentido se um dia
+  a fatura do EMISSOR for importada, e aí é registro de conciliação, não cache.
 - **Não materializar saldo de conta em coluna**, nem "por performance": saldo guardado
   só está certo enquanto ninguém editar o passado, e a correção passa a depender de
   alguém lembrar de rodar um recálculo.

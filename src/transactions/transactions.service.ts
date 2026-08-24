@@ -28,6 +28,9 @@ import {
   TransactionsSummaryTotals,
 } from './dto/transactions-summary.dto';
 import { splitInstallments } from './utils/installment.util';
+import { CreateCardPurchaseDto } from './dto/create-card-purchase.dto';
+import { isCreditCard } from '../accounts/entities/account.entity';
+import { placeCardPurchase } from '../accounts/utils/invoice.util';
 import { addMonths, normalizeToFirstOfMonth } from './utils/date.util';
 
 interface SummaryRow {
@@ -78,6 +81,7 @@ export class TransactionsService {
 
     const account = await this.findAccount(dto.accountId, userId);
     this.assertAccountNotArchived(account);
+    this.assertNotCreditCard(account);
 
     const installmentTotal = dto.installmentTotal ?? 1;
     const totalAmount = new Decimal(dto.amount);
@@ -107,6 +111,113 @@ export class TransactionsService {
         destinationAccountId: null,
         competenceDate: addMonths(firstCompetence, i),
         dueDate: addMonths(dto.dueDate, i),
+        parentTransactionId: parentId,
+        installmentNumber: i + 1,
+        installmentTotal,
+        installmentPlanAmount:
+          i === 0 && installmentTotal > 1 ? totalAmount : null,
+        notes: dto.notes ?? null,
+      });
+
+      const saved: Transaction = await this.transactions.save(tx);
+      if (i === 0) parentId = saved.id;
+      rows.push(saved);
+    }
+
+    return rows;
+  }
+
+  /**
+   * Compra no cartão de crédito.
+   *
+   * TRÊS COISAS SÃO DIFERENTES de um lançamento comum, e todas saem da
+   * mesma ideia: no cartão o dinheiro anda em dois momentos, e esta linha
+   * registra o PRIMEIRO.
+   *
+   * 1. **A fatura é derivada da data da compra**, pela regra de
+   *    fechamento do cartão, e o resultado fica CONGELADO em
+   *    `competenceDate`. Mudar o fechamento depois não reatribui nada —
+   *    ver o docblock de `Account.closingDay`.
+   * 2. **Nasce PAID, com `paidAt` = data da compra.** Precedente direto do
+   *    movimento de caixa da operação (Bloco 3c): "operação é fato
+   *    consumado, e transferência PENDING não moveria saldo nenhum". No
+   *    cartão o dinheiro andou de verdade na hora da compra — do limite
+   *    para o lojista. O que ainda não andou é o pagamento ao banco, e
+   *    esse é o outro evento, com linha própria.
+   * 3. **É EXPENSE, e o pagamento da fatura é TRANSFER.** A despesa é
+   *    registrada UMA vez, aqui. Lançar o pagamento da fatura como
+   *    despesa contaria o mesmo gasto duas vezes e inutilizaria o
+   *    relatório por categoria em todo mês com fatura — terceira
+   *    ocorrência do mesmo padrão (par receita/despesa no 3b, aporte como
+   *    despesa no 3c).
+   *
+   * A alternativa que foi descartada: nascer PENDING e virar PAID quando
+   * a fatura fosse paga. Quitar uma fatura passaria a ter que virar N
+   * linhas de uma vez, e meia virada deixa dinheiro sumido — o problema
+   * que a transferência de UMA linha só existe para não ter.
+   *
+   * Consequência assumida: um 12x deixa as 12 parcelas PAGAS de cara, e o
+   * saldo do cartão mostra os R$ 1.200 inteiros, não R$ 100. É o número
+   * certo — o limite foi comprometido inteiro hoje, que é o que o cartão
+   * real mostra. A fatura de cada mês continua em R$ 100, porque ela
+   * agrupa por competência.
+   */
+  async createCardPurchase(
+    userId: string,
+    dto: CreateCardPurchaseDto,
+  ): Promise<Transaction[]> {
+    const category = await this.categories.findOne({
+      where: { id: dto.categoryId, userId },
+    });
+    if (!category) throw new NotFoundException('Categoria não encontrada');
+    if (category.type !== dto.type) {
+      throw new BadRequestException(
+        'O tipo da transação não corresponde ao tipo da categoria',
+      );
+    }
+    this.assertCategoryNotArchived(category);
+
+    const card = await this.findAccount(dto.accountId, userId);
+    this.assertAccountNotArchived(card);
+    if (!isCreditCard(card)) {
+      throw new BadRequestException(
+        `"${card.name}" não é um cartão de crédito. Lançamento em conta de ` +
+          'caixa é POST /transactions, que pede competenceDate e dueDate — ' +
+          'aqui os dois são derivados do fechamento do cartão.',
+      );
+    }
+
+    const invoice = placeCardPurchase(dto.purchaseDate, {
+      closingDay: card.closingDay!,
+      dueDay: card.dueDay!,
+    });
+
+    const installmentTotal = dto.installmentTotal ?? 1;
+    const totalAmount = new Decimal(dto.amount);
+    const installmentAmounts = splitInstallments(totalAmount, installmentTotal);
+    // A data da compra vale para TODAS as parcelas: o fato aconteceu uma
+    // vez. O que anda mês a mês é a fatura em que cada parcela cai.
+    const purchasedAt = new Date(`${dto.purchaseDate}T00:00:00.000Z`);
+
+    const rows: Transaction[] = [];
+    let parentId: string | null = null;
+
+    for (let i = 0; i < installmentTotal; i++) {
+      const tx = this.transactions.create({
+        userId,
+        type: dto.type as unknown as TransactionKind,
+        status: TransactionStatus.PAID,
+        paidAt: purchasedAt,
+        amount: installmentAmounts[i],
+        description: dto.description,
+        categoryId: category.id,
+        categoryNameSnapshot: category.name,
+        accountId: card.id,
+        destinationAccountId: null,
+        // `addMonths` sempre a partir do ORIGINAL, nunca do anterior: é o
+        // que impede o drift de 31/01 -> 28/02 -> 28/03 no vencimento.
+        competenceDate: addMonths(invoice.referenceMonth, i),
+        dueDate: addMonths(invoice.dueDate, i),
         parentTransactionId: parentId,
         installmentNumber: i + 1,
         installmentTotal,
@@ -158,6 +269,20 @@ export class TransactionsService {
     this.assertAccountNotArchived(from);
     this.assertAccountNotArchived(to);
 
+    // Sair DE um cartão é saque no crédito ou pagar cartão com cartão.
+    // Nenhum dos dois é dinheiro andando entre contas próprias — o
+    // primeiro é empréstimo com juros que o sistema não modela, o segundo
+    // é dívida trocando de credor. Recusar é honesto; aceitar deixaria o
+    // saldo certo e o significado errado.
+    if (isCreditCard(from)) {
+      throw new BadRequestException(
+        `"${from.name}" é um cartão de crédito e não pode ser a ORIGEM de ` +
+          'uma transferência. Pagar a fatura é transferir DA conta bancária ' +
+          'PARA o cartão; saque no crédito e pagamento de cartão com cartão ' +
+          'estão fora do escopo.',
+      );
+    }
+
     const transfer = this.transactions.create({
       userId,
       type: TransactionKind.TRANSFER,
@@ -168,6 +293,15 @@ export class TransactionsService {
       categoryNameSnapshot: null,
       accountId: from.id,
       destinationAccountId: to.id,
+      // QUANDO O DESTINO É UM CARTÃO, esta competência é o VÍNCULO com a
+      // fatura que está sendo quitada: a fatura derivada soma os
+      // pagamentos que têm a competência dela. Sai de graça no campo que
+      // já existia, sem coluna nova.
+      //
+      // É convenção de service, não garantia de banco — nada no CHECK
+      // impede uma competência errada. Um `settlesInvoiceMonth` explícito
+      // não seria mais forte (também é uma data solta), e um `invoiceId`
+      // só existiria com a tabela de faturas que este bloco recusou.
       competenceDate: normalizeToFirstOfMonth(dto.competenceDate),
       dueDate: dto.dueDate,
       parentTransactionId: null,
@@ -630,6 +764,28 @@ export class TransactionsService {
    * Vale para pagar, desfazer pagamento, cancelar, editar e excluir: o
    * movimento não tem vida própria em NENHUMA dessas dimensões.
    */
+  /**
+   * `POST /transactions` recusa cartão em vez de aceitar e adivinhar.
+   *
+   * Um lançamento comum traz `competenceDate` e `dueDate` do cliente; no
+   * cartão os dois são DERIVADOS do fechamento. Aceitar os do cliente
+   * deixaria a compra numa fatura que a regra não escolheu, e ninguém
+   * notaria — o valor está certo, só está no mês errado.
+   *
+   * É a única mudança de contrato desta rota, e é aditiva: só passa a
+   * responder 400 para um tipo de conta que não existia antes.
+   */
+  private assertNotCreditCard(account: Account): void {
+    if (isCreditCard(account)) {
+      throw new BadRequestException(
+        `"${account.name}" é um cartão de crédito: use POST ` +
+          '/transactions/card-purchase, que deriva a fatura pela data da ' +
+          'compra e pelo dia de fechamento. Aqui a competência viria do ' +
+          'cliente e a compra cairia numa fatura que a regra não escolheu.',
+      );
+    }
+  }
+
   private assertNotOperationBound(tx: Transaction): void {
     if (tx.operationId) {
       throw new ConflictException(

@@ -23,6 +23,7 @@ import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { TransactionsService } from './transactions.service';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { CreateTransferDto } from './dto/create-transfer.dto';
+import { CreateCardPurchaseDto } from './dto/create-card-purchase.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { UpdateTransactionSeriesDto } from './dto/update-transaction-series.dto';
 import { MarkTransactionPaidDto } from './dto/mark-paid.dto';
@@ -61,11 +62,56 @@ export class TransactionsController {
     status: 409,
     description: 'Categoria ou conta arquivada não aceita lançamento novo.',
   })
+  @ApiResponse({
+    status: 400,
+    description:
+      'A conta é um CREDIT_CARD: compra no cartão é POST ' +
+      '/transactions/card-purchase, porque a competência e o vencimento ' +
+      'saem da regra de fechamento, não do cliente.',
+  })
   create(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateTransactionDto,
   ) {
     return this.transactionsService.create(user.userId, dto);
+  }
+
+  @Post('card-purchase')
+  @ApiOperation({
+    summary: 'Registra uma compra no cartão de crédito',
+    description:
+      'A fatura é DERIVADA da data da compra pelo dia de fechamento do ' +
+      'cartão, e congelada na linha — mudar o fechamento depois não ' +
+      'reatribui nada. Nasce PAGA na data da compra: no cartão o dinheiro ' +
+      'anda na hora, e o pagamento ao banco é outro evento (uma ' +
+      'transferência para o cartão). Parcelada, cada parcela cai na fatura ' +
+      'seguinte e todas nascem pagas — o limite foi comprometido inteiro. ' +
+      'Use type=INCOME para estorno, que é evento novo e cai na fatura ' +
+      'aberta na data em que aconteceu.',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Compra registrada; array com uma linha por parcela.',
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'A conta não é CREDIT_CARD (use POST /transactions), ou o tipo não ' +
+      'corresponde ao da categoria.',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Categoria ou conta não encontrada.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Categoria ou cartão arquivado não aceita lançamento novo.',
+  })
+  createCardPurchase(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateCardPurchaseDto,
+  ) {
+    return this.transactionsService.createCardPurchase(user.userId, dto);
   }
 
   @Post('transfer')

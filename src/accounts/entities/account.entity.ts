@@ -17,6 +17,30 @@ export enum AccountType {
   CHECKING = 'CHECKING',
   SAVINGS = 'SAVINGS',
   CASH = 'CASH',
+  CREDIT_CARD = 'CREDIT_CARD',
+}
+
+/**
+ * Cartão é conta, e não entidade própria, por uma razão estrutural: o
+ * pagamento da fatura é uma transferência banco -> cartão, e o CHECK
+ * `chk_transactions_transfer_shape` já exige que os dois lados de uma
+ * transferência sem operação sejam CONTAS. Com o cartão fora de
+ * `accounts`, aquele CHECK teria que ganhar um terceiro formato (como
+ * ganhou no Bloco 3c para o investimento) e o `UNION ALL` do
+ * `AccountBalanceService` um terceiro braço. Cartão como conta custa duas
+ * colunas; cartão como entidade própria custa a constraint mais delicada
+ * do sistema.
+ *
+ * O saldo de um cartão é a fórmula que já existe, sem uma linha nova: as
+ * compras entram como despesa PAGA e o pagamento da fatura entra como
+ * transferência recebida, então `currentBalance` é a DÍVIDA em aberto,
+ * negativa. Por isso ele fica FORA do `totalBalance` de
+ * `GET /accounts/summary`, que responde "quanto eu tenho agora" — somar
+ * dívida ali transformaria o número herói em patrimônio líquido, em
+ * silêncio.
+ */
+export function isCreditCard(account: { type: AccountType }): boolean {
+  return account.type === AccountType.CREDIT_CARD;
 }
 
 /**
@@ -54,6 +78,40 @@ export class Account {
 
   @Column({ type: 'enum', enum: AccountType })
   type: AccountType;
+
+  /**
+   * Dia do FECHAMENTO da fatura. Não nulo apenas em `CREDIT_CARD`, e o
+   * CHECK `chk_accounts_credit_card_shape` garante os dois sentidos: sem
+   * cartão não há dia, com cartão os dois dias existem.
+   *
+   * Guarda o DIA (1-31), nunca uma data de ciclo: a data de cada
+   * fechamento é derivada com clamp ao último dia do mês (dia 31 fecha em
+   * 30/11 e 28/02), na mesma regra que `addMonths` já usa nas parcelas.
+   *
+   * MUDAR ESTE DIA NÃO REESCREVE NENHUMA FATURA. A regra de fechamento
+   * roda UMA VEZ, no nascimento do lançamento, e o resultado fica
+   * congelado em `transactions.competenceDate` — a fatura é agrupada por
+   * esse valor gravado, não recalculada daqui. É o mesmo mecanismo do
+   * `categoryNameSnapshot`: congela-se o derivado onde o input pode mudar
+   * depois. Sem isso, trocar o dia de fechamento reescreveria em silêncio
+   * faturas que o dono já viu e pagou — que é justamente o argumento que
+   * obrigaria a materializar a fatura numa tabela. Congelando, ele cai.
+   *
+   * A consequência tem que ser DITA a quem muda, não deduzida: o PATCH
+   * responde com `closingRuleChangeWarning` explicando que o passado não
+   * se move e que a regra nova vale das próximas compras em diante.
+   */
+  @Column({ type: 'int', nullable: true })
+  closingDay: number | null;
+
+  /**
+   * Dia do VENCIMENTO da fatura, e o que define QUAL MÊS a fatura é: a
+   * fatura é identificada pelo mês em que vence, não pelo mês em que
+   * fecha. Ver o docblock de `invoice.util.ts` — a convenção viaja no
+   * payload da fatura, porque a tela não pode inferi-la.
+   */
+  @Column({ type: 'int', nullable: true })
+  dueDay: number | null;
 
   /**
    * Saldo informado pelo dono em `initialDate` — o número que o banco

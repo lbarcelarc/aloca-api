@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import Decimal from 'decimal.js';
-import { Account, AccountType } from './entities/account.entity';
+import { Account, AccountType, isCreditCard } from './entities/account.entity';
 import {
   AccountDisregardedBefore,
   AccountWithBalance,
@@ -46,6 +46,8 @@ interface BalanceRow {
   initialBalance: string;
   initialDate: string | Date;
   archivedAt: Date | null;
+  closingDay: number | null;
+  dueDay: number | null;
   paidIncome: string;
   paidExpense: string;
   transfersIn: string;
@@ -118,6 +120,8 @@ export class AccountBalanceService {
       .addSelect('a."initialBalance"', 'initialBalance')
       .addSelect('a."initialDate"', 'initialDate')
       .addSelect('a."archivedAt"', 'archivedAt')
+      .addSelect('a."closingDay"', 'closingDay')
+      .addSelect('a."dueDay"', 'dueDay')
       .addSelect(
         `COALESCE(SUM(t.amount) FILTER (WHERE ${paidSince} AND t.kind = 'INCOME'), 0)`,
         'paidIncome',
@@ -146,6 +150,8 @@ export class AccountBalanceService {
       .addGroupBy('a."initialBalance"')
       .addGroupBy('a."initialDate"')
       .addGroupBy('a."archivedAt"')
+      .addGroupBy('a."closingDay"')
+      .addGroupBy('a."dueDay"')
       .orderBy('a.name', 'ASC');
 
     if (!includeArchived) {
@@ -171,17 +177,43 @@ export class AccountBalanceService {
     return balance;
   }
 
+  /**
+   * CARTÃO NÃO ENTRA NO `totalBalance`, e a separação é o ponto.
+   *
+   * O saldo de um cartão é a dívida em aberto, negativa. Somá-lo aqui
+   * transformaria "quanto eu tenho agora" em patrimônio líquido — mudança
+   * de SIGNIFICADO do número herói, em silêncio, que é exatamente o tipo
+   * de coisa que este projeto recusa em toda parte. Quem tem R$ 5.000 no
+   * banco e R$ 1.200 de fatura tem cinco mil e deve mil e duzentos; o
+   * total misto (3.800) não responde nenhuma das duas perguntas.
+   *
+   * A dívida sai ao lado, POSITIVA (`creditCardDebt` = 1200, não -1200):
+   * "dívida de -1.200" é ambíguo o suficiente para a tela errar o sinal.
+   * Somar os dois é decisão do front, com os dois números na mão.
+   *
+   * Não há caso legado: nenhum cartão existia antes desta migration, então
+   * `totalBalance` continua devolvendo exatamente o que devolvia.
+   */
   async getSummary(userId: string): Promise<AccountsBalanceSummary> {
     // Sem includeArchived: o total consolidado é só das contas em uso —
     // ver o docblock de AccountsBalanceSummary.
     const balances = await this.getBalances(userId);
+    const cash = balances.filter((account) => !isCreditCard(account));
+    const cards = balances.filter((account) => isCreditCard(account));
 
     const summary = new AccountsBalanceSummary();
-    summary.totalBalance = balances.reduce(
+    summary.totalBalance = cash.reduce(
       (total, account) => total.plus(account.currentBalance),
       new Decimal(0),
     );
-    summary.accountCount = balances.length;
+    summary.accountCount = cash.length;
+    summary.creditCardDebt = cards
+      .reduce(
+        (total, account) => total.plus(account.currentBalance),
+        new Decimal(0),
+      )
+      .negated();
+    summary.creditCardCount = cards.length;
     summary.generatedAt = new Date().toISOString();
     return summary;
   }
@@ -191,6 +223,8 @@ export class AccountBalanceService {
     balance.id = row.id;
     balance.name = row.name;
     balance.type = row.type;
+    balance.closingDay = row.closingDay;
+    balance.dueDay = row.dueDay;
     balance.initialBalance = new Decimal(row.initialBalance);
     // A coluna é `date`, mas o driver pode devolver Date dependendo do
     // caminho da query — a resposta tem que sair 'YYYY-MM-DD' nos dois.

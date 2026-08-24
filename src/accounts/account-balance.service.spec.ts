@@ -10,6 +10,8 @@ interface RawRow {
   initialBalance: string;
   initialDate: string;
   archivedAt: Date | null;
+  closingDay: number | null;
+  dueDay: number | null;
   paidIncome: string;
   paidExpense: string;
   transfersIn: string;
@@ -34,6 +36,8 @@ describe('AccountBalanceService', () => {
     initialBalance: '1000.00',
     initialDate: '2026-08-01',
     archivedAt: null,
+    closingDay: null,
+    dueDay: null,
     paidIncome: '0',
     paidExpense: '0',
     transfersIn: '0',
@@ -202,5 +206,82 @@ describe('AccountBalanceService', () => {
     // Chamou sem includeArchived: o "quanto eu tenho agora" é das contas em
     // uso, e conta arquivada é conta que o dono declarou fora do caixa.
     expect(wheres).toContain('a."archivedAt" IS NULL');
+  });
+
+  describe('cartão de crédito no consolidado', () => {
+    const cartao = (overrides: Partial<RawRow> = {}): RawRow =>
+      row({
+        id: 'card-1',
+        name: 'Nubank Cartão',
+        type: AccountType.CREDIT_CARD,
+        closingDay: 25,
+        dueDay: 5,
+        initialBalance: '0.00',
+        ...overrides,
+      });
+
+    /**
+     * O ponto do bloco: somar dívida em `totalBalance` transformaria
+     * "quanto eu tenho agora" em patrimônio líquido, em silêncio.
+     */
+    it('a dívida do cartão NÃO entra no totalBalance', async () => {
+      rows = [
+        row({ id: 'acc-1', initialBalance: '5000.00' }),
+        cartao({ paidExpense: '1200.00' }),
+      ];
+
+      const summary = await service.getSummary(userId);
+
+      expect(summary.totalBalance.toFixed(2)).toBe('5000.00');
+      expect(summary.accountCount).toBe(1);
+    });
+
+    it('a dívida sai ao lado e POSITIVA', async () => {
+      rows = [
+        row({ id: 'acc-1', initialBalance: '5000.00' }),
+        cartao({ paidExpense: '1200.00' }),
+      ];
+
+      const summary = await service.getSummary(userId);
+
+      expect(summary.creditCardDebt.toFixed(2)).toBe('1200.00');
+      expect(summary.creditCardCount).toBe(1);
+    });
+
+    it('fatura paga zera a dívida sem mexer no total de caixa', async () => {
+      rows = [
+        row({ id: 'acc-1', initialBalance: '5000.00', paidExpense: '0' }),
+        cartao({ paidExpense: '1200.00', transfersIn: '1200.00' }),
+      ];
+
+      const summary = await service.getSummary(userId);
+
+      expect(summary.creditCardDebt.toFixed(2)).toBe('0.00');
+      expect(summary.totalBalance.toFixed(2)).toBe('5000.00');
+    });
+
+    it('sem cartão nenhum, o total continua sendo o que sempre foi', async () => {
+      rows = [
+        row({ id: 'acc-1', paidIncome: '500.00' }),
+        row({ id: 'acc-2', initialBalance: '250.25', paidExpense: '50.25' }),
+      ];
+
+      const summary = await service.getSummary(userId);
+
+      expect(summary.totalBalance.toFixed(2)).toBe('1700.00');
+      expect(summary.accountCount).toBe(2);
+      expect(summary.creditCardDebt.toFixed(2)).toBe('0.00');
+      expect(summary.creditCardCount).toBe(0);
+    });
+
+    it('o saldo do cartão sai negativo na listagem, com os dias do ciclo', async () => {
+      rows = [cartao({ paidExpense: '1200.00' })];
+
+      const [saldo] = await service.getBalances(userId);
+
+      expect(saldo.currentBalance.toFixed(2)).toBe('-1200.00');
+      expect(saldo.closingDay).toBe(25);
+      expect(saldo.dueDay).toBe(5);
+    });
   });
 });

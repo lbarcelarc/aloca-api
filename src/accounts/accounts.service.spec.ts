@@ -1,6 +1,10 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { AccountsService } from './accounts.service';
 import { Account, AccountType } from './entities/account.entity';
@@ -232,6 +236,119 @@ describe('AccountsService', () => {
       await service.remove('acc-1', userId);
 
       expect(accountsRepo.softRemove).toHaveBeenCalledWith(account);
+    });
+  });
+
+  describe('cartão de crédito', () => {
+    const cartao = (overrides: Partial<Account> = {}): Account =>
+      makeAccount({
+        name: 'Nubank Cartão',
+        type: AccountType.CREDIT_CARD,
+        closingDay: 25,
+        dueDay: 5,
+        ...overrides,
+      });
+
+    it('exige closingDay e dueDay ao criar um cartão', async () => {
+      await expect(
+        service.create(userId, {
+          name: 'Nubank Cartão',
+          type: AccountType.CREDIT_CARD,
+          initialBalance: '0.00',
+          initialDate: '2026-08-20',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('RECUSA closingDay em conta que não é cartão', async () => {
+      await expect(
+        service.create(userId, {
+          name: 'Nubank',
+          type: AccountType.CHECKING,
+          initialBalance: '0.00',
+          initialDate: '2026-08-20',
+          closingDay: 25,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('grava os dois dias quando o tipo é cartão', async () => {
+      const criada = await service.create(userId, {
+        name: 'Nubank Cartão',
+        type: AccountType.CREDIT_CARD,
+        initialBalance: '0.00',
+        initialDate: '2026-08-20',
+        closingDay: 25,
+        dueDay: 5,
+      });
+
+      expect(criada.closingDay).toBe(25);
+      expect(criada.dueDay).toBe(5);
+    });
+
+    it('não avisa nada quando a regra de fechamento não mudou', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao());
+
+      const atualizada = await service.update('acc-1', userId, {
+        name: 'Nubank Roxinho',
+      });
+
+      expect(atualizada.closingRuleChangeWarning).toBeUndefined();
+    });
+
+    /**
+     * O ponto em que o usuário se engana: muda o dia esperando que as
+     * faturas antigas se reorganizem. O silêncio pareceria confirmação.
+     */
+    it('avisa que a mudança do fechamento NÃO reatribui o passado', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao());
+      movementCount = 8;
+
+      const atualizada = await service.update('acc-1', userId, {
+        closingDay: 20,
+      });
+
+      expect(atualizada.closingDay).toBe(20);
+      expect(atualizada.closingRuleChangeWarning).toContain('25 -> 20');
+      expect(atualizada.closingRuleChangeWarning).toContain('8 lançamento(s)');
+      expect(atualizada.closingRuleChangeWarning).toContain('PRÓXIMAS');
+      expect(atualizada.closingRuleChangeWarning).toContain(
+        'NÃO foram reatribuídos',
+      );
+    });
+
+    it('avisa também quando só o vencimento muda', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao());
+      movementCount = 0;
+
+      const atualizada = await service.update('acc-1', userId, { dueDay: 12 });
+
+      expect(atualizada.closingRuleChangeWarning).toContain('5 -> 12');
+      expect(atualizada.closingRuleChangeWarning).toContain(
+        'não havia fatura a preservar',
+      );
+    });
+
+    it('a mensagem de arquivar manda PAGAR a fatura, não transferir saldo', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao());
+      balances.getBalance.mockResolvedValueOnce({
+        currentBalance: new Decimal('-1170.00'),
+      });
+
+      await expect(service.archive('acc-1', userId)).rejects.toThrow(
+        /Pague a fatura em aberto/,
+      );
+    });
+
+    it('conta de caixa continua mandando transferir o saldo', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
+      balances.getBalance.mockResolvedValueOnce({
+        currentBalance: new Decimal('500.00'),
+      });
+
+      await expect(service.archive('acc-1', userId)).rejects.toThrow(
+        /Transfira o saldo/,
+      );
     });
   });
 });

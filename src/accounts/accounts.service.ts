@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -6,11 +7,12 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Not, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
-import { Account } from './entities/account.entity';
+import { Account, AccountType, isCreditCard } from './entities/account.entity';
 import { Transaction } from '../transactions/entities/transaction.entity';
 import { AccountBalanceService } from './account-balance.service';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
+import { AccountUpdateResult } from './dto/account-update-result.dto';
 
 @Injectable()
 export class AccountsService {
@@ -38,6 +40,7 @@ export class AccountsService {
    */
   async create(userId: string, dto: CreateAccountDto): Promise<Account> {
     await this.assertNameAvailable(userId, dto.name);
+    this.assertCardShape(dto.type, dto.closingDay, dto.dueDay);
 
     const account = this.accounts.create({
       userId,
@@ -45,6 +48,8 @@ export class AccountsService {
       type: dto.type,
       initialBalance: new Decimal(dto.initialBalance),
       initialDate: dto.initialDate,
+      closingDay: dto.closingDay ?? null,
+      dueDay: dto.dueDay ?? null,
     });
     return this.accounts.save(account);
   }
@@ -77,7 +82,7 @@ export class AccountsService {
     id: string,
     userId: string,
     dto: UpdateAccountDto,
-  ): Promise<Account> {
+  ): Promise<AccountUpdateResult> {
     const account = await this.findOne(id, userId);
 
     if (dto.name !== undefined && dto.name !== account.name) {
@@ -85,6 +90,12 @@ export class AccountsService {
       account.name = dto.name;
     }
     if (dto.type !== undefined) account.type = dto.type;
+
+    const previousClosingDay = account.closingDay;
+    const previousDueDay = account.dueDay;
+    if (dto.closingDay !== undefined) account.closingDay = dto.closingDay;
+    if (dto.dueDay !== undefined) account.dueDay = dto.dueDay;
+    this.assertCardShape(account.type, account.closingDay, account.dueDay);
 
     const changesOpening =
       dto.initialBalance !== undefined || dto.initialDate !== undefined;
@@ -107,7 +118,102 @@ export class AccountsService {
       }
     }
 
-    return this.accounts.save(account);
+    const changesClosingRule =
+      account.closingDay !== previousClosingDay ||
+      account.dueDay !== previousDueDay;
+
+    const saved = await this.accounts.save(account);
+    if (!changesClosingRule) return saved;
+
+    return Object.assign(saved, {
+      closingRuleChangeWarning: await this.buildClosingRuleWarning(
+        userId,
+        saved,
+        previousClosingDay,
+        previousDueDay,
+      ),
+    });
+  }
+
+  /**
+   * O aviso da mudança da regra de fechamento.
+   *
+   * Existe porque este é o ponto em que o usuário se engana: muda o dia
+   * do fechamento esperando que as faturas antigas se reorganizem, e o
+   * silêncio pareceria confirmação de que reorganizaram. Nada se move — a
+   * atribuição de fatura é congelada em `competenceDate` no nascimento da
+   * linha (ver o docblock de `Account.closingDay`) —, e o certo é a
+   * resposta dizer o que fez E o que não fez, no formato do
+   * `staleMonthsWarning` do snapshot mensal.
+   *
+   * A contagem entra na frase de propósito: "8 lançamentos continuam nas
+   * faturas em que já estavam" é verificável na tela; "o passado não
+   * muda" é uma promessa que o usuário não tem como conferir.
+   */
+  private async buildClosingRuleWarning(
+    userId: string,
+    account: Account,
+    previousClosingDay: number | null,
+    previousDueDay: number | null,
+  ): Promise<string> {
+    const partes: string[] = [];
+    if (account.closingDay !== previousClosingDay) {
+      partes.push(
+        `fechamento ${previousClosingDay ?? '—'} -> ${account.closingDay ?? '—'}`,
+      );
+    }
+    if (account.dueDay !== previousDueDay) {
+      partes.push(
+        `vencimento ${previousDueDay ?? '—'} -> ${account.dueDay ?? '—'}`,
+      );
+    }
+
+    const movements = await this.countMovements(userId, account.id);
+    const passado =
+      movements === 0
+        ? 'Não há lançamento nenhum neste cartão, então não havia fatura a preservar.'
+        : `Os ${movements} lançamento(s) que já existem NÃO foram reatribuídos: ` +
+          'cada um continua na fatura em que nasceu, inclusive os da fatura ' +
+          'ainda aberta. Faturas já vistas e pagas não mudam de valor.';
+
+    return (
+      `Regra alterada (${partes.join(', ')}) e ela vale só das PRÓXIMAS ` +
+      `compras em diante. ${passado} Se a intenção era corrigir uma compra ` +
+      'que caiu na fatura errada, o caminho é a compra, não o cartão: ' +
+      'desfaça o pagamento dela, exclua e lance de novo com a data certa.'
+    );
+  }
+
+  /**
+   * A forma do cartão, checada nos dois sentidos: `CREDIT_CARD` exige os
+   * dois dias, e qualquer outro tipo os RECUSA. Recusar importa tanto
+   * quanto exigir — uma conta corrente com `closingDay` gravado seria um
+   * campo mentindo que aquela conta tem fatura, e o CHECK
+   * `chk_accounts_credit_card_shape` recusaria no banco de qualquer forma:
+   * melhor um 400 explicando que um 500 traduzido.
+   */
+  private assertCardShape(
+    type: AccountType,
+    closingDay: number | null | undefined,
+    dueDay: number | null | undefined,
+  ): void {
+    if (isCreditCard({ type })) {
+      if (closingDay == null || dueDay == null) {
+        throw new BadRequestException(
+          'Cartão de crédito exige closingDay e dueDay: sem os dois não há ' +
+            'como dizer em qual fatura uma compra cai, e a compra não teria ' +
+            'onde nascer.',
+        );
+      }
+      return;
+    }
+
+    if (closingDay != null || dueDay != null) {
+      throw new BadRequestException(
+        'closingDay e dueDay só existem em conta do tipo CREDIT_CARD: conta ' +
+          'de caixa não tem fatura.',
+      );
+    }
   }
 
   /**
@@ -136,11 +242,24 @@ export class AccountsService {
 
     const balance = await this.balances.getBalance(id, userId);
     if (!balance.currentBalance.isZero()) {
+      // A regra é a mesma nos dois casos (saldo diferente de zero não
+      // pode sair do consolidado em silêncio), mas a SAÍDA não é:
+      // "transfira o saldo" não é o que se faz com um cartão devendo, e
+      // uma mensagem que manda fazer o que não se faz é pior que
+      // mensagem nenhuma.
+      const saida = isCreditCard(account)
+        ? 'Pague a fatura em aberto antes de arquivar (POST ' +
+          '/transactions/transfer da conta bancária para este cartão).'
+        : 'Transfira o saldo para outra conta antes de arquivar.';
+      const oQueE = isCreditCard(account)
+        ? 'dívida de fatura em aberto'
+        : 'saldo';
+
       throw new ConflictException(
-        `"${account.name}" tem saldo de ${balance.currentBalance.toFixed(2)} ` +
-          'e não pode ser arquivada — conta arquivada sai do saldo ' +
-          'consolidado, e o dinheiro sumiria do total sem ter sido gasto. ' +
-          'Transfira o saldo para outra conta antes de arquivar.',
+        `"${account.name}" tem ${oQueE} de ` +
+          `${balance.currentBalance.toFixed(2)} e não pode ser arquivada — ` +
+          'conta arquivada sai do saldo consolidado, e o valor sumiria do ' +
+          `total sem ter sido gasto nem pago. ${saida}`,
       );
     }
 

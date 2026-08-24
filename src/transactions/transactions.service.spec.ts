@@ -890,4 +890,206 @@ describe('TransactionsService', () => {
       ).rejects.toThrow(/\/operations\/op-1/);
     });
   });
+
+  describe('compra no cartão de crédito', () => {
+    const cartao: Account = {
+      ...account,
+      id: 'card-1',
+      name: 'Nubank Cartão',
+      type: AccountType.CREDIT_CARD,
+      closingDay: 25,
+      dueDay: 5,
+    };
+
+    const compra = {
+      type: TransactionType.EXPENSE,
+      description: 'Mercado',
+      categoryId: category.id,
+      accountId: cartao.id,
+      amount: '300.00',
+      purchaseDate: '2026-08-26',
+    };
+
+    it('deriva a fatura pela regra de fechamento e nasce PAGA na data da compra', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao);
+
+      const [tx] = await service.createCardPurchase(userId, compra);
+
+      // 26/08 passou do fechamento (25): fecha em 25/09 e vence em 05/10.
+      expect(tx.competenceDate).toBe('2026-10-01');
+      expect(tx.dueDate).toBe('2026-10-05');
+      expect(tx.status).toBe(TransactionStatus.PAID);
+      expect(tx.paidAt?.toISOString().slice(0, 10)).toBe('2026-08-26');
+      expect(tx.accountId).toBe(cartao.id);
+      expect(tx.destinationAccountId).toBeNull();
+    });
+
+    it('compra ANTES do fechamento cai na fatura anterior', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao);
+
+      const [tx] = await service.createCardPurchase(userId, {
+        ...compra,
+        purchaseDate: '2026-08-24',
+      });
+
+      expect(tx.competenceDate).toBe('2026-09-01');
+    });
+
+    it('cada parcela cai na fatura seguinte, e todas nascem pagas', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao);
+
+      const parcelas = await service.createCardPurchase(userId, {
+        ...compra,
+        amount: '1200.00',
+        installmentTotal: 12,
+      });
+
+      expect(parcelas).toHaveLength(12);
+      expect(parcelas.map((p) => p.competenceDate)).toEqual([
+        '2026-10-01',
+        '2026-11-01',
+        '2026-12-01',
+        '2027-01-01',
+        '2027-02-01',
+        '2027-03-01',
+        '2027-04-01',
+        '2027-05-01',
+        '2027-06-01',
+        '2027-07-01',
+        '2027-08-01',
+        '2027-09-01',
+      ]);
+      expect(parcelas.every((p) => p.status === TransactionStatus.PAID)).toBe(
+        true,
+      );
+      // A data da compra é a MESMA em todas: o fato aconteceu uma vez.
+      expect(new Set(parcelas.map((p) => p.paidAt?.toISOString())).size).toBe(
+        1,
+      );
+      const soma = parcelas.reduce(
+        (total, p) => total.plus(p.amount),
+        new Decimal(0),
+      );
+      expect(soma.toFixed(2)).toBe('1200.00');
+    });
+
+    it('o vencimento das parcelas sai sempre do original, sem drift de mês curto', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce({
+        ...cartao,
+        closingDay: 20,
+        dueDay: 31,
+      });
+
+      const parcelas = await service.createCardPurchase(userId, {
+        ...compra,
+        purchaseDate: '2026-12-15',
+        installmentTotal: 4,
+      });
+
+      // 31/12, 31/01, 28/02 (clampado) e 31/03 — a de março volta a 31
+      // porque a soma é sempre a partir do original, nunca do anterior.
+      expect(parcelas.map((p) => p.dueDate)).toEqual([
+        '2026-12-31',
+        '2027-01-31',
+        '2027-02-28',
+        '2027-03-31',
+      ]);
+    });
+
+    it('estorno é INCOME e cai na fatura aberta na data em que aconteceu', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao);
+      categoriesRepo.findOne.mockResolvedValueOnce({
+        ...category,
+        type: TransactionType.INCOME,
+        name: 'Estorno',
+      });
+
+      const [tx] = await service.createCardPurchase(userId, {
+        ...compra,
+        type: TransactionType.INCOME,
+        description: 'Estorno mercado',
+        purchaseDate: '2026-09-10',
+      });
+
+      expect(tx.type).toBe(TransactionKind.INCOME);
+      expect(tx.competenceDate).toBe('2026-10-01');
+    });
+
+    it('recusa conta de caixa, apontando POST /transactions', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(account);
+
+      await expect(
+        service.createCardPurchase(userId, {
+          ...compra,
+          accountId: account.id,
+        }),
+      ).rejects.toThrow(/não é um cartão de crédito/);
+    });
+  });
+
+  describe('cartão nas rotas que já existiam', () => {
+    const cartao: Account = {
+      ...account,
+      id: 'card-1',
+      name: 'Nubank Cartão',
+      type: AccountType.CREDIT_CARD,
+      closingDay: 25,
+      dueDay: 5,
+    };
+
+    it('POST /transactions recusa cartão apontando a rota de compra', async () => {
+      accountsRepo.findOne.mockResolvedValueOnce(cartao);
+
+      await expect(
+        service.create(userId, {
+          type: TransactionType.EXPENSE,
+          description: 'Mercado',
+          categoryId: category.id,
+          accountId: cartao.id,
+          amount: '100.00',
+          competenceDate: '2026-08-01',
+          dueDate: '2026-08-10',
+        }),
+      ).rejects.toThrow(/card-purchase/);
+    });
+
+    it('transferência PARA o cartão é permitida — é o pagamento da fatura', async () => {
+      accountsRepo.findOne.mockReset();
+      accountsRepo.findOne
+        .mockResolvedValueOnce(account)
+        .mockResolvedValueOnce(cartao);
+
+      const transfer = await service.createTransfer(userId, {
+        description: 'Pagamento fatura outubro',
+        fromAccountId: account.id,
+        toAccountId: cartao.id,
+        amount: '1170.00',
+        competenceDate: '2026-10-15',
+        dueDate: '2026-10-05',
+      });
+
+      expect(transfer.destinationAccountId).toBe(cartao.id);
+      // A competência é o VÍNCULO com a fatura quitada.
+      expect(transfer.competenceDate).toBe('2026-10-01');
+      expect(transfer.categoryId).toBeNull();
+    });
+
+    it('transferência A PARTIR do cartão é recusada', async () => {
+      accountsRepo.findOne.mockReset();
+      accountsRepo.findOne
+        .mockResolvedValueOnce(cartao)
+        .mockResolvedValueOnce(account);
+
+      await expect(
+        service.createTransfer(userId, {
+          description: 'Saque',
+          fromAccountId: cartao.id,
+          toAccountId: account.id,
+          amount: '100.00',
+          competenceDate: '2026-10-01',
+          dueDate: '2026-10-05',
+        }),
+      ).rejects.toThrow(/não pode ser a ORIGEM/);
+    });
+  });
 });

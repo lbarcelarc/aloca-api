@@ -1,10 +1,13 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEnum,
+  IsInt,
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
+  Min,
 } from 'class-validator';
 import { AccountType } from '../entities/account.entity';
 import { ISO_DATE_REGEX, SIGNED_MONEY_REGEX } from './create-account.dto';
@@ -48,4 +51,25 @@ export class UpdateAccountDto {
     message: 'initialDate deve estar no formato YYYY-MM-DD',
   })
   initialDate?: string;
+
+  /**
+   * Editáveis a qualquer momento, INCLUSIVE com fatura já formada — e sem
+   * reescrever nada do passado. A resposta traz
+   * `closingRuleChangeWarning` dizendo exatamente isso, porque é aqui que
+   * o usuário se engana: mudar o dia esperando corrigir faturas antigas
+   * não faz nada, e o silêncio pareceria confirmação.
+   */
+  @ApiPropertyOptional({ example: 20, minimum: 1, maximum: 31 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(31)
+  closingDay?: number;
+
+  @ApiPropertyOptional({ example: 1, minimum: 1, maximum: 31 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(31)
+  dueDay?: number;
 }
