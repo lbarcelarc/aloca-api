@@ -46,12 +46,13 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-426 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+439 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
-e 408 antes do snapshot mensal, que trouxe 18), **mais 17 testes de
+408 antes do snapshot mensal, que trouxe 18; e 426 antes das guardas de exclusão de
+cadastro, que trouxeram 13), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-426 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+439 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -110,9 +111,11 @@ mais `walletId`, e não sobrou enum, índice, constraint ou sequence com `wallet
 `transactions`, `accounts` (Bloco 3), `budgets`, `assets`, `custodians`, `operations`,
 `fixed_income_applications`, `tax_monthly_assessments` e `migrations`.
 
-**O banco está VAZIO desde 20/08/2026**: zero linha em todas as tabelas de dado (o dono
-limpou antes do Bloco 3, e o smoke test daquele bloco foi apagado junto com o usuário
-descartável que o criou). Não há nem o dado sintético que havia antes, nem dado real.
+**O banco está VAZIO desde 20/08/2026**: zero linha em todas as tabelas de dado, com a
+única exceção de 1 usuário cadastrado depois (conferido no Neon em 24/08/2026: zero
+`operations`, zero `transactions`, zero `assets`, zero `custodians`, zero renda fixa). O
+dono limpou antes do Bloco 3, e o smoke test daquele bloco foi apagado junto com o
+usuário descartável que o criou. Não há nem o dado sintético que havia antes, nem dado real.
 Duas consequências: (1) mudança estrutural que exigiria backfill custa zero, e foi
 exatamente isso que permitiu ao Bloco 3 tornar `transactions.accountId` obrigatório sem
 conta padrão retroativa; (2) os fluxos já foram exercitados ponta a ponta por HTTP, mas
@@ -704,6 +707,67 @@ todo mês é "estou melhorando". Guardar é barato.
   `staleMonthsWarning` apontando o backfill. Não regrava sozinho porque o backfill
   percorre todos os meses e é decisão de quem chama.
 
+## Exclusão de cadastro com vínculo — 24/08/2026
+
+Achado ao preparar a carga do histórico real. `DELETE /custodians/:id` e
+`DELETE /assets/:id` faziam `softDelete` sem checar nada, enquanto contas e
+categorias já recusavam exclusão com vínculo desde a 6i e o Bloco 3. Era a
+única família de cadastro sem a guarda — e a que mais dói, porque custódia e
+preço médio são calculados POR ativo e POR corretora.
+
+- **FK RESTRICT não defende nada contra soft delete.** `operations.custodianId`,
+  `operations.assetId` e `fixed_income_applications.custodianId` são RESTRICT,
+  o que dava a impressão de garantia estrutural. Mas `softDelete`/`softRemove`
+  é UPDATE de `deletedAt`, não DELETE: nenhuma FK dispara. O cadastro sumia
+  das leituras e as operações dele seguiam no banco apontando para uma linha
+  que o TypeORM não devolve mais. **Sempre que a proteção depender de FK,
+  conferir se o caminho é DELETE de verdade** — este projeto quase não tem.
+- **A guarda é de service, com a MESMA forma de recusa de contas e
+  categorias**: 409, cadastro nomeado entre aspas, contagem por vínculo, razão
+  e saída. `CustodiansService.remove` conta operações e aplicações de renda
+  fixa; `AssetsService.remove` conta operações (é o único vínculo de `assets`
+  hoje — renda fixa não tem ativo, e as carteiras saíram no Bloco 1). Os dois
+  passaram a excluir por `softRemove(entity)`, que era a convenção da casa e
+  estava furada nos dois.
+- **Sem `archivedAt` para corretora nem para ativo**, ao contrário de contas e
+  categorias: a mensagem manda mexer no que está dentro, e não aponta um
+  arquivamento que não existe. Se um dia incomodar, é feature nova, não
+  ajuste da mensagem.
+- **`listPositions` carrega ativo e corretora com `withDeleted: true`**, em
+  lote, em vez de chamar `getPosition` por par. `getPosition` faz `findOne` sem
+  soft-deletados e lança 404: **uma única corretora apagada com operações
+  derrubava a LISTA INTEIRA com 404**, não só a linha dela. **E junto o
+  `GET /dashboard/summary`**, que consome estas posições — a tela Início
+  inteira caía por causa de um cadastro apagado. Medido em Postgres de teste em
+  24/08/2026: antes, `DELETE` respondia 200 e as duas rotas passavam a 404;
+  depois, `DELETE` responde 409 e as duas seguem 200. `GET /tax/report/annual`
+  sobreviveu nos dois casos, porque a apuração é montada direto das operações,
+  sem passar pelo cadastro.
+- **A guarda impede caso NOVO; ela não desfaz o que já foi apagado.** Por isso
+  as duas correções, e não só a guarda: a operação continua no banco apontando
+  para a linha soft-deletada, e posição é FATO do ledger — ela existe mesmo com
+  o cadastro apagado, e sumir com a linha esconderia patrimônio. O `deletedAt`
+  do ativo e da corretora viaja no payload, que é o que permite ao front
+  marcar a linha como cadastro apagado em vez de exibi-la como ativa.
+- **`getPosition` continua ESTRITO de propósito.** A rota é a consulta de UM
+  par pedido explicitamente, e devolver registro apagado como se estivesse
+  ativo seria pior que a recusa. A tolerância vive só onde o custo de recusar é
+  derrubar a lista inteira por causa de uma linha.
+- **Cadastro faltando de vez estoura erro nomeado**, em vez de a posição
+  desaparecer da lista. É estado impossível (as FKs são RESTRICT, e nenhum hard
+  delete passa com operação viva), e patrimônio não pode sumir em silêncio nem
+  no caminho impossível.
+- **O unique parcial em `deletedAt IS NULL` fica como está.** Depois da guarda,
+  só é excluível o cadastro com ZERO vínculos, então liberar o nome não deixa
+  órfão nenhum — não é o caso de contas e categorias, em que arquivar precisa
+  reservar o nome para que desarquivar nunca falhe (aqui não existe
+  desarquivar). Para dado JÁ apagado antes da guarda restaria a ambiguidade de
+  duas linhas com o mesmo nome, uma apagada segurando as operações e outra viva
+  vazia; **conferido no Neon em 24/08/2026 que não existe nenhum caso**, nem em
+  `custodians` nem em `assets` (as duas tabelas estão com zero linhas). Se
+  aparecer, o conserto é reviver a linha que tem operações e apagar a duplicata
+  vazia — não migration.
+
 ## Próximo passo
 
 **Ajustar o `aloca-web` às contas, cadastrar a carteira REAL, e fechar as lacunas que o
@@ -856,6 +920,20 @@ src/
 - Prejuízo em uma classe de ativo (ex: cripto) não compensa lucro em outra (ex: ações).
 - Compra e venda do mesmo ativo no mesmo dia é sinalizada automaticamente como day
   trade (tributação 20%) e tratada em saldo separado do swing trade (15%).
+
+**Exclusão de cadastro**
+
+- Cadastro referenciado por operação, aplicação, lançamento ou orçamento NÃO é
+  excluível: 409 nomeando o registro e contando os vínculos. Vale para contas,
+  categorias, corretoras e ativos, e a forma da resposta é a mesma nos quatro —
+  não inventar uma quinta.
+- **Não confiar em FK RESTRICT para proteger cadastro contra soft delete.**
+  `softDelete`/`softRemove` é UPDATE de `deletedAt` e não dispara FK nenhuma.
+  Quem protege é a contagem no service.
+- Leitura que percorre uma coleção NUNCA pode morrer por causa de um item:
+  `listPositions` carrega cadastro com `withDeleted` porque um único registro
+  apagado derrubava a lista inteira e o dashboard junto. Consulta de UM
+  registro pedido explicitamente segue estrita (404).
 
 **Escrita pela entity carregada**
 
@@ -1081,6 +1159,9 @@ Estado do schema em produção (Neon): 20 migrations aplicadas, a última sendo
 - Não fazer o default de um parâmetro cair no caminho CARO. `SWAGGER_ENABLED` é o
   exemplo que sobrou: a omissão escolhe o lado fechado, e só a string exata `true`
   liga. (O `includeInsight` seguia a mesma regra e saiu com o `ai-insights`.)
+- **Não deixar leitura de coleção depender de `findOne` estrito por item.** Foi
+  assim que uma corretora apagada derrubou a tela de posições inteira e o
+  `GET /dashboard/summary` — ver "Exclusão de cadastro com vínculo".
 - Não trocar `save(entity)`/`softRemove(entity)`/`remove(entity)` por `update`/`delete`
   por critério: a escrita pela entity carregada passa pela validação e pelos hooks de
   entidade do TypeORM. A escolha nasceu com a auditoria, mas não morreu com ela.

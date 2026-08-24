@@ -81,12 +81,15 @@ export class AssetsController {
 
   @Delete(':id')
   @ApiOperation({
-    summary: 'Remove (soft delete) um ativo',
+    summary: 'Remove (soft delete) um ativo sem operações',
     description:
-      'Operations referenciam o ativo por FK RESTRICT — o histórico nunca é perdido.',
+      'Recusado com 409 se houver operação do ativo: a FK é RESTRICT, mas ' +
+      'soft delete é UPDATE e não a dispara — o histórico ficaria ' +
+      'apontando para cadastro apagado.',
   })
   @ApiResponse({ status: 200, description: 'Ativo removido.' })
   @ApiResponse({ status: 404, description: 'Ativo não encontrado.' })
+  @ApiResponse({ status: 409, description: 'O ativo tem operações.' })
   remove(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,

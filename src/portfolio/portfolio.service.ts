@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Operation } from '../operations/entities/operation.entity';
 import { Asset } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
@@ -36,6 +36,13 @@ export class PortfolioService {
     private readonly custodians: Repository<Custodian>,
   ) {}
 
+  /**
+   * Continua ESTRITO de propósito: cadastro apagado responde 404 aqui.
+   * A rota é a consulta de UM par pedido explicitamente, e devolver o
+   * registro apagado como se estivesse ativo seria pior que a recusa. A
+   * tolerância vive em `listPositions`, onde o custo de recusar é derrubar
+   * a lista inteira por causa de uma linha.
+   */
   async getPosition(
     userId: string,
     assetId: string,
@@ -67,6 +74,25 @@ export class PortfolioService {
    * Vale registrar o motivo, porque ele sobrevive à feature: manter o recorte
    * fora daqui é o que impede o módulo do fato de depender do módulo do
    * rótulo, e é o que mantinha o grafo de módulos sem ciclo.
+   *
+   * CARREGA ATIVO E CORRETORA COM `withDeleted`, e isso não é detalhe de
+   * performance. Antes, cada par chamava `getPosition`, que faz `findOne`
+   * SEM soft-deletados e lança 404: uma única corretora apagada com
+   * operações derrubava a LISTA INTEIRA com 404, não só a linha dela — e
+   * junto o `GET /dashboard/summary`, que consome estas posições
+   * (reproduzido em banco de teste em 24/08/2026).
+   *
+   * A guarda de `CustodiansService.remove` impede casos NOVOS, mas não
+   * desfaz o que já foi apagado: a operação continua no banco apontando
+   * para a linha soft-deletada. Aqui a posição é fato do ledger, então ela
+   * EXISTE mesmo com o cadastro apagado, e some-la seria esconder
+   * patrimônio. O `deletedAt` do ativo e da corretora viaja no payload, que
+   * é o que permite ao front marcar a linha como cadastro apagado em vez de
+   * exibi-la como ativa.
+   *
+   * As entidades não podem faltar: as duas FKs são RESTRICT, então nenhum
+   * hard delete é possível enquanto houver operação. Faltar é estado
+   * impossível, e o erro diz isso em vez de sumir com a linha.
    */
   async listPositions(
     userId: string,
@@ -81,12 +107,41 @@ export class PortfolioService {
       .addGroupBy('o.custodianId')
       .getRawMany<{ assetId: string; custodianId: string }>();
 
+    if (pairs.length === 0) return [];
+
+    const [assets, custodians] = await Promise.all([
+      this.assets.find({
+        where: { userId, id: In(pairs.map((p) => p.assetId)) },
+        withDeleted: true,
+      }),
+      this.custodians.find({
+        where: { userId, id: In(pairs.map((p) => p.custodianId)) },
+        withDeleted: true,
+      }),
+    ]);
+    const assetById = new Map(assets.map((a) => [a.id, a]));
+    const custodianById = new Map(custodians.map((c) => [c.id, c]));
+
     const positions: PortfolioPosition[] = [];
     for (const pair of pairs) {
-      const position = await this.getPosition(
-        userId,
-        pair.assetId,
-        pair.custodianId,
+      const asset = assetById.get(pair.assetId);
+      const custodian = custodianById.get(pair.custodianId);
+      if (!asset || !custodian) {
+        throw new Error(
+          `Posição órfã: operações do usuário ${userId} referenciam ativo ` +
+            `${pair.assetId} / corretora ${pair.custodianId}, que não estão ` +
+            'no banco nem entre os apagados. As FKs são RESTRICT, então ' +
+            'isso não deveria ser possível.',
+        );
+      }
+
+      const operations = await this.operations.find({
+        where: { userId, assetId: pair.assetId, custodianId: pair.custodianId },
+      });
+      const position = new PortfolioPosition(
+        asset,
+        custodian,
+        calculatePosition(operations),
       );
       if (includeZero || position.quantity.greaterThan(0)) {
         positions.push(position);

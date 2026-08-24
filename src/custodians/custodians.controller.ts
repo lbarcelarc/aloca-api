@@ -88,14 +88,20 @@ export class CustodiansController {
 
   @Delete(':id')
   @ApiOperation({
-    summary: 'Remove (soft delete) uma corretora',
+    summary: 'Remove (soft delete) uma corretora sem vínculo',
     description:
-      'Operations e aplicações de renda fixa referenciam a corretora por FK RESTRICT.',
+      'Recusado com 409 se houver operação ou aplicação de renda fixa na ' +
+      'corretora: a FK é RESTRICT, mas soft delete é UPDATE e não a ' +
+      'dispara — o histórico ficaria apontando para cadastro apagado.',
   })
   @ApiResponse({ status: 200, description: 'Corretora removida.' })
   @ApiResponse({
     status: 404,
     description: 'Corretora/custodiante não encontrada.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'A corretora tem operações ou aplicações de renda fixa.',
   })
   remove(
     @CurrentUser() user: AuthenticatedUser,

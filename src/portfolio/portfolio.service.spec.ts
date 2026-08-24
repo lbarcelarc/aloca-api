@@ -13,8 +13,8 @@ import { Custodian } from '../custodians/entities/custodian.entity';
 describe('PortfolioService', () => {
   let service: PortfolioService;
   let operationsRepo: { find: jest.Mock; createQueryBuilder: jest.Mock };
-  let assetsRepo: { findOne: jest.Mock };
-  let custodiansRepo: { findOne: jest.Mock };
+  let assetsRepo: { findOne: jest.Mock; find: jest.Mock };
+  let custodiansRepo: { findOne: jest.Mock; find: jest.Mock };
   let queryBuilder: {
     select: jest.Mock;
     addSelect: jest.Mock;
@@ -68,8 +68,14 @@ describe('PortfolioService', () => {
       find: jest.fn().mockResolvedValue([buyOp('100', '10')]),
       createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
     };
-    assetsRepo = { findOne: jest.fn().mockResolvedValue(asset) };
-    custodiansRepo = { findOne: jest.fn().mockResolvedValue(custodian) };
+    assetsRepo = {
+      findOne: jest.fn().mockResolvedValue(asset),
+      find: jest.fn().mockResolvedValue([asset]),
+    };
+    custodiansRepo = {
+      findOne: jest.fn().mockResolvedValue(custodian),
+      find: jest.fn().mockResolvedValue([custodian]),
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -122,5 +128,51 @@ describe('PortfolioService', () => {
 
     expect(positions).toHaveLength(1);
     expect(positions[0].quantity.toString()).toBe('0');
+  });
+
+  /**
+   * A regressão do Bloco 3f: uma corretora soft-deletada com operações
+   * fazia `listPositions` responder 404 pela lista inteira, porque cada
+   * par passava por `getPosition`, que exclui apagados e lança.
+   */
+  it('lista a posição de uma corretora soft-deletada em vez de estourar 404', async () => {
+    const deletedCustodian = {
+      ...custodian,
+      deletedAt: new Date('2026-08-01'),
+    } as Custodian;
+    custodiansRepo.find.mockResolvedValue([deletedCustodian]);
+    custodiansRepo.findOne.mockResolvedValue(null);
+
+    const positions = await service.listPositions(userId);
+
+    expect(positions).toHaveLength(1);
+    expect(positions[0].custodian.deletedAt).not.toBeNull();
+    expect(positions[0].quantity.toString()).toBe('100');
+  });
+
+  it('carrega ativo e corretora incluindo os apagados', async () => {
+    await service.listPositions(userId);
+
+    expect(assetsRepo.find).toHaveBeenCalledWith(
+      expect.objectContaining({ withDeleted: true }),
+    );
+    expect(custodiansRepo.find).toHaveBeenCalledWith(
+      expect.objectContaining({ withDeleted: true }),
+    );
+  });
+
+  it('recusa posição órfã em vez de sumir com a linha', async () => {
+    custodiansRepo.find.mockResolvedValue([]);
+
+    await expect(service.listPositions(userId)).rejects.toThrow(/Posição órfã/);
+  });
+
+  it('não consulta cadastro nenhum quando não há operação', async () => {
+    queryBuilder.getRawMany.mockResolvedValue([]);
+
+    const positions = await service.listPositions(userId);
+
+    expect(positions).toEqual([]);
+    expect(assetsRepo.find).not.toHaveBeenCalled();
   });
 });
