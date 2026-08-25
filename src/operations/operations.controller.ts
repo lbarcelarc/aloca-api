@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -20,6 +21,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { OperationsService } from './operations.service';
 import { CreateOperationDto } from './dto/create-operation.dto';
+import { UpdateOperationDto } from './dto/update-operation.dto';
 import { FindOperationsQueryDto } from './dto/find-operations-query.dto';
 
 @ApiTags('operations')
@@ -83,6 +85,38 @@ export class OperationsController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.operationsService.findOne(id, user.userId);
+  }
+
+  @Patch(':id')
+  @ApiOperation({
+    summary: 'Corrige uma operação já registrada (escopo estreito)',
+    description:
+      'Editável: quantity, unitPrice, fees, operationDate, notes e cashAccountId. ' +
+      'Ativo, corretora e tipo são RECUSADOS com 400 e a razão escrita — trocar o par (ativo, corretora) reescreveria dois ledgers de uma vez; corretora errada se corrige com DELETE + POST. ' +
+      'A custódia é revalidada sobre a SÉRIE INTEIRA com a operação já substituída, e a recusa NOMEIA a venda futura que ficaria sem lastro. ' +
+      'O movimento de caixa vinculado é sincronizado nos quatro casos (valor, data, ganhou conta, perdeu conta) na MESMA transação — `cashAccountId: null` remove a ponte, omitir mantém. ' +
+      'A resposta traz `cashMovementChange`, `detachedFromImportBatch` e, quando o ledger mudou, `snapshotStaleWarning` e `taxAssessmentWarning`: nenhum snapshot é regravado sozinho.',
+  })
+  @ApiResponse({ status: 200, description: 'Operação corrigida.' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Campo não editável informado, quantidade/preço <= 0, taxas maiores que o produto da venda, campo de compra/venda em operação de outro tipo, ou a edição deixaria uma venda sem custódia.',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Operação ou conta não encontrada.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Conta de caixa arquivada sendo vinculada à operação.',
+  })
+  update(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateOperationDto,
+  ) {
+    return this.operationsService.update(id, user.userId, dto);
   }
 
   @Delete(':id')

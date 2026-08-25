@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, MoreThan, Repository } from 'typeorm';
+import { Between, MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import { AssetClass } from '../assets/entities/asset.entity';
 import {
@@ -251,6 +251,41 @@ export class PatrimonySnapshotService {
    * Não regrava sozinho, de propósito: o backfill percorre todos os meses
    * e é decisão de quem chamou. Mas o aviso não é opcional.
    */
+  /**
+   * Aviso de série obsoleta para quem MEXEU NO LEDGER fora do snapshot —
+   * hoje, a edição de operação (`PATCH /operations/:id`).
+   *
+   * A diferença para o `staleMonthsWarning` interno é o limite: lá o mês
+   * alvo acabou de ser regravado, então só os POSTERIORES ficaram velhos
+   * (`MoreThan`); aqui não se regravou nada, então o mês da operação
+   * também está velho (`MoreThanOrEqual`). Um `MoreThan` copiado sem
+   * pensar deixaria justamente o ponto mais óbvio de fora.
+   *
+   * Vale para as duas bases: quando o MARKET existir, uma operação
+   * retroativa muda a quantidade em custódia e portanto o valor a mercado
+   * daquele mês também.
+   */
+  async ledgerChangeWarning(
+    userId: string,
+    fromMonth: string,
+  ): Promise<string | undefined> {
+    const affected = await this.snapshots.find({
+      where: { userId, referenceMonth: MoreThanOrEqual(fromMonth) },
+    });
+    const months = new Set(
+      affected.map((row) => this.toIsoDate(row.referenceMonth)),
+    );
+    if (months.size === 0) return undefined;
+
+    return (
+      `A série de patrimônio tem ${months.size} mês(es) com snapshot em ` +
+      `${fromMonth.slice(0, 7)} ou depois, e todos passaram a divergir do ` +
+      'ledger: a operação editada entra na base de custo do mês dela e de ' +
+      'todos os seguintes. Rode POST /patrimony/snapshots/backfill para ' +
+      'regravar a série inteira.'
+    );
+  }
+
   private async staleMonthsWarning(
     userId: string,
     month: string,

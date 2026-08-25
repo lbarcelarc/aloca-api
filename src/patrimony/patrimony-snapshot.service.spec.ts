@@ -8,6 +8,7 @@ import {
   PatrimonySnapshot,
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
+import { FindOperator } from 'typeorm';
 import { AssetClass } from '../assets/entities/asset.entity';
 
 const AGOSTO = new Date('2026-08-23T12:00:00.000Z');
@@ -260,6 +261,61 @@ describe('PatrimonySnapshotService', () => {
         '2026-06-01',
         '2026-07-01',
       ]);
+    });
+  });
+
+  describe('ledgerChangeWarning (mexida no ledger fora do snapshot)', () => {
+    /**
+     * O `find` aqui APLICA o operador recebido, em vez de devolver linhas
+     * prontas. Sem isso o teste não testa o operador: um mock que ignora o
+     * `where` passa igual com `MoreThan` e com `MoreThanOrEqual`, e a
+     * decisão que este bloco existe para proteger ficaria sem cobertura.
+     */
+    const findApplyingOperator = (months: string[]) =>
+      jest.fn((options: { where: { referenceMonth: unknown } }) => {
+        const operator = options.where.referenceMonth as FindOperator<string>;
+        const bound = operator.value;
+        const keep = months.filter((month) => {
+          if (operator.type === 'moreThanOrEqual') return month >= bound;
+          if (operator.type === 'moreThan') return month > bound;
+          throw new Error(`operador não previsto no fake: ${operator.type}`);
+        });
+        return Promise.resolve(
+          keep.map((referenceMonth) => ({ referenceMonth })),
+        );
+      });
+
+    it('inclui o mês da PRÓPRIA operação editada, não só os posteriores', async () => {
+      // A diferença para o staleMonthsWarning interno: lá o mês alvo acabou
+      // de ser regravado e só os seguintes ficaram velhos; aqui nada foi
+      // regravado, então março também está velho. Com MoreThan, março sai
+      // do resultado e este teste falha — que é o ponto dele.
+      repo.find = findApplyingOperator(['2026-03-01', '2026-04-01']);
+
+      const warning = await service.ledgerChangeWarning('user-1', '2026-03-01');
+
+      expect(warning).toContain('2 mês(es)');
+      expect(warning).toContain('2026-03');
+      expect(warning).toContain('backfill');
+    });
+
+    it('usa um operador INCLUSIVO no limite, e não o exclusivo', async () => {
+      // A asserção direta sobre a fronteira: só existe o snapshot do mês da
+      // operação. Com MoreThan o resultado é vazio e não haveria aviso
+      // nenhum — o ponto mais óbvio da série ficaria mentindo em silêncio.
+      repo.find = findApplyingOperator(['2026-03-01']);
+
+      const warning = await service.ledgerChangeWarning('user-1', '2026-03-01');
+
+      expect(warning).toBeDefined();
+      expect(warning).toContain('1 mês(es)');
+    });
+
+    it('não avisa quando não há snapshot no período', async () => {
+      repo.find = findApplyingOperator(['2026-01-01', '2026-02-01']);
+      await expect(
+        service.ledgerChangeWarning('user-1', '2026-03-01'),
+      ).resolves.toBeUndefined();
     });
   });
 });

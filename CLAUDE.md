@@ -46,14 +46,15 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-509 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+544 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
 cadastro, que trouxeram 13; e 439 antes do cartão de crédito, que trouxe 70 — 38 deles
-só da regra de fechamento, quase todos de propriedade), **mais 17 testes de
+só da regra de fechamento, quase todos de propriedade; e 509 antes da edição de
+operação, que trouxe 35), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-509 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+544 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -532,11 +533,10 @@ retido na fonte**, então o valor creditado é líquido, e `operations.totalAmou
 declara se é bruto ou líquido — o `tax` apura `totalIrWithheldAtSource` a partir desse
 mesmo campo. Fazer a ponte antes de resolver isso seria escolher um número no escuro.
 
-**`PATCH /operations/:id` não existe**, e é por isso que a sincronização do movimento
-aparece só em `create` e `remove`. O aviso para quem for construí-lo está no docblock de
-`OperationsService.writeCashMovement`, com os quatro casos que a edição precisa cobrir
-(valor, data, ganhou conta, perdeu conta) e a regra de que `cash-movement.util.ts` é a
-ÚNICA fonte do cálculo. Edição que não sincronize deixa o saldo errado EM SILÊNCIO.
+**`PATCH /operations/:id` existe desde 24/08/2026** e sincroniza o movimento nos quatro
+casos (valor, data, ganhou conta, perdeu conta) — ver "Edição de operação" mais abaixo.
+`cash-movement.util.ts` continua sendo a ÚNICA fonte do cálculo, em `create` e em
+`update`: edição que não sincronize deixa o saldo errado EM SILÊNCIO.
 
 **Correção de 21/08/2026 — `GET /transactions/summary?accountId=` via um lado só.** O
 filtro por conta era `t.accountId = :accountId`, então o resumo contava apenas a perna de
@@ -707,6 +707,126 @@ todo mês é "estou melhorando". Guardar é barato.
   entre pontos da mesma série. Quando isso acontece, a resposta traz
   `staleMonthsWarning` apontando o backfill. Não regrava sozinho porque o backfill
   percorre todos os meses e é decisão de quem chama.
+
+## Edição de operação — `PATCH /operations/:id` (24/08/2026)
+
+Só havia POST, GET e DELETE. Corrigir uma quantidade digitada errada exigia excluir e
+recadastrar, e com a ponte do Bloco 3c isso passou a significar refazer o movimento de
+caixa junto — trabalho manual num caminho que o sistema podia fechar. **Sem migration:
+nenhuma coluna nova; o escopo inteiro cabe nos campos que já existiam.**
+
+- **ESCOPO ESTREITO, e o estreitamento é a decisão.** Editável é erro de REGISTRO sobre
+  um fato que aconteceu uma vez: `quantity`, `unitPrice`, `fees`, `operationDate`,
+  `notes` e `cashAccountId`. Mesma distinção do `unpay` do Bloco 3b — corrigir o que se
+  anotou errado, não representar um evento novo.
+- **Ativo, corretora e tipo são RECUSADOS com 400 e a razão escrita**, no padrão do
+  `UpdateTransactionDto`: campo recusado, nunca ignorado em silêncio. O
+  `forbidNonWhitelisted` global já barraria `assetId`, mas com "property assetId should
+  not exist", que diz que não passa e não diz o que fazer. Trocar o par (ativo,
+  corretora) reescreveria DOIS ledgers de uma vez — o que perdeu a operação e o que a
+  ganhou —, e cada um alimenta custódia, preço médio e apuração de IR. Corretora errada
+  se corrige com DELETE + POST.
+- **`null` é significativo** em `fees`, `notes` e `cashAccountId`: é LIMPAR. Ausente é
+  "não mexe". Sem a distinção não haveria como desfazer a ponte com o caixa de uma
+  operação que não devia tê-la.
+- **A custódia é revalidada sobre a SÉRIE INTEIRA com a operação já SUBSTITUÍDA**, nunca
+  sobre o candidato isolado. Não é rigor, é resultado: na criação a operação nova é a
+  última e basta perguntar se a posição comporta; na edição o que se mexe está no MEIO
+  da série, e reduzir uma compra de janeiro de 100 para 50 não quebra janeiro — deixa
+  sem lastro uma venda de agosto. Validar o candidato aprovaria a edição e faria
+  `calculatePosition` estourar em TODA leitura de portfólio e de apuração, com a causa
+  três passos atrás. Mesmo cuidado do `assertRemovalKeepsLedgerValid` do desfazer de
+  importação.
+- **A recusa NOMEIA a venda que quebrou** (quantidade, ticker, data e id), porque "não
+  pode" sem dizer qual linha conflita não tem saída: o usuário não tem como descobrir
+  sozinho qual das vendas do ano depende daquela compra. Para isso o
+  `InsufficientCustodyError` passou a carregar `available`/`requested` como campos, e
+  `findCustodyBreach` percorre a série pelo MESMO `applyOperation` — reparsear a
+  mensagem seria transformar texto em contrato, e recalcular custódia ali seria uma
+  segunda implementação da regra.
+- **Os quatro casos do movimento de caixa, na MESMA transação de banco**, e o resultado
+  sai em `cashMovementChange` (`CREATED` / `UPDATED` / `REMOVED` / `UNCHANGED` /
+  `NONE`). Os campos que dependem da operação — valor, direção, conta e as TRÊS datas —
+  saíram para `cashMovementFields`, usado pela criação e pela edição: em duas listas,
+  seria a forma mais fácil de a edição esquecer de mexer numa data. (Verificado: apagar
+  as datas de lá não compila.)
+- **A conta só é revalidada quando MUDA.** Manter a que já estava, numa operação cuja
+  data ou valor foi corrigido, não é lançamento novo — recusar por arquivamento
+  posterior prenderia justamente a correção de registro antigo para a qual a edição
+  existe. Vincular uma conta arquivada segue 409.
+
+### As três consequências que o aviso de `writeCashMovement` não mencionava
+
+- **Apuração fiscal: NÃO há cache para invalidar, e isso foi conferido.**
+  `tax_monthly_assessments` é reescrita a cada consulta (`TaxService.recalculate` replica
+  o ledger inteiro e remove os meses que deixaram de ter venda), então apagar linha aqui
+  seria escrever no banco para reescrever o mesmo valor no próximo GET. O que NÃO é
+  automático é a PESSOA: uma edição retroativa muda o ganho do mês e, pelo prejuízo
+  compensável, o de todos os meses seguintes — se o DARF já foi pago, o número mudou
+  depois do pagamento e nada diria. Por isso a resposta traz `taxAssessmentWarning`
+  apontando `GET /tax/report/annual`. **Se um dia a apuração deixar de ser recalculada a
+  cada leitura, este aviso vira invalidação de verdade.**
+- **Snapshot de patrimônio: avisa e NÃO regrava**, no formato do `staleMonthsWarning`.
+  `PatrimonySnapshotService.ledgerChangeWarning` usa `MoreThanOrEqual`, não `MoreThan`:
+  lá o mês alvo acabou de ser regravado e só os posteriores ficaram velhos; aqui nada
+  foi regravado, então o mês da própria operação também está velho — um `MoreThan`
+  copiado sem pensar deixaria de fora justamente o ponto mais óbvio. Quando a data muda,
+  o mês de corte é o MAIS ANTIGO entre o de antes e o de depois. Rodar o backfill é
+  decisão de quem chama. **O teste do operador não é vazio, e o mock que havia era**:
+  um `repo.find` que devolve linhas prontas ignora o `where` e passa igual com os dois
+  operadores. O fake do spec agora APLICA o operador recebido — verificado em
+  25/08/2026 que trocar por `MoreThan` derruba 2 dos 3 testes do bloco.
+- **Operação editada é DESVINCULADA do lote de importação** (`importBatchId` vai a
+  null), em vez de o desfazer passar a recusar lote com operação editada. Recusar
+  tiraria a saída do lote INTEIRO por causa de uma linha, e a mensagem não teria o que
+  sugerir — "edite de volta ao valor original" é pedir para desfazer uma correção feita
+  porque o arquivo estava errado. Desvincular é local e diz a verdade sobre o dado: o
+  valor gravado deixou de ser o que o arquivo dizia. **Consequência assumida, e por isso
+  ela sai na resposta em `detachedFromImportBatch`**: reimportar o mesmo arquivo depois
+  de desfazer traz a linha original de volta, e o dedup por (par, tipo, data,
+  quantidade, preço) NÃO vai casá-la com a editada — justamente porque os valores
+  mudaram —, então o par vira duas linhas. Desvincula também quando só o movimento de
+  caixa muda: o desfazer apaga a operação e não sabe de TRANSFER vinculada (a importação
+  nunca cria uma), e uma operação do lote que ganhasse caixa por edição deixaria o
+  movimento órfão. Edição só de `notes` não desvincula — não contradiz o arquivo. Edição
+  que não muda valor nenhum também não, porque a comparação é de valor antes/depois, não
+  de campo presente no corpo.
+
+Validado contra Postgres 16 real em 24/08/2026, por HTTP: os quatro casos do movimento
+com o saldo batendo a cada passo (compra 100 @34,90 + 9,90 debitando 3.499,90; reduzir
+para 50 movendo o saldo para 98.245,10; a data levando `competenceDate`, `dueDate` e
+`paidAt` junto; `cashAccountId: null` devolvendo 1.754,90 à conta e a conta de volta
+tirando de novo), a recusa nomeando a venda de agosto, o limite exato passando, o 409 de
+conta arquivada, o 400 de taxa maior que o produto da venda **sem deixar rastro no banco**
+(a validação acontece antes da transação), o desfazer de lote apagando a linha não
+editada e preservando a editada, e o portfólio conferindo com o caixa ao final
+(20 cotas, PM 35,33333333).
+
+Remedido de ponta a ponta em 25/08/2026, contra Postgres 16 em container e com a app
+subida com o cwd FORA do projeto (para que o `.env` de produção não fosse sequer lido —
+`DATABASE_URL` aponta para o Neon, e a medição não pode escrever lá). O que a segunda
+medição acrescentou:
+
+- **Os cinco estados de `cashMovementChange` num mesmo par**, com o saldo conferido a
+  cada passo: `NONE` → `CREATED` (2.009,90 debitados) → `UPDATED` por valor (1.009,90)
+  → `UPDATED` por data (as três datas indo de 03 para 05/2026 juntas) → `UNCHANGED` (só
+  `notes`) → `REMOVED` (saldo de volta a 100.000,00) → `CREATED` de novo.
+- **A apuração não é servida velha, e a razão é que não há o que invalidar.** Medido: a
+  edição NÃO regrava `tax_monthly_assessments` (a linha segue com o valor antigo logo
+  depois do PATCH), e o `GET /tax/report/annual` seguinte a reescreve a partir do
+  ledger. Com uma compra de janeiro editada de 40,00 para 100,00, agosto foi de
+  20.800/3.120 para 16.000/2.400 e **setembro de 29.200/4.380 para 28.000/4.200** — a
+  parte "e dos meses posteriores" do aviso, medida e não deduzida.
+- **O desfazer de lote preserva também o CADASTRO que a linha editada ainda usa**: o
+  ativo ITUB4, criado pela importação, sobreviveu ao `DELETE /imports/:id` porque a
+  operação editada continua apontando para ele; o BBDC4, sem operação sobrevivente,
+  foi apagado. `GET /portfolio/positions` e `GET /dashboard/summary` seguiram em 200 —
+  o par de rotas que a exclusão de cadastro derrubava antes da guarda de 24/08.
+- **Edição que não muda valor nenhum não emite aviso**: um PATCH de `quantity` para o
+  valor que já estava sai sem `taxAssessmentWarning` e sem desvincular do lote, porque
+  a comparação é de valor antes/depois. Confirmado que `before` guarda os valores (não
+  a referência da entity), que é o que faz `ledgerChanged` funcionar.
+
 
 ## Exclusão de cadastro com vínculo — 24/08/2026
 
@@ -977,6 +1097,11 @@ src/
   acrescentar filtro de tipo que possa ser esquecido.
 - Corrigir ou excluir lançamento PAGO é `PATCH /:id/unpay` seguido de edição/exclusão.
   Não afrouxar `assertEditable` para permitir edição direta de PAID.
+- Editar operação é `PATCH /operations/:id`, e o escopo é estreito de propósito:
+  quantidade, preço, taxas, data, observação e conta de caixa. Ativo, corretora e tipo
+  NÃO se editam — corrigir corretora errada é excluir e registrar de novo. Toda edição
+  revalida a custódia sobre a SÉRIE INTEIRA com a operação substituída, e a recusa
+  nomeia a venda futura que ficaria sem lastro.
 - Operação de investimento com `cashAccountId` gera UMA `TRANSFER` vinculada, gravada na
   MESMA transação de banco da operação. Essa linha pertence à operação: nunca alterá-la
   ou removê-la fora do `OperationsService`, e nunca deixar os dois lados em commits

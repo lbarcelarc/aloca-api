@@ -1,6 +1,7 @@
 import Decimal from 'decimal.js';
 import {
   calculatePosition,
+  findCustodyBreach,
   InsufficientCustodyError,
 } from './position-calculator.util';
 import { Operation, OperationType } from '../entities/operation.entity';
@@ -265,5 +266,96 @@ describe('calculatePosition', () => {
         }),
       ]),
     ).toThrow(InsufficientCustodyError);
+  });
+});
+
+describe('findCustodyBreach', () => {
+  beforeEach(() => {
+    opCounter = 0;
+  });
+
+  it('devolve null quando o ledger fecha', () => {
+    const ops = [
+      op({
+        type: OperationType.BUY,
+        quantity: dec('100'),
+        unitPrice: dec('10'),
+        operationDate: '2026-01-10',
+      }),
+      op({
+        type: OperationType.SELL,
+        quantity: dec('40'),
+        unitPrice: dec('12'),
+        operationDate: '2026-02-10',
+      }),
+    ];
+    expect(findCustodyBreach(ops)).toBeNull();
+  });
+
+  it('aponta a venda POSTERIOR que ficou sem lastro, não a compra mexida', () => {
+    // É o caso da edição: reduzir a compra de janeiro não quebra janeiro,
+    // quebra a venda de agosto. Um "não pode" que não diga isso não tem saída.
+    const ops = [
+      op({
+        type: OperationType.BUY,
+        quantity: dec('50'),
+        unitPrice: dec('10'),
+        operationDate: '2026-01-10',
+      }),
+      op({
+        type: OperationType.SELL,
+        quantity: dec('80'),
+        unitPrice: dec('12'),
+        operationDate: '2026-08-20',
+      }),
+    ];
+
+    const breach = findCustodyBreach(ops)!;
+
+    expect(breach.operation.operationDate).toBe('2026-08-20');
+    expect(breach.requested.toString()).toBe('80');
+    expect(breach.available.toString()).toBe('50');
+  });
+
+  it('devolve a PRIMEIRA quebra cronológica, não a última', () => {
+    const ops = [
+      op({
+        type: OperationType.SELL,
+        quantity: dec('1'),
+        unitPrice: dec('12'),
+        operationDate: '2026-03-01',
+      }),
+      op({
+        type: OperationType.SELL,
+        quantity: dec('2'),
+        unitPrice: dec('12'),
+        operationDate: '2026-09-01',
+      }),
+    ];
+    expect(findCustodyBreach(ops)!.operation.operationDate).toBe('2026-03-01');
+  });
+
+  it('considera desdobramento e bonificação como custódia disponível', () => {
+    const ops = [
+      op({
+        type: OperationType.BUY,
+        quantity: dec('100'),
+        unitPrice: dec('10'),
+        operationDate: '2026-01-10',
+      }),
+      op({
+        type: OperationType.SPLIT,
+        splitRatioFrom: 1,
+        splitRatioTo: 2,
+        operationDate: '2026-02-01',
+      }),
+      op({
+        type: OperationType.SELL,
+        quantity: dec('150'),
+        unitPrice: dec('6'),
+        operationDate: '2026-03-01',
+      }),
+    ];
+    expect(findCustodyBreach(ops)).toBeNull();
   });
 });

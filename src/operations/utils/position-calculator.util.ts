@@ -56,12 +56,22 @@ export interface PositionTimelineEntry {
 }
 
 export class InsufficientCustodyError extends Error {
+  /**
+   * Os dois números viajam com o erro, e não só dentro da mensagem: quem
+   * valida uma EDIÇÃO precisa dizer qual venda quebrou e por quanto, e
+   * reparsear a frase para descobrir seria transformar texto em contrato.
+   */
+  readonly available: Decimal;
+  readonly requested: Decimal;
+
   constructor(available: Decimal, requested: Decimal) {
     super(
       `Venda de ${requested.toString()} excede a custódia disponível ` +
         `(${available.toString()}) nessa corretora/custodiante`,
     );
     this.name = 'InsufficientCustodyError';
+    this.available = available;
+    this.requested = requested;
   }
 }
 
@@ -125,6 +135,16 @@ function applyOperation(before: Position, op: Operation): Position {
   return snapshot(quantity, totalCost);
 }
 
+/** Ordem em que o ledger é aplicado: data, e o desempate pela ordem de cadastro. */
+function sortChronologically(operations: Operation[]): Operation[] {
+  return [...operations].sort((a, b) => {
+    if (a.operationDate !== b.operationDate) {
+      return a.operationDate < b.operationDate ? -1 : 1;
+    }
+    return a.createdAt.getTime() - b.createdAt.getTime();
+  });
+}
+
 /**
  * Reconstrói a posição de um único par (assetId, custodianId) processando o
  * histórico de operations em ordem cronológica, e expõe a posição
@@ -135,12 +155,7 @@ function applyOperation(before: Position, op: Operation): Position {
 export function calculatePositionTimeline(
   operations: Operation[],
 ): PositionTimelineEntry[] {
-  const sorted = [...operations].sort((a, b) => {
-    if (a.operationDate !== b.operationDate) {
-      return a.operationDate < b.operationDate ? -1 : 1;
-    }
-    return a.createdAt.getTime() - b.createdAt.getTime();
-  });
+  const sorted = sortChronologically(operations);
 
   let position = snapshot(new Decimal(0), new Decimal(0));
   const timeline: PositionTimelineEntry[] = [];
@@ -165,4 +180,49 @@ export function calculatePosition(operations: Operation[]): Position {
   }
   const last = timeline[timeline.length - 1];
   return applyOperation(last.positionBefore, last.operation);
+}
+
+export interface CustodyBreach {
+  /** A operação que ficou sem lastro — nem sempre é a que foi editada. */
+  operation: Operation;
+  available: Decimal;
+  requested: Decimal;
+}
+
+/**
+ * Percorre a série inteira e devolve a PRIMEIRA venda que fica sem
+ * custódia, ou null se o ledger fecha.
+ *
+ * Existe por causa da EDIÇÃO de operação. `calculatePosition` responde
+ * "quebrou", que basta na criação — a operação nova é sempre a última do
+ * ponto de vista de quem pediu, e a culpada é evidente. Numa edição não é:
+ * reduzir a quantidade de uma compra de janeiro pode deixar sem lastro uma
+ * venda de agosto que o usuário nem tinha em mente. Recusar sem dizer qual
+ * venda quebrou vira "não pode" sem saída.
+ *
+ * O mesmo `applyOperation` do resto do arquivo. A alternativa — recalcular
+ * custódia aqui — seria uma segunda implementação da regra, capaz de
+ * discordar da que vale.
+ */
+export function findCustodyBreach(
+  operations: Operation[],
+): CustodyBreach | null {
+  let position = snapshot(new Decimal(0), new Decimal(0));
+
+  for (const op of sortChronologically(operations)) {
+    try {
+      position = applyOperation(position, op);
+    } catch (error) {
+      if (error instanceof InsufficientCustodyError) {
+        return {
+          operation: op,
+          available: error.available,
+          requested: error.requested,
+        };
+      }
+      throw error;
+    }
+  }
+
+  return null;
 }
