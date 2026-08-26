@@ -11,6 +11,7 @@ describe('DashboardService', () => {
   let patrimonyService: {
     getCurrentTotal: jest.Mock;
     getCompositionByClass: jest.Mock;
+    getFixedIncomeValuation: jest.Mock;
   };
   let taxReportService: { getMonthlyReport: jest.Mock };
 
@@ -43,6 +44,10 @@ describe('DashboardService', () => {
     patrimonyService = {
       getCurrentTotal: jest.fn().mockResolvedValue(new Decimal('10000.00')),
       getCompositionByClass: jest.fn().mockResolvedValue(composition),
+      getFixedIncomeValuation: jest.fn().mockResolvedValue({
+        total: new Decimal('4000.00'),
+        coverageWarning: null,
+      }),
     };
     taxReportService = {
       getMonthlyReport: jest.fn().mockResolvedValue(monthlyReport),
@@ -143,6 +148,7 @@ describe('DashboardService', () => {
 
     expect(Object.keys(result).sort()).toEqual([
       'compositionByClass',
+      'fixedIncomeCoverageWarning',
       'generatedAt',
       'taxLastMonth',
       'totalPatrimony',
@@ -157,5 +163,26 @@ describe('DashboardService', () => {
     expect(result.generatedAt).toMatch(
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
     );
+  });
+  describe('aviso de cobertura da renda fixa indexada', () => {
+    it('sai null quando não há nada a avisar', async () => {
+      const summary = await service.getSummary(userId);
+
+      expect(summary.fixedIncomeCoverageWarning).toBeNull();
+    });
+
+    it('repassa o aviso vindo do MESMO cálculo que alimenta o total', async () => {
+      // O número continua real (o apurado até onde a série alcança, nunca
+      // zero); o aviso é o que impede que ele seja lido como definitivo.
+      patrimonyService.getFixedIncomeValuation.mockResolvedValueOnce({
+        total: new Decimal('4000.00'),
+        coverageWarning: 'a série está publicada até 2026-08-21',
+      });
+
+      const summary = await service.getSummary(userId);
+
+      expect(summary.totalPatrimony).toBe('10000.00');
+      expect(summary.fixedIncomeCoverageWarning).toContain('2026-08-21');
+    });
   });
 });

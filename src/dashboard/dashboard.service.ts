@@ -35,10 +35,11 @@ export class DashboardService {
    * Fica para quando o uso com dado real disser qual é o número.
    */
   async getSummary(userId: string): Promise<DashboardSummary> {
-    const [totalPatrimony, compositionByClass, taxLastMonth] =
+    const [totalPatrimony, compositionByClass, fixedIncome, taxLastMonth] =
       await Promise.all([
         this.patrimonyService.getCurrentTotal(userId),
         this.patrimonyService.getCompositionByClass(userId),
+        this.patrimonyService.getFixedIncomeValuation(userId),
         this.getTaxLastMonth(userId),
       ]);
 
@@ -46,6 +47,10 @@ export class DashboardService {
       totalPatrimony: totalPatrimony.toFixed(2),
       compositionByClass,
       taxLastMonth,
+      // O aviso vem do MESMO cálculo que alimenta o total: se a renda fixa
+      // indexada foi apurada só até onde a série alcança, a tela precisa
+      // dizer isso ao lado do número, e não em documentação.
+      fixedIncomeCoverageWarning: fixedIncome.coverageWarning,
       generatedAt: new Date().toISOString(),
     };
   }

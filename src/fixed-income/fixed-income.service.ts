@@ -1,6 +1,8 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -9,6 +11,8 @@ import Decimal from 'decimal.js';
 import { Custodian } from '../custodians/entities/custodian.entity';
 import {
   FixedIncomeApplication,
+  FixedIncomeIndexType,
+  FixedIncomeRateMode,
   FixedIncomeStatus,
 } from './entities/fixed-income-application.entity';
 import { CreateApplicationDto } from './dto/create-application.dto';
@@ -16,8 +20,12 @@ import { RedeemApplicationDto } from './dto/redeem-application.dto';
 import {
   calculateRedemption,
   RedemptionResult,
+  RedemptionYield,
 } from './utils/redemption-calculator.util';
 import { daysElapsed } from './utils/days-elapsed.util';
+import { CdiSeriesService } from '../market-data/cdi-series.service';
+import { compoundFactor } from '../market-data/utils/compound-factor.util';
+import { addDays } from '../market-data/utils/date-window.util';
 
 @Injectable()
 export class FixedIncomeService {
@@ -26,6 +34,7 @@ export class FixedIncomeService {
     private readonly applications: Repository<FixedIncomeApplication>,
     @InjectRepository(Custodian)
     private readonly custodians: Repository<Custodian>,
+    private readonly cdiSeries: CdiSeriesService,
   ) {}
 
   async create(
@@ -39,12 +48,21 @@ export class FixedIncomeService {
       throw new NotFoundException('Corretora/custodiante não encontrada');
     }
 
+    const rateMode = dto.rateMode ?? FixedIncomeRateMode.RESOLVED;
+    this.assertRateShape(rateMode, dto);
+
     const application = this.applications.create({
       userId,
       custodianId: dto.custodianId,
       paperType: dto.paperType,
       indexType: dto.indexType,
-      contractedRate: new Decimal(dto.contractedRate),
+      rateMode,
+      contractedRate: dto.contractedRate
+        ? new Decimal(dto.contractedRate)
+        : null,
+      indexPercentage: dto.indexPercentage
+        ? new Decimal(dto.indexPercentage)
+        : null,
       principal: new Decimal(dto.principal),
       applicationDate: dto.applicationDate,
       status: FixedIncomeStatus.ATIVA,
@@ -79,12 +97,19 @@ export class FixedIncomeService {
     this.assertNotRedeemed(application, 'simular resgate');
     this.assertRedeemableDate(application, dto.redemptionDate);
 
+    const yieldSpec = await this.resolveYield(application, dto.redemptionDate);
+
+    // Simular ACEITA cobertura incompleta, e registrar o resgate não. A
+    // simulação é uma pergunta ("quanto teria hoje"), e responder "até
+    // 22/08, faltam dois dias de CDI" é uma resposta útil e honesta —
+    // ainda mais porque a alternativa seria recusar a tela inteira todo
+    // dia em que a taxa de ontem ainda não saiu.
     return calculateRedemption({
       paperType: application.paperType,
       principal: application.principal,
-      contractedRate: application.contractedRate,
       applicationDate: application.applicationDate,
       redemptionDate: dto.redemptionDate,
+      yieldSpec,
     });
   }
 
@@ -98,12 +123,15 @@ export class FixedIncomeService {
     this.assertNotRedeemed(application, 'resgatar');
     this.assertRedeemableDate(application, dto.redemptionDate);
 
+    const yieldSpec = await this.resolveYield(application, dto.redemptionDate);
+    this.assertCoverageComplete(yieldSpec);
+
     const result = calculateRedemption({
       paperType: application.paperType,
       principal: application.principal,
-      contractedRate: application.contractedRate,
       applicationDate: application.applicationDate,
       redemptionDate: dto.redemptionDate,
+      yieldSpec,
     });
 
     application.status = FixedIncomeStatus.RESGATADA;
@@ -123,6 +151,132 @@ export class FixedIncomeService {
     // carregada passa pela validação e pelos hooks de entidade do TypeORM,
     // que a exclusão por critério pula.
     await this.applications.softRemove(application);
+  }
+
+  /**
+   * De onde sai o fator de rendimento desta aplicação.
+   *
+   * Em `INDEXED`, o intervalo é SEMIABERTO: rende da data da aplicação
+   * (inclusive) até a VÉSPERA do resgate. O dia do resgate não acresce —
+   * é o que faz dois períodos emendados somarem exatamente o período
+   * inteiro, e é a propriedade que o produtório precisa ter para ser
+   * verificável.
+   */
+  private async resolveYield(
+    application: FixedIncomeApplication,
+    redemptionDate: string,
+  ): Promise<RedemptionYield> {
+    if (application.rateMode === FixedIncomeRateMode.RESOLVED) {
+      if (!application.contractedRate) {
+        // Estado impossível: o CHECK do banco exige contractedRate em
+        // RESOLVED. Estoura com nome em vez de render zero, na mesma
+        // escolha do cadastro faltante em listPositions.
+        throw new InternalServerErrorException(
+          `Aplicação ${application.id} está em rateMode RESOLVED sem taxa contratada.`,
+        );
+      }
+      return {
+        mode: FixedIncomeRateMode.RESOLVED,
+        contractedRate: application.contractedRate,
+      };
+    }
+
+    if (!application.indexPercentage) {
+      throw new InternalServerErrorException(
+        `Aplicação ${application.id} está em rateMode INDEXED sem percentual do indexador.`,
+      );
+    }
+
+    const window = await this.cdiSeries.window(
+      application.applicationDate,
+      addDays(redemptionDate, -1),
+    );
+
+    return {
+      mode: FixedIncomeRateMode.INDEXED,
+      growthFactor: compoundFactor(window.rates, application.indexPercentage),
+      coverage: window.coverage,
+    };
+  }
+
+  /**
+   * Registrar resgate com cobertura incompleta é RECUSADO.
+   *
+   * O resgate persiste valores FINAIS em `grossRedemptionValue`,
+   * `irWithheld` e companhia: gravar um número que se sabe curto o
+   * congela errado para sempre, e nada depois diria que ele estava
+   * incompleto. A simulação, que não grava nada, segue liberada.
+   *
+   * 409 e não 503: não é a fonte que está fora do ar (se estivesse, o
+   * `CdiSeriesService` já teria estourado), é um estado temporário do
+   * mundo — a taxa daquele dia ainda não foi publicada.
+   */
+  private assertCoverageComplete(yieldSpec: RedemptionYield): void {
+    if (
+      yieldSpec.mode !== FixedIncomeRateMode.INDEXED ||
+      yieldSpec.coverage.complete
+    ) {
+      return;
+    }
+
+    const { coveredThrough, through } = yieldSpec.coverage;
+    throw new ConflictException(
+      `A série do CDI está publicada até ${coveredThrough}, e o resgate ` +
+        `precisa dela até ${through}. Registrar agora gravaria um valor ` +
+        `menor que o devido, em definitivo. Aguarde a publicação (costuma ` +
+        `sair no dia útil seguinte) ou use simulate-redemption, que aceita ` +
+        `cobertura parcial e declara até onde foi.`,
+    );
+  }
+
+  /**
+   * A forma do par (modo, taxa) — a mesma que o CHECK
+   * `chk_fixed_income_rate_shape` garante no banco.
+   *
+   * Está nos dois lugares de propósito, e não é redundância inútil: o
+   * banco impede a linha malformada, o service diz O QUE FAZER. Campo
+   * recusado com a razão escrita, nunca ignorado em silêncio — mesmo
+   * padrão do `UpdateTransactionDto` e do `PATCH /operations/:id`.
+   */
+  private assertRateShape(
+    rateMode: FixedIncomeRateMode,
+    dto: CreateApplicationDto,
+  ): void {
+    if (rateMode === FixedIncomeRateMode.RESOLVED) {
+      if (!dto.contractedRate) {
+        throw new BadRequestException(
+          'rateMode RESOLVED exige contractedRate (taxa efetiva anualizada, ex: "13.65").',
+        );
+      }
+      if (dto.indexPercentage) {
+        throw new BadRequestException(
+          'indexPercentage só vale com rateMode INDEXED. Em RESOLVED, a taxa ' +
+            'já vem resolvida em contractedRate.',
+        );
+      }
+      return;
+    }
+
+    if (!dto.indexPercentage) {
+      throw new BadRequestException(
+        'rateMode INDEXED exige indexPercentage (percentual do indexador, ex: "115" para 115% do CDI).',
+      );
+    }
+    if (dto.contractedRate) {
+      throw new BadRequestException(
+        'contractedRate não vale com rateMode INDEXED: a taxa efetiva é ' +
+          'derivada da série real do indexador, não informada. Use ' +
+          'indexPercentage.',
+      );
+    }
+    if (dto.indexType !== FixedIncomeIndexType.CDI) {
+      throw new BadRequestException(
+        `rateMode INDEXED só está disponível para CDI, não para ${dto.indexType}. ` +
+          'IPCA tem defasagem de publicação e regra de pro-rata próprias, que ' +
+          'ficaram fora deste escopo: para esse papel, informe a taxa efetiva ' +
+          'em rateMode RESOLVED.',
+      );
+    }
   }
 
   /**

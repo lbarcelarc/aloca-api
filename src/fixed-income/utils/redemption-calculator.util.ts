@@ -1,20 +1,40 @@
 import Decimal from 'decimal.js';
-import { FixedIncomePaperType } from '../entities/fixed-income-application.entity';
+import {
+  FixedIncomePaperType,
+  FixedIncomeRateMode,
+} from '../entities/fixed-income-application.entity';
 import { daysElapsed as calculateDaysElapsed } from './days-elapsed.util';
 import { iofRateForDays } from './iof-table.util';
 import { irRateForDays } from './ir-table.util';
+import { SeriesCoverage } from '../../market-data/market-data.types';
 import {
   MONEY_SCALE,
   ResponseScale,
 } from '../../common/serialization/response-scale.decorator';
 
+/**
+ * De onde vem o fator de rendimento — as duas formas de contrato que
+ * convivem em definitivo.
+ *
+ * Em `INDEXED` o fator chega PRONTO, calculado sobre a série real pelo
+ * `CdiSeriesService`. Este módulo continua puro: não sabe o que é CDI, não
+ * faz HTTP e não lê banco. Foi o que permitiu manter os testes da tabela
+ * de IOF e IR intocados.
+ */
+export type RedemptionYield =
+  | { mode: FixedIncomeRateMode.RESOLVED; contractedRate: Decimal }
+  | {
+      mode: FixedIncomeRateMode.INDEXED;
+      growthFactor: Decimal;
+      coverage: SeriesCoverage;
+    };
+
 export interface RedemptionInput {
   paperType: FixedIncomePaperType;
   principal: Decimal;
-  /** Taxa efetiva anualizada, em % ao ano (ex: 13.65 = 13.65% a.a.). */
-  contractedRate: Decimal;
   applicationDate: string;
   redemptionDate: string;
+  yieldSpec: RedemptionYield;
 }
 
 /**
@@ -23,9 +43,30 @@ export interface RedemptionInput {
  * common/serialization/response-scale.decorator.ts. Valores em dinheiro saem
  * com 2 casas, iguais às colunas que os recebem no resgate efetivo; as
  * ALÍQUOTAS (iofRate, irRate) saem com 2 casas por serem percentuais.
+ *
+ * ---
+ * AS DUAS CONTAGENS DE DIAS, LADO A LADO
+ *
+ * `daysElapsed` são dias CORRIDOS e `businessDays` são dias ÚTEIS, e o
+ * mesmo resgate usa os dois ao mesmo tempo:
+ *
+ * - o RENDIMENTO indexado acresce por dia útil, porque o CDI só é
+ *   publicado em dia de pregão (base 252);
+ * - IOF e IR são tabelas por dias CORRIDOS desde a aplicação (Decreto
+ *   6.306/2007 e a regressiva do IR), e não têm nada com pregão.
+ *
+ * Elas aparecem juntas na resposta de propósito. É aqui que o cálculo
+ * quebra se alguém trocar uma pela outra — um CDB de 200 dias corridos
+ * tem ~136 dias úteis, e usar 136 na tabela do IR mudaria a alíquota de
+ * 20% para 22,5% sem que nenhum total anual denunciasse.
+ *
+ * `businessDays` e `coverage` são null em `RESOLVED`: não há série, e
+ * inventar 0 ali diria "nenhum dia útil", que é outra coisa.
  */
 export class RedemptionResult {
   daysElapsed: number;
+
+  businessDays: number | null;
 
   @ResponseScale(MONEY_SCALE)
   grossYield: Decimal;
@@ -48,8 +89,12 @@ export class RedemptionResult {
   @ResponseScale(MONEY_SCALE)
   netValue: Decimal;
 
+  /** Até onde a série do indexador alcançou. Null em taxa já resolvida. */
+  coverage: SeriesCoverage | null;
+
   constructor(fields: {
     daysElapsed: number;
+    businessDays: number | null;
     grossYield: Decimal;
     grossValue: Decimal;
     iofRate: Decimal;
@@ -57,6 +102,7 @@ export class RedemptionResult {
     irRate: Decimal;
     irWithheld: Decimal;
     netValue: Decimal;
+    coverage: SeriesCoverage | null;
   }) {
     Object.assign(this, fields);
   }
@@ -69,10 +115,16 @@ const TAX_EXEMPT_PAPER_TYPES = [
 ];
 
 /**
- * Calcula o resgate de uma aplicação de renda fixa: rendimento bruto por
- * juros compostos (dias corridos/365) -> IOF regressivo (só CDB, só dentro
- * de 30 dias) -> base do IR (rendimento já líquido de IOF) -> IR pela
- * tabela regressiva -> valor líquido final. LCI/LCA são isentas de IOF e IR.
+ * Calcula o resgate de uma aplicação de renda fixa: rendimento bruto ->
+ * IOF regressivo (só CDB, só dentro de 30 dias) -> base do IR (rendimento
+ * já líquido de IOF) -> IR pela tabela regressiva -> valor líquido final.
+ * LCI/LCA são isentas de IOF e IR.
+ *
+ * O rendimento bruto tem duas origens possíveis e um só caminho daqui
+ * para baixo: em `RESOLVED`, juros compostos da taxa efetiva sobre dias
+ * corridos/365; em `INDEXED`, o produtório da série já pronto. Depois do
+ * fator, o cálculo é idêntico — é o que garante que a apuração de imposto
+ * não dependa de como a taxa foi conhecida.
  */
 export function calculateRedemption(input: RedemptionInput): RedemptionResult {
   const days = calculateDaysElapsed(
@@ -80,15 +132,18 @@ export function calculateRedemption(input: RedemptionInput): RedemptionResult {
     input.redemptionDate,
   );
 
-  const growthFactor = new Decimal(1)
-    .plus(input.contractedRate.dividedBy(100))
-    .pow(new Decimal(days).dividedBy(DAYS_IN_YEAR));
+  const { growthFactor, businessDays, coverage } = resolveGrowth(
+    input.yieldSpec,
+    days,
+  );
+
   const grossYield = input.principal.times(growthFactor.minus(1));
   const grossValue = input.principal.plus(grossYield);
 
   if (TAX_EXEMPT_PAPER_TYPES.includes(input.paperType)) {
     return new RedemptionResult({
       daysElapsed: days,
+      businessDays,
       grossYield,
       grossValue,
       iofRate: new Decimal(0),
@@ -96,9 +151,12 @@ export function calculateRedemption(input: RedemptionInput): RedemptionResult {
       irRate: new Decimal(0),
       irWithheld: new Decimal(0),
       netValue: grossValue,
+      coverage,
     });
   }
 
+  // Dias CORRIDOS nas duas tabelas, inclusive quando o rendimento veio de
+  // dias úteis. Ver o docblock de RedemptionResult.
   const iofRate = iofRateForDays(days);
   const iofWithheld = grossYield.times(iofRate).dividedBy(100);
 
@@ -111,6 +169,7 @@ export function calculateRedemption(input: RedemptionInput): RedemptionResult {
 
   return new RedemptionResult({
     daysElapsed: days,
+    businessDays,
     grossYield,
     grossValue,
     iofRate,
@@ -118,5 +177,31 @@ export function calculateRedemption(input: RedemptionInput): RedemptionResult {
     irRate,
     irWithheld,
     netValue,
+    coverage,
   });
+}
+
+function resolveGrowth(
+  yieldSpec: RedemptionYield,
+  days: number,
+): {
+  growthFactor: Decimal;
+  businessDays: number | null;
+  coverage: SeriesCoverage | null;
+} {
+  if (yieldSpec.mode === FixedIncomeRateMode.INDEXED) {
+    return {
+      growthFactor: yieldSpec.growthFactor,
+      businessDays: yieldSpec.coverage.businessDays,
+      coverage: yieldSpec.coverage,
+    };
+  }
+
+  return {
+    growthFactor: new Decimal(1)
+      .plus(yieldSpec.contractedRate.dividedBy(100))
+      .pow(new Decimal(days).dividedBy(DAYS_IN_YEAR)),
+    businessDays: null,
+    coverage: null,
+  };
 }

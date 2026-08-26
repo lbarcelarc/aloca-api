@@ -8,8 +8,12 @@ import {
   FixedIncomeApplication,
   FixedIncomeIndexType,
   FixedIncomePaperType,
+  FixedIncomeRateMode,
   FixedIncomeStatus,
 } from '../fixed-income/entities/fixed-income-application.entity';
+import { CdiSeriesService } from '../market-data/cdi-series.service';
+import { cdiFixture } from '../market-data/cdi-series.fixture';
+import { MarketIndexType } from '../market-data/entities/index-rate.entity';
 import {
   PortfolioService,
   PortfolioPosition,
@@ -54,6 +58,7 @@ describe('PatrimonyService', () => {
   };
   let assetsRepo: { find: jest.Mock };
   let portfolioService: { listPositions: jest.Mock };
+  let cdiSeries: { window: jest.Mock };
 
   /** Query builder encadeável que devolve `rows`. */
   const stubQueryBuilder = (rows: unknown[] = []) => ({
@@ -77,6 +82,21 @@ describe('PatrimonyService', () => {
     };
     assetsRepo = { find: jest.fn().mockResolvedValue([]) };
     portfolioService = { listPositions: jest.fn().mockResolvedValue([]) };
+    cdiSeries = {
+      window: jest.fn().mockResolvedValue({
+        rates: cdiFixture('2025-01-01', 400),
+        coverage: {
+          indexType: MarketIndexType.CDI,
+          from: '2025-01-01',
+          through: '2026-08-25',
+          coveredThrough: '2026-08-25',
+          complete: true,
+          businessDays: 400,
+          source: 'BCB_SGS_12',
+          note: 'fixture',
+        },
+      }),
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -88,6 +108,7 @@ describe('PatrimonyService', () => {
         { provide: getRepositoryToken(Operation), useValue: operationsRepo },
         { provide: getRepositoryToken(Asset), useValue: assetsRepo },
         { provide: PortfolioService, useValue: portfolioService },
+        { provide: CdiSeriesService, useValue: cdiSeries },
       ],
     }).compile();
 
@@ -104,6 +125,7 @@ describe('PatrimonyService', () => {
         id: 'app-1',
         paperType: FixedIncomePaperType.CDB,
         indexType: FixedIncomeIndexType.PREFIXADO,
+        rateMode: FixedIncomeRateMode.RESOLVED,
         contractedRate: dec('1.00'),
         principal: dec('500.00'),
         applicationDate: '2025-01-01',
@@ -148,6 +170,7 @@ describe('PatrimonyService', () => {
         id: 'app-1',
         paperType: FixedIncomePaperType.CDB,
         indexType: FixedIncomeIndexType.PREFIXADO,
+        rateMode: FixedIncomeRateMode.RESOLVED,
         contractedRate: dec('1.00'),
         principal: dec('1000.00'),
         applicationDate: '2025-01-01',
@@ -162,5 +185,112 @@ describe('PatrimonyService', () => {
     );
     expect(rendaFixaEntry).toBeDefined();
     expect(rendaFixaEntry!.percentage).toBe('100.00');
+  });
+  describe('renda fixa indexada ao CDI no patrimônio', () => {
+    const indexed = {
+      id: 'app-cdi',
+      paperType: FixedIncomePaperType.CDB,
+      indexType: FixedIncomeIndexType.CDI,
+      rateMode: FixedIncomeRateMode.INDEXED,
+      contractedRate: null,
+      indexPercentage: dec('115'),
+      principal: dec('10000.00'),
+      applicationDate: '2025-01-01',
+      status: FixedIncomeStatus.ATIVA,
+    } as unknown as FixedIncomeApplication;
+
+    it('vale pelo produtório da série, não pelo principal', async () => {
+      fixedIncomeRepo.find.mockResolvedValue([indexed]);
+
+      const { total, coverageWarning } =
+        await service.getFixedIncomeValuation(userId);
+
+      expect(total.greaterThan(10000)).toBe(true);
+      expect(coverageWarning).toBeNull();
+    });
+
+    it('consulta a série UMA vez para todas as aplicações indexadas', async () => {
+      // Uma chamada por aplicação faria a tela Início bater N vezes no
+      // Banco Central.
+      fixedIncomeRepo.find.mockResolvedValue([
+        indexed,
+        { ...indexed, id: 'app-cdi-2', applicationDate: '2025-06-02' },
+      ]);
+
+      await service.getFixedIncomeValuation(userId);
+
+      expect(cdiSeries.window).toHaveBeenCalledTimes(1);
+      // A janela mais larga cobre todas; cada uma recorta a sua.
+      expect(cdiSeries.window).toHaveBeenCalledWith(
+        '2025-01-01',
+        expect.any(String),
+      );
+    });
+
+    it('série fora do ar NÃO derruba o patrimônio: cai no principal e AVISA', async () => {
+      // Nas rotas de renda fixa o rendimento é a resposta e a série
+      // indisponível vira 503. Aqui o número é um bloco da tela Início, e
+      // derrubar o dashboard inteiro seria trocar um defeito pequeno por um
+      // grande. O que não se faz é o silêncio.
+      fixedIncomeRepo.find.mockResolvedValue([indexed]);
+      cdiSeries.window.mockRejectedValueOnce(new Error('BCB fora do ar'));
+
+      const { total, coverageWarning } =
+        await service.getFixedIncomeValuation(userId);
+
+      expect(total.toFixed(2)).toBe('10000.00');
+      expect(coverageWarning).toContain('1 aplicação(ões) indexada(s)');
+      expect(coverageWarning).toContain('nada foi');
+    });
+
+    it('nunca vira zero nem some da soma quando a série falta', async () => {
+      fixedIncomeRepo.find.mockResolvedValue([indexed]);
+      cdiSeries.window.mockRejectedValueOnce(new Error('timeout'));
+
+      const total = await service.getCurrentTotal(userId);
+
+      expect(total.greaterThanOrEqualTo(10000)).toBe(true);
+    });
+
+    it('cobertura incompleta avisa e diz até quando a série alcançou', async () => {
+      fixedIncomeRepo.find.mockResolvedValue([indexed]);
+      cdiSeries.window.mockResolvedValueOnce({
+        rates: cdiFixture('2025-01-01', 380),
+        coverage: {
+          indexType: MarketIndexType.CDI,
+          from: '2025-01-01',
+          through: '2026-08-25',
+          coveredThrough: '2026-08-21',
+          complete: false,
+          businessDays: 380,
+          source: 'BCB_SGS_12',
+          note: 'fixture',
+        },
+      });
+
+      const { coverageWarning } = await service.getFixedIncomeValuation(userId);
+
+      expect(coverageWarning).toContain('2026-08-21');
+    });
+
+    it('sem aplicação indexada, não há aviso nem consulta de série', async () => {
+      fixedIncomeRepo.find.mockResolvedValue([
+        {
+          id: 'app-1',
+          paperType: FixedIncomePaperType.CDB,
+          indexType: FixedIncomeIndexType.PREFIXADO,
+          rateMode: FixedIncomeRateMode.RESOLVED,
+          contractedRate: dec('12.00'),
+          principal: dec('1000.00'),
+          applicationDate: '2025-01-01',
+          status: FixedIncomeStatus.ATIVA,
+        } as FixedIncomeApplication,
+      ]);
+
+      const { coverageWarning } = await service.getFixedIncomeValuation(userId);
+
+      expect(coverageWarning).toBeNull();
+      expect(cdiSeries.window).not.toHaveBeenCalled();
+    });
   });
 });

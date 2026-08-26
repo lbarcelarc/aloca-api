@@ -46,15 +46,16 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-544 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+661 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
 cadastro, que trouxeram 13; e 439 antes do cartão de crédito, que trouxe 70 — 38 deles
-só da regra de fechamento, quase todos de propriedade; e 509 antes da edição de
-operação, que trouxe 35), **mais 17 testes de
+só da regra de fechamento, quase todos de propriedade; 509 antes da edição de
+operação, que trouxe 35; e 544 antes do CDI indexado, que trouxe 117 — 66 deles só do
+produtório, quase todos de propriedade), **mais 17 testes de
 constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-544 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+661 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -96,8 +97,13 @@ saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema do Neon em dia: 20 de 20 migrations aplicadas, a última sendo
-`Phase7ePatrimonySnapshots1787310000000` (Bloco 3e), antes dela
+Schema: **22 migrations no repositório**, a última sendo
+`Phase8bCdiIndexedRates1787330000000` (CDI indexado, 26/08/2026) e a penúltima
+`Phase8aCreditCards1787320000000` (Bloco 4a). **Quantas dessas o Neon já tem é para
+CONFERIR, não para assumir** — este registro dizia 20 aplicadas com a última sendo a do
+Bloco 3e, e as duas seguintes foram validadas contra Postgres em container, não contra
+produção. O sentido da janela é o seguro (código à frente do schema) e o `start:render`
+a fecha no boot. Antes delas, `Phase7ePatrimonySnapshots1787310000000` (Bloco 3e),
 `Phase7dImports1787300000000` (Bloco 3d) e as três anteriores sendo
 `Phase7aAccounts1787270000000` (Bloco 3), `Phase7bTransfers1787280000000` (Bloco 3b) e
 `Phase7cInvestmentCashBridge1787290000000` (Bloco 3c), e antes delas os quatro drops do
@@ -828,6 +834,105 @@ medição acrescentou:
   a referência da entity), que é o que faz `ledgerChanged` funcionar.
 
 
+## CDI indexado — market-data, bloco A (26/08/2026)
+
+Um CDB contratado a "115% do CDI" era cadastrado como 115% AO ANO, porque
+`contractedRate` esperava taxa efetiva já resolvida. O usuário tinha que converter o
+indexador na mão, e a conversão nem existe direito: 115% do CDI não é um número, é uma
+função do período.
+
+Escopo estreito de propósito: **só CDI, só série 12 do SGS, só percentual do
+indexador**. IPCA, Selic, spread (`IPCA + 6%`) e CRON ficaram FORA. Cotação de ação e
+cripto ficaram fora em outro nível — ver "Não fazer".
+
+- **`rateMode` (RESOLVED | INDEXED), com coexistência PERMANENTE.** `RESOLVED` não é
+  legado a migrar: é o que existia antes e é a forma certa de PREFIXADO para sempre.
+  Converter uma linha antiga seria impossível sem inventar número — um CDB gravado como
+  13,65% a.a. não diz se foi contratado a 110% ou a 115%, e o percentual não sai da taxa
+  efetiva sem saber a série da época. **Sem backfill, e a ausência é a decisão central.**
+- **`contractedRate` NÃO virou "percentual do indexador".** 115 ali significaria 115% ao
+  ano numa coluna cujas linhas antigas querem dizer outra coisa; mudar o significado de
+  coluna já gravada é o defeito que o `basis` do snapshot existe para não repetir. O
+  percentual mora em `indexPercentage`, campo novo.
+- **Base 252, dias ÚTEIS, com o calendário DERIVADO DA PRÓPRIA SÉRIE.** Dia sem
+  publicação é dia sem pregão — o que evita uma tabela de feriados ANBIMA e, mais
+  importante, faz o expoente usar exatamente os dias que a fonte reconheceu. O cálculo é
+  `Π (1 + TDI_k × p/100)`, a convenção de mercado: o percentual incide sobre a TAXA
+  DIÁRIA, linearmente, não sobre o fator nem sobre a taxa anual.
+- **A PROPRIEDADE que torna isso verificável: período partido == período inteiro.**
+  `fator([a,c)) = fator([a,b)) × fator([b,c))`, e o teste percorre TODOS os cortes de uma
+  série de 60 dias, não um escolhido. Duas decisões existem para preservá-la: o intervalo
+  é SEMIABERTO `[aplicação, resgate)` (se o dia do resgate rendesse, o dia de emenda
+  renderia duas vezes) e NÃO há o truncamento por passo da B3 (truncar o acumulador
+  destrói a associatividade; a divergência fica na 16ª casa do fator). Verificado que não
+  é vazio: duplicar um dia derruba o teste. **Verificado também com dado REAL** (269 dias
+  úteis baixados do BCB): a propriedade vale.
+- **AS DUAS CONTAGENS DE DIAS NO MESMO CÁLCULO, e é onde isso quebra.** O rendimento
+  acresce por dia ÚTIL; IOF e IR são tabelas por dias CORRIDOS. Um CDB de 200 dias
+  corridos tem ~136 dias úteis, e usar 136 na tabela do IR mudaria a alíquota de 20% para
+  22,5% sem que nenhum total anual denunciasse. `RedemptionResult` devolve as duas lado a
+  lado (`daysElapsed` e `businessDays`) de propósito, e há teste que fixa as duas no mesmo
+  caso.
+- **A cobertura VIAJA NO PAYLOAD** (`coverage`), no padrão do `answers` do snapshot: diz
+  o intervalo pedido, até onde a série alcançou, se está completa e quantos dias úteis
+  entraram. **NUNCA extrapola**: dia sem taxa não recebe a do dia anterior repetida, nem
+  média, nem zero. O rendimento é apurado até onde a série chega e a resposta diz até
+  onde foi.
+- **Série faltando inteira é 503, nunca rendimento zero.** Zero é plausível numa tela e é
+  o pior desfecho possível.
+- **Simular ACEITA cobertura incompleta; RESGATAR não (409).** O resgate persiste valores
+  finais (`grossRedemptionValue`, `irWithheld`): gravar um número que se sabe curto o
+  congela errado para sempre. Simular não grava nada, e recusar a tela todo dia em que a
+  taxa de ontem ainda não saiu seria pior que declarar a lacuna.
+- **`index_rates` é CACHE, não fonte da verdade, e aqui a regra do snapshot NÃO se
+  aplica.** O snapshot materializa porque preço de mercado passado é IRREPRODUZÍVEL; o
+  CDI de uma data está no SGS para sempre. Por isso: preenchimento preguiçoso na leitura,
+  sem CRON (falha de captura não é perda — a próxima leitura busca de novo), e apagar a
+  tabela inteira custa uma chamada HTTP.
+- **`index_rates` NÃO tem `userId`** — primeira exceção à convenção do projeto, escrita no
+  docblock da entity. O CDI não é de ninguém, e baixar a mesma série por usuário seria a
+  versão cara de um erro conceitual.
+- **`index_rate_coverage` existe porque "o que temos" não é dedutível das linhas.**
+  Ausência de linha num dia significa duas coisas incompatíveis: sem pregão (nada a
+  buscar) ou nunca buscado (buraco). A janela é sempre CONTÍGUA por construção — toda
+  busca cobre a UNIÃO do que havia com o que foi pedido —, o que torna o vão impossível em
+  vez de improvável. `coveredThrough` guarda o último dia PUBLICADO, não o último pedido:
+  pedir até hoje e receber até anteontem não torna ontem coberto.
+- **TTL de 3h na ponta.** A taxa de hoje nunca está publicada, então sem TTL toda leitura
+  de dashboard bateria no BCB para descobrir o mesmo. O TTL só adia a descoberta de um dia
+  novo; nunca faz o sistema inventar taxa.
+- **ZERO dependência nova**: `fetch` nativo do Node 22. `package.json` e o lock não foram
+  tocados, então `lock:regen`/`lock:verify` não têm gatilho — o gatilho é o lock mudar.
+- **No patrimônio, série indisponível NÃO vira 503.** Nas rotas de renda fixa o rendimento
+  É a resposta; na tela Início ele é um bloco, e derrubar o dashboard inteiro seria trocar
+  um defeito pequeno por um grande (mesma escolha do `getTaxLastMonth`). A aplicação cai
+  no PRINCIPAL — nunca em zero, nunca sumindo da soma — e o aviso sai em
+  `fixedIncomeCoverageWarning` no `GET /dashboard/summary`. Patrimônio a menos em silêncio
+  é o que este projeto recusa desde o Bloco 3.
+- **Nenhum campo novo obrigatório em rota existente**: `rateMode` ausente cai em
+  `RESOLVED`, e o `aloca-web` no ar continua cadastrando como antes.
+
+Migration `Phase8bCdiIndexedRates1787330000000`, **aditiva**: duas tabelas novas, dois
+tipos novos, duas colunas nullable e um CHECK que toda linha existente já satisfaz.
+`rateMode` é TIPO NOVO (a armadilha do enum do Bloco 4a vale de novo: nada de
+`ALTER TYPE ... ADD VALUE`, porque o DEFAULT e o CHECK o usam na mesma transação).
+`contractedRate` deixou de ser NOT NULL na COLUNA e o invariante mudou de lugar, como o
+`accountId` no Bloco 3c: quem o exige agora é o
+`chk_fixed_income_rate_shape`, e só no modo em que ele faz sentido. O CHECK exige
+`indexType = 'CDI'` em INDEXED — a garantia do banco acompanha o que o código sabe
+apurar. O `down` RECUSA com linha INDEXED, em vez de inventar uma taxa efetiva que nunca
+foi contratada.
+
+Medido contra Postgres 16 real em 26/08/2026 (container, `DATABASE_URL` explícita
+apontando para ele — nunca para o Neon): **up / down / up**, com a linha legada
+sobrevivendo ao ciclo inteiro; o CHECK aceitando os dois modos válidos e recusando os
+quatro inválidos (RESOLVED sem taxa, RESOLVED com percentual, INDEXED com taxa, INDEXED
+com IPCA); a unique de `index_rates` recusando o dia repetido; e o `down` recusando com
+aplicação INDEXED presente, sem deixar a migration meio revertida. E contra a API real do
+BCB: 269 dias úteis de 08/2025 a 08/2026, fator de 1,15725792 a 100% do CDI e 1,18288280
+a 115%, com o último dia publicado sendo a VÉSPERA — que é exatamente o estado que a
+cobertura existe para declarar.
+
 ## Exclusão de cadastro com vínculo — 24/08/2026
 
 Achado ao preparar a carga do histórico real. `DELETE /custodians/:id` e
@@ -1053,7 +1158,7 @@ src/
 ├── projection/        # juros compostos
 ├── dashboard/         # agregador da tela Início — ÚNICA exceção à organização por
                       domínio, explicada no docblock de dashboard.module.ts
-├── market-data/       # CRON de cotação, integração com Redis
+├── market-data/       # série pública do CDI (SGS/BCB), preenchimento preguiçoso
 └── common/            # compartilhados: config/ (CORS), serialization/ (escala
                       fixa em toda resposta), database/, repositories/
 ```
@@ -1145,6 +1250,26 @@ src/
 - Estorno é evento NOVO (`type: INCOME` no cartão), nunca edição da compra original — ele
   cai na fatura aberta na data em que aconteceu, reduzindo uma fatura POSTERIOR, que é o
   que o emissor faz.
+
+**Renda fixa indexada**
+
+- A taxa de um papel indexado é DERIVADA da série real do período, nunca informada nem
+  congelada no cadastro. `rateMode: INDEXED` guarda o percentual do indexador; a taxa
+  efetiva não é calculada e gravada, porque ela depende do período.
+- `rateMode: RESOLVED` e `INDEXED` coexistem em definitivo. Não migrar linha antiga:
+  taxa efetiva não devolve o percentual contratado, e converter seria inventar número.
+- Rendimento indexado acresce por dia ÚTIL (base 252, calendário derivado da série);
+  IOF e IR são tabelas por dias CORRIDOS. **Nunca usar uma contagem no lugar da outra** —
+  o erro muda a alíquota e nenhum total anual denuncia.
+- O intervalo do CDI é SEMIABERTO `[aplicação, resgate)`. O dia do resgate não rende, e é
+  isso que faz dois períodos emendados somarem o período inteiro.
+- **Taxa ausente NUNCA vira zero, repetição do último dia ou média.** O rendimento é
+  apurado até onde a série alcança e a resposta declara a cobertura. Série faltando
+  inteira é 503.
+- Registrar resgate com cobertura incompleta é recusado (409): o resgate grava valores
+  finais, e um número curto gravado fica errado para sempre. Simular aceita e declara.
+- `index_rates` é cache reconstruível de dado público: sem `userId`, sem CRON, preenchida
+  na leitura. Não tratar como fonte da verdade nem materializar rendimento em coluna.
 
 **Custódia e preço médio**
 
@@ -1376,7 +1501,8 @@ conferido no dia e de novo em 20/08/2026.
 Não é para reabrir sem decisão: expor a superfície da API é ato deliberado, e o
 default fechado existe para que continue sendo.
 
-Estado do schema em produção (Neon): 20 migrations aplicadas, a última sendo
+Estado do schema em produção (Neon), a CONFERIR com `migration:show` antes de assumir:
+22 migrations no repositório; a última confirmada como aplicada aqui era
 `Phase7ePatrimonySnapshots1787310000000` (Bloco 3e). Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
 
@@ -1404,6 +1530,20 @@ Estado do schema em produção (Neon): 20 migrations aplicadas, a última sendo
   funcionava, e não só a feature nova — ver a seção em Deploy.
 - **Não corrigir divergência de saldo mexendo em `initialBalance`/`initialDate`.** O
   caminho é um lançamento de ajuste explícito — ver "Contas de caixa e saldo".
+- **Não fazer taxa ausente cair em zero, no último valor conhecido ou na média.** É a
+  regra que o `SeriesCoverage` existe para tornar possível: declarar a lacuna custa um
+  campo no payload, e inventar a taxa produz rendimento errado com aparência de correto.
+- **Não converter aplicação `RESOLVED` para `INDEXED`**, nem em migration nem à mão: a
+  taxa efetiva não devolve o percentual contratado, e o resultado seria chute com cara de
+  contrato.
+- **Não usar `contractedRate` para guardar percentual de indexador.** É coluna com
+  significado já gravado; o campo é `indexPercentage`.
+- **Não pôr `userId` em `index_rates`.** O CDI não é de ninguém, e a exceção à convenção
+  multi-tenant está escrita no docblock da entity.
+- **Não introduzir cotação de ação ou cripto de carona.** Preço de mercado muda o que
+  "patrimônio" significa: obriga a rever `getCurrentTotal`, `getCompositionByClass`,
+  `/dashboard/summary` e `/projection`, depende de fonte com limite ou custo, e cripto em
+  dólar exige câmbio, que não existe em lugar nenhum deste código. É orçamento próprio.
 - Não misturar apuração fiscal entre classes de ativo diferentes.
 - Não commitar `.env`, chaves de API ou connection strings.
 - **Não tornar `baseCurrency` editável.** Ela não é campo de formatação: é a moeda em
