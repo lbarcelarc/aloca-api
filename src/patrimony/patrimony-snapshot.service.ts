@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Between, MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
@@ -40,12 +44,15 @@ export const BASIS_LABELS: Record<
     answers: 'Quanto eu aportei ao longo do tempo',
     doesNotAnswer:
       'Quanto meu patrimônio rendeu — isso exige preço de mercado (basis ' +
-      'MARKET), que o sistema ainda não tem',
+      'MARKET), que só existe a partir do primeiro fechamento capturado',
   },
   [PatrimonyBasis.MARKET]: {
-    answers: 'Quanto meu patrimônio vale, a preço de mercado',
+    answers:
+      'Quanto meu patrimônio valia no fechamento do mês — ações a preço de ' +
+      'mercado, renda fixa a modelo',
     doesNotAnswer:
-      'Quanto eu aportei — para isso, a série a custo (basis COST)',
+      'Quanto eu aportei (para isso, a série a custo, basis COST) e nada ' +
+      'antes do primeiro fechamento capturado: não há backfill de MARKET',
   },
 };
 
@@ -86,9 +93,9 @@ export class PatrimonySnapshotService {
     now = new Date(),
   ): Promise<CaptureSnapshotResult> {
     const basis = dto.basis ?? PatrimonyBasis.COST;
-    this.assertBasisAvailable(basis);
 
     const month = dto.month ? firstDayOf(dto.month) : previousMonthOf(now);
+    this.assertBasisAllowed(basis, month, now, 'capture');
     if (!isClosedMonth(month, now)) {
       throw new BadRequestException(
         `O mês ${month.slice(0, 7)} ainda não fechou. Snapshot de mês em ` +
@@ -118,7 +125,7 @@ export class PatrimonySnapshotService {
     basis: PatrimonyBasis = PatrimonyBasis.COST,
     now = new Date(),
   ): Promise<BackfillResult> {
-    this.assertBasisAvailable(basis);
+    this.assertBasisAllowed(basis, previousMonthOf(now), now, 'backfill');
 
     const first = await this.patrimony.getFirstMovementDate(userId);
     const lastClosed = previousMonthOf(now);
@@ -189,14 +196,33 @@ export class PatrimonySnapshotService {
     now: Date,
   ): Promise<CaptureSnapshotResult> {
     const cutoff = lastDayOf(month);
-    const composition = await this.patrimony.getCostCompositionAt(
-      userId,
-      cutoff,
-    );
+    // A composição segue o BASIS. Usar a de custo para uma linha marcada
+    // como MARKET gravaria um número que contradiz o próprio rótulo — e o
+    // rótulo é a única coisa que separa as duas séries depois.
+    const composition =
+      basis === PatrimonyBasis.MARKET
+        ? await this.patrimony.getMarketCompositionAt(userId, cutoff)
+        : await this.patrimony.getCostCompositionAt(userId, cutoff);
 
     const existing = await this.snapshots.find({
       where: { userId, referenceMonth: month, basis },
     });
+
+    // MARKET é IMUTÁVEL, e a assimetria com COST é a decisão registrada no
+    // Bloco 3e. Em COST o valor é RECALCULADO porque o passado muda
+    // (importação retroativa, evento corporativo lançado depois) e um
+    // ponto congelado passaria a discordar do próprio sistema. Em MARKET
+    // não há o que recalcular: o preço daquele fechamento não é
+    // reproduzível, e regravar com o preço de hoje apagaria o número que
+    // valia na data e poria outro no lugar, sem nada acusando.
+    if (basis === PatrimonyBasis.MARKET && existing.length > 0) {
+      throw new ConflictException(
+        `O snapshot MARKET de ${month.slice(0, 7)} já foi capturado e é ` +
+          'imutável: o preço daquele fechamento não é reproduzível, e ' +
+          'regravar com o preço de hoje trocaria o histórico por uma foto ' +
+          'de agora. Para corrigir, apague a linha antes de capturar de novo.',
+      );
+    }
     const previousTotal = existing.reduce(
       (acc, row) => acc.plus(row.value),
       new Decimal(0),
@@ -339,13 +365,45 @@ export class PatrimonySnapshotService {
    * gravar uma série a mercado sem cotação seria inventar número. Recusa
    * explícita, com a razão — não silêncio, e não um COST disfarçado.
    */
-  private assertBasisAvailable(basis: PatrimonyBasis): void {
-    if (basis === PatrimonyBasis.MARKET) {
+  /**
+   * `MARKET` só pode gravar o mês que ACABOU de fechar, e o backfill é
+   * COST para sempre.
+   *
+   * A razão é a mesma que fez o campo `basis` nascer no Bloco 3e: preço de
+   * mercado de uma data passada é IRREPRODUZÍVEL. O sistema conhece o
+   * preço de HOJE; gravar com ele o mês de março de dois anos atrás seria
+   * inventar histórico com cara de histórico — o pior tipo de dado.
+   *
+   * O custo assumido, e ele precisa estar dito em vez de escondido: **a
+   * série MARKET começa vazia e por meses será mais pobre que a COST**,
+   * que tem o ledger inteiro atrás dela. Um gráfico com uma linha longa e
+   * outra curta não é defeito: é a diferença entre o que dá para
+   * reconstruir e o que só dá para capturar.
+   */
+  private assertBasisAllowed(
+    basis: PatrimonyBasis,
+    month: string,
+    now: Date,
+    context: 'capture' | 'backfill',
+  ): void {
+    if (basis !== PatrimonyBasis.MARKET) return;
+
+    if (context === 'backfill') {
       throw new BadRequestException(
-        'Snapshot a preço de mercado ainda não é possível: não existe ' +
-          'cotação no sistema. O valor de basis existe desde já para que a ' +
-          'série a custo nunca seja confundida com uma série a mercado, e ' +
-          'para que as duas possam conviver quando o market-data existir.',
+        'Não existe backfill de MARKET, e não é limitação temporária: o ' +
+          'sistema só conhece o preço de HOJE, e usá-lo para meses passados ' +
+          'inventaria histórico. A série a mercado começa no primeiro ' +
+          'fechamento capturado e vai crescendo — por um tempo ela será mais ' +
+          'curta que a série a custo, que é reconstruível do ledger.',
+      );
+    }
+
+    if (month !== previousMonthOf(now)) {
+      throw new BadRequestException(
+        `Snapshot MARKET só pode ser gravado para ${previousMonthOf(now).slice(0, 7)}, ` +
+          `o mês que acabou de fechar — foi pedido ${month.slice(0, 7)}. O ` +
+          'preço disponível é o de hoje, e aplicá-lo a um mês mais antigo ' +
+          'gravaria um número que nunca existiu naquela data.',
       );
     }
   }

@@ -1,8 +1,15 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
+import Decimal from 'decimal.js';
 import { Operation } from '../operations/entities/operation.entity';
 import { Asset } from '../assets/entities/asset.entity';
+import { QuoteService } from '../market-data/quote.service';
+import {
+  MONEY_SCALE,
+  PRICE_SCALE,
+  ResponseScale,
+} from '../common/serialization/response-scale.decorator';
 import { Custodian } from '../custodians/entities/custodian.entity';
 import {
   calculatePosition,
@@ -14,14 +21,75 @@ import {
  * é declarada na classe e só sobrevive em instância. Herdar de Position traz
  * as escalas declaradas lá (quantidade 8, preço 8, custo 2).
  */
+/**
+ * COMO a linha foi valorizada. Viaja no payload por linha, e não só no
+ * total: numa carteira com dez papéis, dois sem preço, um total que só
+ * diz "misto" não permite à tela apontar QUAIS estão a custo.
+ */
+export enum PositionValuation {
+  /** `marketValue` = quantidade x preço do provedor. */
+  MARKET = 'MARKET',
+  /** Sem preço: `marketValue` é null e vale o `totalCost`. */
+  COST = 'COST',
+}
+
 export class PortfolioPosition extends Position {
   asset: Asset;
   custodian: Custodian;
 
-  constructor(asset: Asset, custodian: Custodian, position: Position) {
+  /**
+   * Valor a preço de mercado, ou **null quando não há cotação**.
+   *
+   * NULL, e nunca zero: zero é um número plausível numa tela e faria o
+   * patrimônio encolher sem nada ter sido vendido. E a linha nunca some —
+   * a posição é FATO DO LEDGER, existe porque houve compra, e sumir com
+   * ela por falta de preço esconderia patrimônio.
+   */
+  @ResponseScale(MONEY_SCALE)
+  marketValue: Decimal | null;
+
+  /** Preço unitário usado, ou null. */
+  @ResponseScale(PRICE_SCALE)
+  marketPrice: Decimal | null;
+
+  /**
+   * Quando o PREGÃO negociou esse preço — não quando nós perguntamos.
+   * É o que diz o quão velho o número é: numa segunda de manhã, é sexta.
+   */
+  priceAsOf: string | null;
+
+  /** `MARKET` ou `COST`. Em `COST`, `valuationReason` diz por quê. */
+  valuation: PositionValuation;
+
+  /** Preenchido só em `COST`: a razão de não haver preço, em texto. */
+  valuationReason: string | null;
+
+  constructor(
+    asset: Asset,
+    custodian: Custodian,
+    position: Position,
+    quote?: { price: Decimal; quotedAt: Date } | null,
+  ) {
     super(position.quantity, position.avgPrice, position.totalCost);
     this.asset = asset;
     this.custodian = custodian;
+
+    if (quote) {
+      this.marketPrice = quote.price;
+      this.marketValue = position.quantity.times(quote.price);
+      this.priceAsOf = quote.quotedAt.toISOString();
+      this.valuation = PositionValuation.MARKET;
+      this.valuationReason = null;
+    } else {
+      this.marketPrice = null;
+      this.marketValue = null;
+      this.priceAsOf = null;
+      this.valuation = PositionValuation.COST;
+      this.valuationReason =
+        'Sem cotação para este ticker: o provedor não respondeu ou não ' +
+        'conhece o papel. O valor exibido é o CUSTO DE AQUISIÇÃO, não o de ' +
+        'mercado.';
+    }
   }
 }
 
@@ -34,6 +102,7 @@ export class PortfolioService {
     private readonly assets: Repository<Asset>,
     @InjectRepository(Custodian)
     private readonly custodians: Repository<Custodian>,
+    private readonly quotes: QuoteService,
   ) {}
 
   /**
@@ -61,8 +130,14 @@ export class PortfolioService {
       where: { userId, assetId, custodianId },
     });
     const position = calculatePosition(operations);
+    const quotes = await this.quotes.getQuotes([asset.ticker]);
 
-    return new PortfolioPosition(asset, custodian, position);
+    return new PortfolioPosition(
+      asset,
+      custodian,
+      position,
+      quotes.get(asset.ticker.toUpperCase()) ?? null,
+    );
   }
 
   /**
@@ -122,6 +197,13 @@ export class PortfolioService {
     const assetById = new Map(assets.map((a) => [a.id, a]));
     const custodianById = new Map(custodians.map((c) => [c.id, c]));
 
+    // UMA consulta de cotação para a carteira inteira, antes do laço:
+    // uma por par bateria no provedor N vezes por carregamento de tela, e
+    // é assim que se é bloqueado por um serviço gratuito e não oficial.
+    const quotes = await this.quotes.getQuotes(
+      [...assetById.values()].map((a) => a.ticker),
+    );
+
     const positions: PortfolioPosition[] = [];
     for (const pair of pairs) {
       const asset = assetById.get(pair.assetId);
@@ -142,6 +224,7 @@ export class PortfolioService {
         asset,
         custodian,
         calculatePosition(operations),
+        quotes.get(asset.ticker.toUpperCase()) ?? null,
       );
       if (includeZero || position.quantity.greaterThan(0)) {
         positions.push(position);

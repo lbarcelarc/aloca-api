@@ -1,3 +1,4 @@
+import { PatrimonyComposition } from '../patrimony/patrimony.service';
 export interface ProjectionSeriesPoint {
   month: number;
   totalPatrimony: string;
@@ -7,6 +8,9 @@ export interface ProjectionSeriesPoint {
 
 export interface ProjectionSimulationResult {
   initialPatrimony: string;
+  /** ADITIVOS: de que é feito o ponto de partida — ver PatrimonyComposition. */
+  initialPatrimonyBasis: 'COST' | 'MARKET';
+  initialPatrimonyComposition: PatrimonyComposition;
   monthlyContribution: string;
   annualReturnRate: string;
   effectiveMonthlyRate: string;

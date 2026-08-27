@@ -2,13 +2,14 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException } from '@nestjs/common';
 import Decimal from 'decimal.js';
-import { PortfolioService } from './portfolio.service';
+import { PortfolioService, PositionValuation } from './portfolio.service';
 import {
   Operation,
   OperationType,
 } from '../operations/entities/operation.entity';
 import { Asset, AssetClass } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
+import { QuoteService } from '../market-data/quote.service';
 import { inMemoryRepository } from '../common/testing/in-memory-repository.fake';
 
 describe('PortfolioService', () => {
@@ -16,6 +17,7 @@ describe('PortfolioService', () => {
   let operationsRepo: { find: jest.Mock; createQueryBuilder: jest.Mock };
   let assetsRepo: { findOne: jest.Mock; find: jest.Mock };
   let custodiansRepo: { findOne: jest.Mock; find: jest.Mock };
+  let quotes: { getQuotes: jest.Mock };
   let queryBuilder: {
     select: jest.Mock;
     addSelect: jest.Mock;
@@ -54,6 +56,7 @@ describe('PortfolioService', () => {
     }) as unknown as Operation;
 
   beforeEach(async () => {
+    quotes = { getQuotes: jest.fn().mockResolvedValue(new Map()) };
     queryBuilder = {
       select: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
@@ -84,6 +87,7 @@ describe('PortfolioService', () => {
         { provide: getRepositoryToken(Operation), useValue: operationsRepo },
         { provide: getRepositoryToken(Asset), useValue: assetsRepo },
         { provide: getRepositoryToken(Custodian), useValue: custodiansRepo },
+        { provide: QuoteService, useValue: quotes },
       ],
     }).compile();
 
@@ -142,6 +146,7 @@ describe('PortfolioService', () => {
               corretoraDoOutro,
             ]),
           },
+          { provide: QuoteService, useValue: quotes },
         ],
       }).compile();
       isolado = moduleRef.get(PortfolioService);
@@ -234,5 +239,58 @@ describe('PortfolioService', () => {
 
     expect(positions).toEqual([]);
     expect(assetsRepo.find).not.toHaveBeenCalled();
+  });
+  describe('preço de mercado na linha', () => {
+    const cotacao = new Map([
+      [
+        'PETR4',
+        {
+          ticker: 'PETR4',
+          price: new Decimal('42.70'),
+          quotedAt: new Date('2026-08-27T20:05:53.000Z'),
+          source: 'YAHOO_CHART',
+        },
+      ],
+    ]);
+
+    it('com cotação: marketValue = quantidade x preço, e a data do PREGÃO', async () => {
+      quotes.getQuotes.mockResolvedValue(cotacao);
+
+      const [p] = await service.listPositions(userId);
+
+      expect(p.valuation).toBe(PositionValuation.MARKET);
+      expect(p.marketPrice!.toFixed(2)).toBe('42.70');
+      expect(p.marketValue!.toFixed(2)).toBe('4270.00'); // 100 x 42,70
+      expect(p.priceAsOf).toBe('2026-08-27T20:05:53.000Z');
+      expect(p.valuationReason).toBeNull();
+    });
+
+    it('SEM cotação: marketValue null, linha presente, razão declarada', async () => {
+      // A posição é FATO DO LEDGER: existe porque houve compra. Sumir com
+      // ela por falta de preço esconderia patrimônio, e zerá-la faria o
+      // patrimônio encolher sem nada ter sido vendido.
+      quotes.getQuotes.mockResolvedValue(new Map());
+
+      const [p] = await service.listPositions(userId);
+
+      expect(p).toBeDefined();
+      expect(p.marketValue).toBeNull();
+      expect(p.marketPrice).toBeNull();
+      expect(p.priceAsOf).toBeNull();
+      expect(p.valuation).toBe(PositionValuation.COST);
+      expect(p.valuationReason).toMatch(/CUSTO DE AQUISIÇÃO/);
+      // E o custo continua lá, intacto.
+      expect(p.totalCost.toFixed(2)).toBe('1000.00');
+    });
+
+    it('cota a carteira inteira numa consulta só, não uma por par', async () => {
+      // Uma por par bateria N vezes no provedor a cada carregamento de
+      // tela, que é como se é bloqueado por um serviço gratuito.
+      quotes.getQuotes.mockResolvedValue(cotacao);
+
+      await service.listPositions(userId);
+
+      expect(quotes.getQuotes).toHaveBeenCalledTimes(1);
+    });
   });
 });

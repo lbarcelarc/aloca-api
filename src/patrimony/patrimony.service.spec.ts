@@ -17,7 +17,9 @@ import { MarketIndexType } from '../market-data/entities/index-rate.entity';
 import {
   PortfolioService,
   PortfolioPosition,
+  PositionValuation,
 } from '../portfolio/portfolio.service';
+import { QuoteService } from '../market-data/quote.service';
 import { Asset } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
 
@@ -35,6 +37,11 @@ function asset(partial: Partial<Asset>): Asset {
 
 function position(partial: Partial<PortfolioPosition>): PortfolioPosition {
   return {
+    marketValue: null,
+    marketPrice: null,
+    priceAsOf: null,
+    valuation: PositionValuation.COST,
+    valuationReason: 'fixture sem cotação',
     asset: asset({}),
     custodian: { id: 1031, name: 'XP' } as Custodian,
     quantity: dec('0'),
@@ -59,6 +66,7 @@ describe('PatrimonyService', () => {
   let assetsRepo: { find: jest.Mock };
   let portfolioService: { listPositions: jest.Mock };
   let cdiSeries: { window: jest.Mock };
+  let quotes: { getQuotes: jest.Mock };
 
   /** Query builder encadeável que devolve `rows`. */
   const stubQueryBuilder = (rows: unknown[] = []) => ({
@@ -82,6 +90,7 @@ describe('PatrimonyService', () => {
     };
     assetsRepo = { find: jest.fn().mockResolvedValue([]) };
     portfolioService = { listPositions: jest.fn().mockResolvedValue([]) };
+    quotes = { getQuotes: jest.fn().mockResolvedValue(new Map()) };
     cdiSeries = {
       window: jest.fn().mockResolvedValue({
         rates: cdiFixture('2025-01-01', 400),
@@ -109,6 +118,7 @@ describe('PatrimonyService', () => {
         { provide: getRepositoryToken(Asset), useValue: assetsRepo },
         { provide: PortfolioService, useValue: portfolioService },
         { provide: CdiSeriesService, useValue: cdiSeries },
+        { provide: QuoteService, useValue: quotes },
       ],
     }).compile();
 
@@ -133,14 +143,14 @@ describe('PatrimonyService', () => {
       } as FixedIncomeApplication,
     ]);
 
-    const total = await service.getCurrentTotal(userId);
+    const { total } = await service.getCurrentTotal(userId);
 
     // 1000 + 2000 + (500 + rendimento pequeno) > 3500
     expect(total.greaterThan(3500)).toBe(true);
   });
 
   it('getCurrentTotal com carteira vazia retorna zero', async () => {
-    const total = await service.getCurrentTotal(userId);
+    const { total } = await service.getCurrentTotal(userId);
     expect(total.toFixed(2)).toBe('0.00');
   });
 
@@ -247,7 +257,7 @@ describe('PatrimonyService', () => {
       fixedIncomeRepo.find.mockResolvedValue([indexed]);
       cdiSeries.window.mockRejectedValueOnce(new Error('timeout'));
 
-      const total = await service.getCurrentTotal(userId);
+      const { total } = await service.getCurrentTotal(userId);
 
       expect(total.greaterThanOrEqualTo(10000)).toBe(true);
     });
@@ -291,6 +301,98 @@ describe('PatrimonyService', () => {
 
       expect(coverageWarning).toBeNull();
       expect(cdiSeries.window).not.toHaveBeenCalled();
+    });
+  });
+  describe('a composição do total viaja no payload', () => {
+    const comCotacao = (over = {}) =>
+      position({
+        totalCost: dec('1000.00'),
+        marketValue: dec('1300.00'),
+        marketPrice: dec('13.00'),
+        priceAsOf: '2026-08-27T20:05:53.000Z',
+        valuation: PositionValuation.MARKET,
+        valuationReason: null,
+        ...over,
+      });
+
+    it('soma a MERCADO o que tem preço e a CUSTO o que não tem', async () => {
+      portfolioService.listPositions.mockResolvedValue([
+        comCotacao(),
+        position({ totalCost: dec('500.00') }), // sem cotação
+      ]);
+
+      const { total, composition } = await service.getCurrentTotal(userId);
+
+      expect(total.toFixed(2)).toBe('1800.00'); // 1300 a mercado + 500 a custo
+      expect(composition.pricedPositions).toBe(1);
+      expect(composition.positionsAtCost).toBe(1);
+    });
+
+    it('declara que a renda fixa é sempre a MODELO', async () => {
+      const { composition } = await service.getCurrentTotal(userId);
+
+      // O total a mercado nunca será só "a mercado": renda fixa não tem
+      // preço de mercado, e a tela precisa poder dizer isso.
+      expect(composition.fixedIncome).toBe('MODEL');
+      expect(composition.doesNotAnswer).toMatch(/Quanto eu aportei/);
+    });
+
+    it('o texto do answers MUDA quando há linha a custo', async () => {
+      portfolioService.listPositions.mockResolvedValue([comCotacao()]);
+      const todasCotadas = await service.getCurrentTotal(userId);
+      expect(todasCotadas.composition.answers).not.toMatch(/CUSTO/);
+
+      portfolioService.listPositions.mockResolvedValue([
+        comCotacao(),
+        position({ totalCost: dec('500.00') }),
+      ]);
+      const mista = await service.getCurrentTotal(userId);
+      expect(mista.composition.answers).toMatch(
+        /1 posição\(ões\) entrando a CUSTO/,
+      );
+    });
+
+    it('a idade do total é a cotação MAIS VELHA', async () => {
+      portfolioService.listPositions.mockResolvedValue([
+        comCotacao({ priceAsOf: '2026-08-27T20:05:53.000Z' }),
+        comCotacao({ priceAsOf: '2026-08-25T20:05:53.000Z' }),
+      ]);
+
+      const { composition } = await service.getCurrentTotal(userId);
+
+      // A mais nova diria que o número é fresco quando metade dele não é.
+      expect(composition.oldestPriceAsOf).toBe('2026-08-25T20:05:53.000Z');
+    });
+
+    it('sem cotação nenhuma, o total é o mesmo de antes desta feature', async () => {
+      // Degradação graciosa: o número não muda, o que muda é ele passar a
+      // dizer que é a custo.
+      portfolioService.listPositions.mockResolvedValue([
+        position({ totalCost: dec('1000.00') }),
+        position({ totalCost: dec('2000.00') }),
+      ]);
+
+      const { total, composition } = await service.getCurrentTotal(userId);
+
+      expect(total.toFixed(2)).toBe('3000.00');
+      expect(composition.pricedPositions).toBe(0);
+      expect(composition.positionsAtCost).toBe(2);
+      expect(composition.oldestPriceAsOf).toBeNull();
+    });
+
+    it('a classe fica MISTA quando tem papel cotado e papel sem cotação', async () => {
+      const acao = asset({ id: 1, class: AssetClass.ACAO });
+      portfolioService.listPositions.mockResolvedValue([
+        comCotacao({ asset: acao }),
+        position({ asset: acao, totalCost: dec('500.00') }),
+      ]);
+
+      const composicao = await service.getCompositionByClass(userId);
+      const linha = composicao.find((c) => c.assetClass === AssetClass.ACAO)!;
+
+      // Um rótulo único no total não conseguiria dizer isto.
+      expect(linha.valuation).toBe('MISTA');
+      expect(linha.value).toBe('1800.00');
     });
   });
 });

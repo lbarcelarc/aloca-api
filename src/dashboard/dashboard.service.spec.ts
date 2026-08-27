@@ -42,7 +42,19 @@ describe('DashboardService', () => {
 
   beforeEach(async () => {
     patrimonyService = {
-      getCurrentTotal: jest.fn().mockResolvedValue(new Decimal('10000.00')),
+      getCurrentTotal: jest.fn().mockResolvedValue({
+        total: new Decimal('10000.00'),
+        basis: 'MARKET',
+        composition: {
+          pricedPositions: 1,
+          positionsAtCost: 0,
+          fixedIncome: 'MODEL',
+          oldestPriceAsOf: '2026-08-27T21:00:00.000Z',
+          answers: 'fixture',
+          doesNotAnswer: 'fixture',
+        },
+        fixedIncomeCoverageWarning: null,
+      }),
       getCompositionByClass: jest.fn().mockResolvedValue(composition),
       getFixedIncomeValuation: jest.fn().mockResolvedValue({
         total: new Decimal('4000.00'),
@@ -65,9 +77,19 @@ describe('DashboardService', () => {
   });
 
   it('repassa patrimônio total com escala fixa de 2 casas', async () => {
-    patrimonyService.getCurrentTotal.mockResolvedValue(
-      new Decimal('6711.228402754947482'),
-    );
+    patrimonyService.getCurrentTotal.mockResolvedValue({
+      total: new Decimal('6711.228402754947482'),
+      basis: 'MARKET',
+      composition: {
+        pricedPositions: 0,
+        positionsAtCost: 0,
+        fixedIncome: 'MODEL',
+        oldestPriceAsOf: null,
+        answers: 'fixture',
+        doesNotAnswer: 'fixture',
+      },
+      fixedIncomeCoverageWarning: null,
+    });
 
     const result = await service.getSummary(userId);
 
@@ -150,6 +172,8 @@ describe('DashboardService', () => {
       'compositionByClass',
       'fixedIncomeCoverageWarning',
       'generatedAt',
+      'patrimonyBasis',
+      'patrimonyComposition',
       'taxLastMonth',
       'totalPatrimony',
     ]);

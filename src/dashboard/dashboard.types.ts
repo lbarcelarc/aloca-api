@@ -4,6 +4,26 @@ export interface DashboardCompositionItem {
   assetClass: AssetClass;
   value: string;
   percentage: string;
+  /** MISTA quando a classe tem papel cotado e papel sem cotação. */
+  valuation: 'MARKET' | 'COST' | 'MODEL' | 'MISTA';
+}
+
+/**
+ * DE QUE É FEITO o `totalPatrimony`.
+ *
+ * Viaja no payload no padrão do `answers` do snapshot, e não na
+ * documentação, para que não dê para desenhar o número herói sem ter em
+ * mãos o que ele significa. O total é sempre uma mistura — ações a preço,
+ * ações sem cotação a custo, renda fixa a modelo — e a tela precisa poder
+ * dizer isso em vez de apresentar tudo como "valor de mercado".
+ */
+export interface DashboardPatrimonyComposition {
+  pricedPositions: number;
+  positionsAtCost: number;
+  fixedIncome: 'MODEL';
+  oldestPriceAsOf: string | null;
+  answers: string;
+  doesNotAnswer: string;
 }
 
 export interface DashboardTaxSummary {
@@ -21,6 +41,10 @@ export interface DashboardTaxSummary {
  */
 export interface DashboardSummary {
   totalPatrimony: string;
+  /** `MARKET`: ações a preço quando há cotação. Ver `patrimonyComposition`. */
+  patrimonyBasis: 'COST' | 'MARKET';
+  /** ADITIVO: de que o `totalPatrimony` é feito. */
+  patrimonyComposition: DashboardPatrimonyComposition;
   compositionByClass: DashboardCompositionItem[];
   /** null quando a apuração do mês anterior falhou — ver DashboardService. */
   taxLastMonth: DashboardTaxSummary | null;

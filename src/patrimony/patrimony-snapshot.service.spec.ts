@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { BadRequestException } from '@nestjs/common';
+
 import Decimal from 'decimal.js';
 import { PatrimonySnapshotService } from './patrimony-snapshot.service';
 import {
@@ -18,6 +18,7 @@ describe('PatrimonySnapshotService', () => {
   let repo: { find: jest.Mock; create: jest.Mock; save: jest.Mock };
   let patrimony: {
     getCostCompositionAt: jest.Mock;
+    getMarketCompositionAt: jest.Mock;
     getFirstMovementDate: jest.Mock;
   };
 
@@ -38,6 +39,7 @@ describe('PatrimonySnapshotService', () => {
     };
     patrimony = {
       getCostCompositionAt: jest.fn().mockResolvedValue(composition('1000')),
+      getMarketCompositionAt: jest.fn().mockResolvedValue(composition('1300')),
       getFirstMovementDate: jest.fn().mockResolvedValue(null),
     };
 
@@ -116,24 +118,72 @@ describe('PatrimonySnapshotService', () => {
   });
 
   describe('basis MARKET', () => {
-    it('é recusado enquanto não houver cotação', async () => {
-      await expect(
-        service.capture(
-          userId,
-          { month: '2026-07', basis: PatrimonyBasis.MARKET },
-          AGOSTO,
-        ),
-      ).rejects.toThrow(BadRequestException);
+    it('grava o mês recém-fechado, e usa a composição A MERCADO', async () => {
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      // Usar a composição de CUSTO numa linha marcada como MARKET
+      // gravaria um número que contradiz o próprio rótulo.
+      expect(patrimony.getMarketCompositionAt).toHaveBeenCalledWith(
+        userId,
+        '2026-07-31',
+      );
+      expect(patrimony.getCostCompositionAt).not.toHaveBeenCalled();
+      expect(result.snapshot.basis).toBe(PatrimonyBasis.MARKET);
     });
 
-    it('a recusa explica por que o campo existe mesmo assim', async () => {
+    it('recusa mês mais antigo que o recém-fechado', async () => {
+      // O preço disponível é o de HOJE; aplicá-lo a março gravaria um
+      // número que nunca existiu naquela data.
+      await expect(
+        service.capture(
+          userId,
+          { month: '2026-03', basis: PatrimonyBasis.MARKET },
+          AGOSTO,
+        ),
+      ).rejects.toThrow(/só pode ser gravado para 2026-07/);
+    });
+
+    it('recusa backfill de MARKET, e diz que não é limitação temporária', async () => {
+      await expect(
+        service.backfill(userId, PatrimonyBasis.MARKET, AGOSTO),
+      ).rejects.toThrow(/Não existe backfill de MARKET/);
+    });
+
+    it('é IMUTÁVEL: capturar de novo o mesmo mês é 409', async () => {
+      // Assimetria deliberada com COST, que recalcula porque o passado
+      // muda. Aqui não há o que recalcular: o preço daquele fechamento não
+      // é reproduzível, e regravar poria a foto de hoje no lugar dele.
+      repo.find.mockResolvedValue([
+        {
+          assetClass: AssetClass.ACAO,
+          value: new Decimal('1300'),
+          capturedAt: AGOSTO,
+        },
+      ]);
+
       await expect(
         service.capture(
           userId,
           { month: '2026-07', basis: PatrimonyBasis.MARKET },
           AGOSTO,
         ),
-      ).rejects.toThrow(/nunca seja confundida/);
+      ).rejects.toThrow(/imutável/);
+    });
+
+    it('o rótulo diz que não há nada antes do primeiro fechamento', async () => {
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      // A série MARKET nasce vazia e por meses será mais curta que a
+      // COST. Isso é esperado, e precisa estar dito no ponto.
+      expect(result.snapshot.doesNotAnswer).toMatch(/não há backfill/);
     });
   });
 

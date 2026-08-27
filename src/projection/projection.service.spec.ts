@@ -13,7 +13,19 @@ describe('ProjectionService', () => {
 
   beforeEach(async () => {
     patrimonyService = {
-      getCurrentTotal: jest.fn().mockResolvedValue(dec('10000.00')),
+      getCurrentTotal: jest.fn().mockResolvedValue({
+        total: dec('10000.00'),
+        basis: 'MARKET',
+        composition: {
+          pricedPositions: 0,
+          positionsAtCost: 0,
+          fixedIncome: 'MODEL',
+          oldestPriceAsOf: null,
+          answers: 'fixture',
+          doesNotAnswer: 'fixture',
+        },
+        fixedIncomeCoverageWarning: null,
+      }),
     };
 
     const moduleRef = await Test.createTestingModule({

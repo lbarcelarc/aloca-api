@@ -13,12 +13,19 @@ import {
   RedemptionYield,
 } from '../fixed-income/utils/redemption-calculator.util';
 import { CdiSeriesService } from '../market-data/cdi-series.service';
+import { QuoteService } from '../market-data/quote.service';
 import { compoundFactor } from '../market-data/utils/compound-factor.util';
 import { addDays } from '../market-data/utils/date-window.util';
 import { PortfolioService } from '../portfolio/portfolio.service';
 import { Operation } from '../operations/entities/operation.entity';
 import { Asset } from '../assets/entities/asset.entity';
 import { calculatePosition } from '../operations/utils/position-calculator.util';
+import { PatrimonyBasis } from './entities/patrimony-snapshot.entity';
+import { PositionValuation } from '../portfolio/portfolio.service';
+import {
+  MONEY_SCALE,
+  ResponseScale,
+} from '../common/serialization/response-scale.decorator';
 
 export type CompositionAtDate = Record<AssetClass, Decimal>;
 
@@ -32,6 +39,57 @@ export interface CompositionEntry {
   assetClass: AssetClass;
   value: string;
   percentage: string;
+  /**
+   * Como esta classe foi valorizada. `MISTA` quando alguns papéis da
+   * classe têm cotação e outros não — o caso que um rótulo único no total
+   * não consegue expressar.
+   */
+  valuation: 'MARKET' | 'COST' | 'MODEL' | 'MISTA';
+}
+
+/**
+ * A COMPOSIÇÃO DO TOTAL, viajando no payload.
+ *
+ * Mesmo padrão do `answers`/`doesNotAnswer` do snapshot, e pela mesma
+ * razão: **o total a mercado NUNCA será só "a mercado"**. Renda fixa não
+ * tem preço de mercado (marcação a mercado de prefixado é curva de juros,
+ * projeto próprio) e entra a MODELO — juros compostos até hoje. E uma
+ * ação sem cotação entra a CUSTO.
+ *
+ * Então o número é, por construção, "ações a preço + ações sem preço a
+ * custo + renda fixa a modelo". Isso não é defeito a esconder: é o que o
+ * número significa, e a tela precisa poder dizer. O que ERA defeito é o
+ * que existia antes desta rodada — a mesma mistura, sem nada declarando.
+ */
+export class PatrimonyComposition {
+  /** Quantas posições entraram com preço do provedor. */
+  pricedPositions: number;
+
+  /** Quantas entraram a custo por falta de cotação. */
+  positionsAtCost: number;
+
+  /** Renda fixa está sempre a modelo; o campo existe para não parecer omissão. */
+  fixedIncome: 'MODEL';
+
+  /** A cotação mais VELHA usada, que é a que define a idade do total. */
+  oldestPriceAsOf: string | null;
+
+  answers: string;
+
+  doesNotAnswer: string;
+}
+
+/** Patrimônio total, com a composição do número junto. */
+export class PatrimonyTotal {
+  @ResponseScale(MONEY_SCALE)
+  total: Decimal;
+
+  basis: PatrimonyBasis;
+
+  composition: PatrimonyComposition;
+
+  /** Aviso da renda fixa indexada, quando a série do CDI não alcança hoje. */
+  fixedIncomeCoverageWarning: string | null;
 }
 
 /**
@@ -52,6 +110,7 @@ export class PatrimonyService {
     private readonly assets: Repository<Asset>,
     private readonly portfolioService: PortfolioService,
     private readonly cdiSeries: CdiSeriesService,
+    private readonly quotes: QuoteService,
   ) {}
 
   /**
@@ -138,6 +197,100 @@ export class PatrimonyService {
         AssetClass.RENDA_FIXA
       ].plus(application.principal);
     }
+
+    return composition;
+  }
+
+  /**
+   * Composição por classe A PREÇO DE MERCADO, com data de corte.
+   *
+   * É o cálculo do snapshot `MARKET`, e ele mistura duas naturezas de
+   * propósito — o que o torna aproximado, e o que precisa estar dito:
+   *
+   * - **QUANTIDADE é do corte**, replicada do ledger até o último dia do
+   *   mês. Isso é exato: compra feita depois do fechamento não entra.
+   * - **PREÇO é o de HOJE**, porque é o único que existe. Um preço de
+   *   fechamento de mês passado não é recuperável do provedor sem série
+   *   histórica, e inventá-lo seria pior.
+   * - **RENDA FIXA é a modelo NA DATA DO CORTE** — e essa parte é exata,
+   *   porque juros compostos são reproduzíveis: `calculateRedemption` até
+   *   o último dia do mês, não até hoje.
+   *
+   * É por causa do preço que `MARKET` só pode gravar o mês recém-fechado
+   * (ver `assertBasisAllowed`) e nunca aceita backfill: quanto mais longe
+   * o mês, mais o preço de hoje mente sobre ele.
+   *
+   * Papel sem cotação entra A CUSTO, como em toda parte deste módulo —
+   * nunca zero, nunca fora da soma.
+   */
+  async getMarketCompositionAt(
+    userId: number,
+    date: string,
+  ): Promise<CompositionAtDate> {
+    const composition = {
+      [AssetClass.ACAO]: new Decimal(0),
+      [AssetClass.BDR]: new Decimal(0),
+      [AssetClass.CRIPTO]: new Decimal(0),
+      [AssetClass.RENDA_FIXA]: new Decimal(0),
+    };
+
+    const [operations, assets, applications] = await Promise.all([
+      this.operations
+        .createQueryBuilder('o')
+        .where('o.userId = :userId', { userId })
+        .andWhere('o.operationDate <= :date', { date })
+        .getMany(),
+      this.assets.find({ where: { userId } }),
+      this.fixedIncomeApplications
+        .createQueryBuilder('a')
+        .where('a.userId = :userId', { userId })
+        .andWhere('a.applicationDate <= :date', { date })
+        .andWhere('(a.redemptionDate IS NULL OR a.redemptionDate > :date)', {
+          date,
+        })
+        .getMany(),
+    ]);
+
+    const assetById = new Map(assets.map((a) => [a.id, a]));
+    const quotes = await this.quotes.getQuotes(assets.map((a) => a.ticker));
+
+    const byPair = new Map<string, { assetId: number; ops: Operation[] }>();
+    for (const op of operations) {
+      const key = `${op.assetId}|${op.custodianId}`;
+      const group = byPair.get(key) ?? { assetId: op.assetId, ops: [] };
+      group.ops.push(op);
+      byPair.set(key, group);
+    }
+
+    for (const { assetId, ops } of byPair.values()) {
+      const asset = assetById.get(assetId);
+      if (!asset) continue;
+      const position = calculatePosition(ops);
+      const quote = quotes.get(asset.ticker.toUpperCase());
+      const value = quote
+        ? position.quantity.times(quote.price)
+        : position.totalCost;
+      composition[asset.class] = composition[asset.class].plus(value);
+    }
+
+    // Renda fixa a MODELO na data do corte: reproduzível, ao contrário do
+    // preço de ação. Aplicação em RESOLVED usa a taxa contratada; a
+    // indexada precisa da série, e sem ela cai no principal.
+    const specs = await this.resolveYields(applications, date);
+    applications.forEach((app, index) => {
+      const spec = specs[index];
+      const value = spec
+        ? calculateRedemption({
+            paperType: app.paperType,
+            principal: app.principal,
+            applicationDate: app.applicationDate,
+            redemptionDate: date,
+            yieldSpec: spec,
+          }).grossValue
+        : app.principal;
+      composition[AssetClass.RENDA_FIXA] =
+        composition[AssetClass.RENDA_FIXA].plus(value);
+    });
 
     return composition;
   }
@@ -302,19 +455,86 @@ export class PatrimonyService {
     });
   }
 
-  /** Posições (ações/BDR/cripto) + renda fixa a mercado-modelo. */
-  async getCurrentTotal(userId: number): Promise<Decimal> {
-    const [positions, fixedIncomeValue] = await Promise.all([
-      this.portfolioService.listPositions(userId, false),
-      this.getFixedIncomeCurrentValue(userId),
+  /**
+   * O PATRIMÔNIO DE AGORA, com a composição do número junto.
+   *
+   * ---
+   * O QUE MUDOU, E POR QUE PRECISAVA MUDAR
+   *
+   * Antes desta rodada este método somava `position.totalCost` (CUSTO) com
+   * renda fixa a valor corrente (MODELO) e devolvia um `Decimal` seco. Era
+   * um número MISTO sem nada dizendo — e o próprio registro do Bloco 3e
+   * já apontava isso como "achado incômodo".
+   *
+   * Enquanto não havia cotação, o misto era o único número possível. Com
+   * cotação, ele vira ESCOLHA — e escolha indefensável, porque o preço
+   * está ali do lado. Por isso o conserto entrou junto com o preço, e não
+   * depois: descobrir isso depois é o que transformaria a cotação numa
+   * refatoração surpresa.
+   *
+   * O total continua misto, e continuará: renda fixa não tem preço de
+   * mercado, e ação sem cotação entra a custo. O que deixou de ser misto é
+   * o SILÊNCIO — `composition` diz exatamente quantas linhas entraram de
+   * cada jeito e qual é a cotação mais velha.
+   */
+  async getCurrentTotal(userId: string | number): Promise<PatrimonyTotal> {
+    const [positions, fixedIncome] = await Promise.all([
+      this.portfolioService.listPositions(userId as number, false),
+      this.getFixedIncomeValuation(userId as number),
     ]);
-    const positionsValue = positions.reduce(
-      (acc, p) => acc.plus(p.totalCost),
-      new Decimal(0),
-    );
-    return positionsValue.plus(fixedIncomeValue);
+
+    let total = fixedIncome.total;
+    let priced = 0;
+    let atCost = 0;
+    let oldest: string | null = null;
+
+    for (const position of positions) {
+      if (position.valuation === PositionValuation.MARKET) {
+        // `marketValue` não é null aqui — o enum é derivado dele.
+        total = total.plus(position.marketValue!);
+        priced += 1;
+        if (position.priceAsOf && (!oldest || position.priceAsOf < oldest)) {
+          oldest = position.priceAsOf;
+        }
+      } else {
+        // Sem cotação, vale o CUSTO. Nunca zero, nunca fora da soma: a
+        // posição é fato do ledger e some-la esconderia patrimônio.
+        total = total.plus(position.totalCost);
+        atCost += 1;
+      }
+    }
+
+    const composition = new PatrimonyComposition();
+    composition.pricedPositions = priced;
+    composition.positionsAtCost = atCost;
+    composition.fixedIncome = 'MODEL';
+    composition.oldestPriceAsOf = oldest;
+    composition.answers =
+      atCost === 0
+        ? 'Quanto meu patrimônio vale hoje — ações a preço de mercado e ' +
+          'renda fixa a modelo (juros compostos até hoje)'
+        : `Quanto meu patrimônio vale hoje, com ${atCost} posição(ões) ` +
+          'entrando a CUSTO por falta de cotação, e renda fixa a modelo';
+    composition.doesNotAnswer =
+      'Quanto eu aportei — para isso, a série a custo (basis COST) em ' +
+      '/patrimony/snapshots. E não responde marcação a mercado de renda ' +
+      'fixa, que exigiria curva de juros.';
+
+    const result = new PatrimonyTotal();
+    result.total = total;
+    result.basis = PatrimonyBasis.MARKET;
+    result.composition = composition;
+    result.fixedIncomeCoverageWarning = fixedIncome.coverageWarning;
+    return result;
   }
 
+  /**
+   * Composição por classe, com o rótulo de valorização POR CLASSE.
+   *
+   * O rótulo não é decorativo: numa carteira com PETR4 cotada e um papel
+   * sem cotação, a classe AÇÃO fica `MISTA` — e um rótulo único no total
+   * não conseguiria dizer isso. Renda fixa é sempre `MODEL`.
+   */
   async getCompositionByClass(userId: number): Promise<CompositionEntry[]> {
     const [positions, fixedIncomeValue] = await Promise.all([
       this.portfolioService.listPositions(userId, false),
@@ -322,12 +542,20 @@ export class PatrimonyService {
     ]);
 
     const byClass = new Map<AssetClass, Decimal>();
+    const marks = new Map<AssetClass, Set<string>>();
+
     for (const p of positions) {
+      const priced = p.valuation === PositionValuation.MARKET;
+      const value = priced ? p.marketValue! : p.totalCost;
       byClass.set(
         p.asset.class,
-        (byClass.get(p.asset.class) ?? new Decimal(0)).plus(p.totalCost),
+        (byClass.get(p.asset.class) ?? new Decimal(0)).plus(value),
       );
+      const set = marks.get(p.asset.class) ?? new Set<string>();
+      set.add(priced ? 'MARKET' : 'COST');
+      marks.set(p.asset.class, set);
     }
+
     if (fixedIncomeValue.greaterThan(0)) {
       byClass.set(
         AssetClass.RENDA_FIXA,
@@ -335,6 +563,7 @@ export class PatrimonyService {
           fixedIncomeValue,
         ),
       );
+      marks.set(AssetClass.RENDA_FIXA, new Set(['MODEL']));
     }
 
     const total = [...byClass.values()].reduce(
@@ -342,12 +571,22 @@ export class PatrimonyService {
       new Decimal(0),
     );
 
-    return [...byClass.entries()].map(([assetClass, value]) => ({
-      assetClass,
-      value: value.toFixed(2),
-      percentage: total.isZero()
-        ? '0.00'
-        : value.times(100).dividedBy(total).toFixed(2),
-    }));
+    return [...byClass.entries()].map(([assetClass, value]) => {
+      const kinds = marks.get(assetClass) ?? new Set<string>();
+      const valuation =
+        kinds.size > 1
+          ? 'MISTA'
+          : ((kinds.values().next().value ?? 'COST') as
+              'MARKET' | 'COST' | 'MODEL');
+
+      return {
+        assetClass,
+        value: value.toFixed(2),
+        percentage: total.isZero()
+          ? '0.00'
+          : value.times(100).dividedBy(total).toFixed(2),
+        valuation,
+      };
+    });
   }
 }

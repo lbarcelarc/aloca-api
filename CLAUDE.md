@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-672 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+698 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -55,9 +55,10 @@ só da regra de fechamento, quase todos de propriedade; 509 antes da edição de
 operação, que trouxe 35; 544 antes do CDI indexado, que trouxe 117 — 66 deles só do
 produtório, quase todos de propriedade; e 661 antes dos testes de isolamento por
 usuário, que trouxeram 8 unitários; e 669 antes da correção da corrida do relatório
-anual, que trouxe 3), **mais 17 testes de constraint de banco, 62 de isolamento por
-usuário e 3 do relatório anual com a apuração fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-672 passando e 82 skipped (17 de constraint, 62 de isolamento e 3 do relatório anual com
+anual, que trouxe 3; e 672 antes da cotação de ação, que trouxe 26), **mais 17 testes de
+constraint de banco, 62 de isolamento por usuário e 3 do relatório anual com a apuração
+fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
+698 passando e 82 skipped (17 de constraint, 62 de isolamento e 3 do relatório anual com
 a apuração fria). Ver "Testes de constraint" logo abaixo.
 
 ### Isolamento por usuário (`src/common/testing/tenant-isolation.spec.ts`)
@@ -1065,6 +1066,126 @@ busca, uma lacuna de um dia não. A saída provável é o TTL valer só abaixo d
 dias. **Não corrigido de propósito** — é decisão própria, e mexer no TTL junto com outra
 coisa esconderia qual das duas mudou o comportamento. **Segue pendente.**
 
+## Cotação de ação — market-data, bloco B (27/08/2026)
+
+Preço de mercado para ação brasileira. **Cripto continua fora**, e a razão não mudou:
+a cotação vem em dólar e não há câmbio em lugar nenhum deste código. Exige PTAX antes,
+e isso é bloco próprio.
+
+### A fonte, e o que acontece quando ela cai
+
+- **`brapi.dev` foi TESTADO E REPROVADO.** Sem token responde a uma lista curta de
+  papéis populares e devolve `MISSING_TOKEN` (401) para o resto — inclusive para **BDR**
+  (`AAPL34`). Fonte que atende PETR4 e recusa metade da carteira é pior que fonte que
+  recusa tudo: o buraco só aparece quando se compra o papel errado.
+- **Yahoo (`chart`)** respondeu a todos os casos testados: ação, BDR e ticker inexistente
+  (404 explícito). Sem chave, sem cota publicada, e declara `currency` e o instante do
+  pregão. **Custo assumido: é endpoint NÃO OFICIAL**, sem contrato — e o desenho inteiro
+  do módulo parte disso.
+- **O sufixo `.SA` é CONFERIDO, não assumido.** Anexá-lo é palpite; um ticker que exista
+  nos dois mercados resolveria para o papel americano e o preço viria em dólar. A moeda é
+  verificada e o que não for BRL é RECUSADO — somar dólar a real seria erro grande,
+  silencioso e na direção otimista.
+- **A cascata de falha**: 404 devolve `null` (é resposta, não falha, e não adianta
+  insistir); erro de consulta (5xx, timeout, resposta malformada, moeda errada) ESTOURA e
+  o serviço **mantém a cotação anterior com a data dela** — preço de ontem declarado como
+  de ontem é melhor que nenhum, e muito melhor que inventado; um ticker que falha **não
+  derruba os outros**.
+
+### Preço ausente NUNCA vira zero e NUNCA some com a linha
+
+A posição é FATO DO LEDGER: existe porque houve compra, e continua existindo com o
+provedor fora do ar. O que falta é o PREÇO, não a posição. A linha sai com
+`marketValue: null`, `priceAsOf: null`, `valuation: COST` e `valuationReason` em texto — e
+o `totalCost` intacto. Zero seria o pior desfecho: número plausível numa tela, patrimônio
+encolhendo sem nada vendido, e nenhum total denunciando.
+
+### O conserto dos quatro consumidores entrou JUNTO, não depois
+
+`getCurrentTotal` somava custo de posição com renda fixa a modelo e devolvia um `Decimal`
+seco — número misto sem nada dizendo, já registrado como "achado incômodo" no Bloco 3e.
+**Enquanto não havia cotação o misto era o único número possível; com cotação ele vira
+ESCOLHA**, e escolha indefensável. Por isso `getCurrentTotal`, `getCompositionByClass`,
+`/dashboard/summary` e `/projection` foram consertados nesta mesma rodada: descobrir isso
+depois é o que transformaria a cotação numa refatoração surpresa.
+
+O total **continua misto e continuará** — renda fixa não tem preço de mercado, e ação sem
+cotação entra a custo. O que deixou de ser misto é o SILÊNCIO.
+
+### A composição do total viaja no payload
+
+No padrão do `answers` do snapshot: `pricedPositions`, `positionsAtCost`,
+`fixedIncome: 'MODEL'`, `oldestPriceAsOf`, `answers` e `doesNotAnswer`. Por classe, o
+rótulo pode ser **`MISTA`** — o caso que um rótulo único no total não consegue expressar.
+
+`oldestPriceAsOf` é a cotação **mais VELHA**, não a mais nova: a mais nova diria que o
+número é fresco quando metade dele não é.
+
+### A série MARKET começa, e nasce mais pobre
+
+`POST /patrimony/snapshots` com `basis: MARKET` passou a funcionar, com três regras:
+
+- **só o mês recém-fechado** (400 para mês mais antigo): o preço disponível é o de HOJE, e
+  aplicá-lo a um mês distante gravaria número que nunca existiu naquela data;
+- **IMUTÁVEL** (409 ao recapturar), assimetria deliberada com COST, que recalcula porque o
+  passado muda. Aqui não há o que recalcular, e regravar poria a foto de hoje no lugar do
+  histórico;
+- **backfill RECUSADO**, e a mensagem diz que não é limitação temporária.
+
+Dentro do snapshot MARKET, **quantidade é do corte** (exata) e **renda fixa é a modelo na
+data do corte** (exata, juros compostos são reproduzíveis). Só o preço da ação é de hoje —
+e é por isso que só o mês recém-fechado é aceito.
+
+**A série MARKET será mais curta que a COST por meses, e isso é esperado, não defeito**:
+COST é reconstruível do ledger, MARKET só é capturável. Medido: 7 pontos COST contra 1
+MARKET no primeiro dia. O `doesNotAnswer` de cada ponto MARKET diz isso.
+
+### `asset_quotes`: a segunda tabela global do projeto
+
+Sem `userId` (o preço da PETR4 não é de ninguém) e **sem FK para `assets`**, que é por
+usuário — amarrar cotação global a linha de usuário devolveria o problema pela porta dos
+fundos. A ligação é o TICKER, com unique sobre ele.
+
+**Uma linha por ticker, não uma série.** Histórico de preço só serviria para reconstruir
+patrimônio a mercado em data passada, que foi explicitamente recusado. Tabela que cresce
+todo dia sem consumidor é custo sem retorno no free tier.
+
+**As duas datas não são a mesma**: `quotedAt` é quando o pregão negociou, `fetchedAt` é
+quando nós perguntamos. Numa segunda de manhã, `quotedAt` é de sexta — e é ele que a tela
+mostra. Guardar só um faria "cotação de sexta" e "consulta falhando desde sexta"
+parecerem a mesma coisa.
+
+TTL de 15 minutos, preenchimento preguiçoso, sem CRON. Zero dependência nova (`fetch`
+nativo).
+
+Migration `Phase10AssetQuotes1787350000000`, **aditiva**, sem enum novo (conferido — a
+armadilha do Bloco 4a não se aplica). Faz `DROP TABLE IF EXISTS` antes de criar, e aqui
+isso é seguro porque a tabela é CACHE: derrubá-la custa uma chamada HTTP, e protege o boot
+num banco onde alguém rodou `synchronize` local. Medido contra Postgres 16: **up/down/up**,
+`migration:generate` sem nenhuma diferença de `asset_quotes` (só o desvio já conhecido da
+FK de `operationId`), e o fluxo por HTTP com **cotação real do provedor**: PETR4 a 42,70 a
+mercado e ZZZZ99 a custo, total 4.770,00, classe AÇÃO `MISTA`, e as 82 suítes gated
+passando.
+
+### PENDÊNCIA COM DESENHO PRONTO: divergência entre preço médio e cotação
+
+O import da B3 **não traz evento corporativo**, e isso é aviso obrigatório desde o Bloco
+3d. Um desdobramento 1:2 não importado deixa a quantidade pela metade e o preço médio no
+dobro — e agora que existe cotação, isso é **detectável**: `avgPrice / marketPrice ≈ 2`.
+
+**O desenho aprovado, para quando for feito:**
+
+- **tolerância de ±2%**, não mais;
+- **só razões INTEIRAS** (2, 3, 4, 5, 10);
+- **o texto é PERGUNTA, nunca afirmação**: "a diferença é compatível com um desdobramento
+  1:2 não importado — confira", e não "há um desdobramento faltando".
+
+**Por que não entrou no bloco B:** o falso positivo é real — uma ação que caiu 50% de
+verdade produz exatamente a mesma razão. Misturar a heurística no bloco que INTRODUZ preço
+tornaria impossível distinguir um alarme falso de um defeito de precificação. A favor dela
+há um argumento específico deste app: como o import não traz evento corporativo, a
+probabilidade a priori de estar faltando um é alta aqui.
+
 ## CDI indexado — market-data, bloco A (26/08/2026)
 
 Um CDB contratado a "115% do CDI" era cadastrado como 115% AO ANO, porque
@@ -1389,7 +1510,8 @@ src/
 ├── projection/        # juros compostos
 ├── dashboard/         # agregador da tela Início — ÚNICA exceção à organização por
                       domínio, explicada no docblock de dashboard.module.ts
-├── market-data/       # série pública do CDI (SGS/BCB), preenchimento preguiçoso
+├── market-data/       # CDI (SGS/BCB) e cotação de ação (Yahoo) — as duas tabelas
+                      globais do projeto, sem userId
 └── common/            # compartilhados: config/ (CORS), serialization/ (escala
                       fixa em toda resposta), database/, repositories/
 ```
@@ -1803,10 +1925,18 @@ Estado do schema em produção (Neon), a CONFERIR com `migration:show` antes de 
   significado já gravado; o campo é `indexPercentage`.
 - **Não pôr `userId` em `index_rates`.** O CDI não é de ninguém, e a exceção à convenção
   multi-tenant está escrita no docblock da entity.
-- **Não introduzir cotação de ação ou cripto de carona.** Preço de mercado muda o que
-  "patrimônio" significa: obriga a rever `getCurrentTotal`, `getCompositionByClass`,
-  `/dashboard/summary` e `/projection`, depende de fonte com limite ou custo, e cripto em
-  dólar exige câmbio, que não existe em lugar nenhum deste código. É orçamento próprio.
+- **Não introduzir cotação de CRIPTO sem PTAX antes.** A cotação vem em dólar e não há
+  câmbio em lugar nenhum deste código; somar dólar a real no patrimônio seria o pior
+  número que este app poderia produzir, e nada o denunciaria. (A cotação de AÇÃO
+  brasileira existe desde o bloco B, e recusa o que não vier em BRL justamente por isso.)
+- **Não deixar preço ausente virar zero, e não sumir com a linha.** A posição é fato do
+  ledger: existe porque houve compra, e continua existindo com o provedor fora do ar. A
+  linha sai com `marketValue: null` e a razão declarada.
+- **Não apresentar total de patrimônio sem a composição junto.** Ele é sempre uma mistura
+  (ações a preço, ações sem cotação a custo, renda fixa a modelo); o que não pode é a
+  mistura ser silenciosa.
+- **Não gravar snapshot MARKET de mês antigo nem regravar um já capturado.** O preço
+  disponível é o de hoje: para trás ele mente, e por cima ele apaga o histórico.
 - Não misturar apuração fiscal entre classes de ativo diferentes.
 - Não commitar `.env`, chaves de API ou connection strings.
 - **Não tornar `baseCurrency` editável.** Ela não é campo de formatação: é a moeda em

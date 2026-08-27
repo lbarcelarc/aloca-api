@@ -44,7 +44,11 @@ export class DashboardService {
       ]);
 
     return {
-      totalPatrimony: totalPatrimony.toFixed(2),
+      totalPatrimony: totalPatrimony.total.toFixed(2),
+      patrimonyBasis: totalPatrimony.basis,
+      // A composição vem do MESMO cálculo que produziu o total: se ela
+      // fosse montada aqui, poderia discordar do número que descreve.
+      patrimonyComposition: totalPatrimony.composition,
       compositionByClass,
       taxLastMonth,
       // O aviso vem do MESMO cálculo que alimenta o total: se a renda fixa

@@ -1,25 +1,37 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { IndexRate } from './entities/index-rate.entity';
+import { AssetQuote } from './entities/asset-quote.entity';
 import { IndexRateCoverage } from './entities/index-rate-coverage.entity';
 import { BcbSgsClient } from './bcb-sgs.client';
 import { CdiSeriesService } from './cdi-series.service';
+import { QuoteProviderClient } from './quote-provider.client';
+import { QuoteService } from './quote.service';
 
 /**
- * Séries de índice público. Hoje só o CDI (série 12 do SGS), que é o que
- * resolve "115% do CDI" sem que o usuário precise converter para taxa
- * efetiva na mão.
+ * Dados de mercado: a série do CDI (Banco Central) e a cotação de ação
+ * brasileira (bloco B).
  *
- * NÃO tem cotação de ação nem de cripto, e a ausência é decisão: preço de
- * mercado muda o que "patrimônio" significa no app inteiro (obriga a
- * rever `getCurrentTotal`, `getCompositionByClass`, `/dashboard/summary` e
- * `/projection`), depende de fonte com limite ou custo, e no caso de
- * cripto exige câmbio, que não existe em lugar nenhum deste código. É
- * orçamento próprio, não carona nesta.
+ * **CRIPTO CONTINUA DE FORA, e é decisão registrada:** a cotação vem em
+ * dólar, e não existe câmbio em lugar nenhum deste código. Somar dólar a
+ * real no patrimônio seria o pior número que este app poderia produzir, e
+ * nada o denunciaria. Cripto exige PTAX antes — outra série, com a
+ * decisão própria de qual cotação usar —, e isso é bloco próprio.
+ *
+ * As duas tabelas deste módulo são GLOBAIS (sem `userId`): CDI e preço de
+ * ação não pertencem a ninguém. É a única parte do sistema em que a
+ * ausência do filtro multi-tenant é deliberada, e cada entity diz isso.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([IndexRate, IndexRateCoverage])],
-  providers: [BcbSgsClient, CdiSeriesService],
-  exports: [CdiSeriesService],
+  imports: [
+    TypeOrmModule.forFeature([IndexRate, IndexRateCoverage, AssetQuote]),
+  ],
+  providers: [
+    BcbSgsClient,
+    CdiSeriesService,
+    QuoteProviderClient,
+    QuoteService,
+  ],
+  exports: [CdiSeriesService, QuoteService],
 })
 export class MarketDataModule {}

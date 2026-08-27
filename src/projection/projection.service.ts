@@ -14,8 +14,12 @@ export class ProjectionService {
     annualReturnRate: Decimal,
     months: number,
   ): Promise<ProjectionSimulationResult> {
-    const initialPatrimony =
-      await this.patrimonyService.getCurrentTotal(userId);
+    // O ponto de partida da projeção passa a ser o patrimônio A MERCADO,
+    // e a composição dele viaja na resposta: projetar juros compostos
+    // sobre um número cuja natureza a tela não sabe declarar seria dar
+    // precisão a uma premissa desconhecida.
+    const patrimony = await this.patrimonyService.getCurrentTotal(userId);
+    const initialPatrimony = patrimony.total;
 
     const { effectiveMonthlyRate, series } = projectCompoundInterest(
       initialPatrimony,
@@ -28,6 +32,8 @@ export class ProjectionService {
 
     return {
       initialPatrimony: initialPatrimony.toFixed(2),
+      initialPatrimonyBasis: patrimony.basis,
+      initialPatrimonyComposition: patrimony.composition,
       monthlyContribution: monthlyContribution.toFixed(2),
       annualReturnRate: annualReturnRate.toFixed(2),
       effectiveMonthlyRate: effectiveMonthlyRate.toFixed(6),
