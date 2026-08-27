@@ -4,10 +4,10 @@ import { FindOptionsWhere, Repository } from 'typeorm';
  * Repositório base que injeta `userId` automaticamente em toda leitura/escrita,
  * para que o filtro multi-tenant nunca dependa de o service lembrar de aplicá-lo.
  */
-export class TenantRepository<T extends { userId: string }> {
+export class TenantRepository<T extends { userId: number }> {
   constructor(protected readonly repository: Repository<T>) {}
 
-  forUser(userId: string) {
+  forUser(userId: number) {
     const where = { userId } as FindOptionsWhere<T>;
 
     return {

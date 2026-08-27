@@ -4,7 +4,7 @@ import {
   Delete,
   Get,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -82,7 +82,7 @@ export class OperationsController {
   @ApiResponse({ status: 404, description: 'Operação não encontrada.' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.operationsService.findOne(id, user.userId);
   }
@@ -113,7 +113,7 @@ export class OperationsController {
   })
   update(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateOperationDto,
   ) {
     return this.operationsService.update(id, user.userId, dto);
@@ -129,7 +129,7 @@ export class OperationsController {
   @ApiResponse({ status: 404, description: 'Operação não encontrada.' })
   remove(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.operationsService.remove(id, user.userId);
   }

@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -57,17 +58,30 @@ export function isCreditCard(account: { type: AccountType }): boolean {
  * mesmo objeto com nomes diferentes, e juntá-los faria a apuração de IR
  * conversar com pagamento de conta de luz.
  */
+/**
+ * O CHECK é declarado AQUI, e não só em SQL de migration.
+ *
+ * Ele nasceu como SQL cru no Bloco 4a, e por isso o `synchronize` do
+ * TypeORM — que só conhece o que a entity declara — não o produzia.
+ * Quando o schema foi recriado na troca de uuid por inteiro, o dump veio
+ * sem os CHECKs e a garantia teria sumido em silêncio. Declarado na
+ * entity, ele viaja com o modelo: qualquer recriação futura o leva junto.
+ */
+@Check(
+  'chk_accounts_credit_card_shape',
+  `CASE WHEN "type" = 'CREDIT_CARD' THEN "closingDay" IS NOT NULL AND "dueDay" IS NOT NULL AND "closingDay" BETWEEN 1 AND 31 AND "dueDay" BETWEEN 1 AND 31 ELSE "closingDay" IS NULL AND "dueDay" IS NULL END`,
+)
 @Entity('accounts')
 @Index('uq_accounts_user_name', ['userId', 'name'], {
   unique: true,
   where: '"deletedAt" IS NULL',
 })
 export class Account {
-  @PrimaryGeneratedColumn('uuid')
-  id: string;
+  @PrimaryGeneratedColumn()
+  id: number;
 
-  @Column({ type: 'uuid' })
-  userId: string;
+  @Column({ type: 'int' })
+  userId: number;
 
   @ManyToOne(() => User, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'userId' })

@@ -39,7 +39,7 @@ export class TaxService {
    * apuração mensal. Chamado internamente por toda consulta, para nunca
    * servir dado dessincronizado do ledger.
    */
-  async recalculate(userId: string): Promise<TaxMonthlyAssessment[]> {
+  async recalculate(userId: number): Promise<TaxMonthlyAssessment[]> {
     const [stocks, crypto] = await Promise.all([
       this.recalculateStocks(userId),
       this.recalculateCrypto(userId),
@@ -48,7 +48,7 @@ export class TaxService {
   }
 
   async getMonth(
-    userId: string,
+    userId: number,
     year: number,
     month: number,
     assetClass?: TaxAssetClass,
@@ -64,7 +64,7 @@ export class TaxService {
   }
 
   async getYear(
-    userId: string,
+    userId: number,
     year: number,
     assetClass?: TaxAssetClass,
   ): Promise<TaxMonthlyAssessment[]> {
@@ -85,7 +85,7 @@ export class TaxService {
   }
 
   private async recalculateStocks(
-    userId: string,
+    userId: number,
   ): Promise<TaxMonthlyAssessment[]> {
     const stockAssets = await this.assets.find({
       where: { userId, class: In(STOCK_ASSET_CLASSES) },
@@ -108,7 +108,7 @@ export class TaxService {
   }
 
   private async recalculateCrypto(
-    userId: string,
+    userId: number,
   ): Promise<TaxMonthlyAssessment[]> {
     const cryptoAssets = await this.assets.find({
       where: { userId, class: AssetClass.CRIPTO },
@@ -134,7 +134,7 @@ export class TaxService {
 
   /** Upsert dos meses ativos + remoção dos que deixaram de ter venda, por classe fiscal. */
   private async syncAssessments(
-    userId: string,
+    userId: number,
     assetClass: TaxAssetClass,
     results: AssessmentRow[],
   ): Promise<TaxMonthlyAssessment[]> {

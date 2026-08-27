@@ -82,7 +82,7 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
   let ownerEmail: string;
 
   /** Ids criados pelo DONO. É o que o intruso tenta alcançar. */
-  const owned: Record<string, string> = {};
+  const owned: Record<string, number> = {};
 
   const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 
@@ -157,7 +157,7 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
       initialBalance: '1000.00',
       initialDate: '2026-08-01',
     }).expect(201);
-    owned.account = (account.body as { id: string }).id;
+    owned.account = (account.body as { id: number }).id;
 
     const card = await post('/accounts', {
       name: 'Cartão do dono',
@@ -167,13 +167,13 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
       closingDay: 25,
       dueDay: 5,
     }).expect(201);
-    owned.card = (card.body as { id: string }).id;
+    owned.card = (card.body as { id: number }).id;
 
     const category = await post('/categories', {
       name: `Categoria do dono ${Date.now()}`,
       type: 'EXPENSE',
     }).expect(201);
-    owned.category = (category.body as { id: string }).id;
+    owned.category = (category.body as { id: number }).id;
 
     const transaction = await post('/transactions', {
       type: 'EXPENSE',
@@ -184,19 +184,19 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
       competenceDate: '2026-08-01',
       dueDate: '2026-08-10',
     }).expect(201);
-    owned.transaction = (transaction.body as { id: string }[])[0].id;
+    owned.transaction = (transaction.body as { id: number }[])[0].id;
 
     const budget = await post('/budgets', {
       categoryId: owned.category,
       referenceMonth: '2026-08-01',
       limitAmount: '500.00',
     }).expect(201);
-    owned.budget = (budget.body as { id: string }).id;
+    owned.budget = (budget.body as { id: number }).id;
 
     const custodian = await post('/custodians', {
       name: `Corretora do dono ${Date.now()}`,
     }).expect(201);
-    owned.custodian = (custodian.body as { id: string }).id;
+    owned.custodian = (custodian.body as { id: number }).id;
 
     const asset = await post('/assets', {
       ticker: `TST${Date.now() % 100000}`,
@@ -204,7 +204,7 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
       class: 'ACAO',
       currency: 'BRL',
     }).expect(201);
-    owned.asset = (asset.body as { id: string }).id;
+    owned.asset = (asset.body as { id: number }).id;
 
     const operation = await post('/operations', {
       type: 'BUY',
@@ -214,14 +214,14 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
       quantity: '100',
       unitPrice: '10.00',
     }).expect(201);
-    owned.operation = (operation.body as { id: string }).id;
+    owned.operation = (operation.body as { id: number }).id;
 
     // O lote de importação é semeado DIRETO no banco, e não pela rota.
     // Criar um lote de verdade exigiria um CSV da B3 válido em duas
     // requisições (preview + confirm), o que testaria o parser, não o
     // isolamento. A rota exercitada continua sendo a real —
     // `DELETE /imports/:id`.
-    const batch: { id: string }[] = await dataSource.query(
+    const batch: { id: number }[] = await dataSource.query(
       `INSERT INTO import_batches ("userId", source, "fileName", "fileHash", "rowCount", "operationCount")
        SELECT id, 'B3_NEGOTIATION', 'dono.csv', repeat('a', 64), 0, 0 FROM users WHERE email = $1
        RETURNING id`,
@@ -237,7 +237,7 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
       principal: '10000.00',
       applicationDate: '2026-01-02',
     }).expect(201);
-    owned.application = (application.body as { id: string }).id;
+    owned.application = (application.body as { id: number }).id;
   }
 
   /**
@@ -393,8 +393,10 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
     // a rota de dois ids (o par do portfólio) entra na mesma tabela.
     const path = route.path.replace(/\{(\w+)\}/g, (_, key: string) => {
       const id = owned[key];
-      if (!id) throw new Error(`Recurso "${key}" não foi semeado.`);
-      return id;
+      if (id === undefined) {
+        throw new Error(`Recurso "${key}" não foi semeado.`);
+      }
+      return String(id);
     });
     const req = request(app.getHttpServer())
       [route.method](path)

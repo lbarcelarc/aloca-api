@@ -5,12 +5,12 @@ import {
   IsInt,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   MaxLength,
   Min,
   ValidateIf,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { OperationType } from '../entities/operation.entity';
 
 const QTY_REGEX = /^\d{1,18}(\.\d{1,8})?$/;
@@ -35,13 +35,15 @@ export class CreateOperationDto {
   @IsEnum(OperationType)
   type: OperationType;
 
-  @ApiProperty({ example: '63ad6111-e315-4edb-8b2a-93873fa44835' })
-  @IsUUID()
-  assetId: string;
+  @ApiProperty({ example: 42 })
+  @IsInt()
+  @Type(() => Number)
+  assetId: number;
 
-  @ApiProperty({ example: '30c30e2f-11f2-4a2e-adb4-58846e1cca29' })
-  @IsUUID()
-  custodianId: string;
+  @ApiProperty({ example: 42 })
+  @IsInt()
+  @Type(() => Number)
+  custodianId: number;
 
   @ApiProperty({ example: '2026-01-05' })
   @IsDateString()
@@ -56,7 +58,7 @@ export class CreateOperationDto {
    * casos. É a conta de caixa envolvida, em qualquer direção.
    */
   @ApiPropertyOptional({
-    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    example: 42,
     description:
       'Conta de caixa envolvida. Só em BUY/SELL. Informado, gera uma ' +
       'TRANSFER vinculada: a compra DEBITA a conta pelo valor financeiro ' +
@@ -68,8 +70,9 @@ export class CreateOperationDto {
       'é de outra rodada.',
   })
   @IsOptional()
-  @IsUUID()
-  cashAccountId?: string;
+  @IsInt()
+  @Type(() => Number)
+  cashAccountId?: number;
 
   @ApiPropertyOptional({
     example: '100',

@@ -15,7 +15,7 @@ describe('UsersService.updateProfile', () => {
   let service: UsersService;
   let usersRepo: { findOne: jest.Mock; save: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const existingUser = () =>
     ({
       id: userId,

@@ -23,7 +23,7 @@ describe('UpdateOperationDto', () => {
         fees: '9.90',
         operationDate: '2026-01-05',
         notes: 'conferido',
-        cashAccountId: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+        cashAccountId: 1000,
       }),
     ).toHaveLength(0);
   });

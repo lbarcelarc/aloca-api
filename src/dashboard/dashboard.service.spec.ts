@@ -15,7 +15,7 @@ describe('DashboardService', () => {
   };
   let taxReportService: { getMonthlyReport: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
 
   const composition = [
     {

@@ -903,6 +903,95 @@ medição acrescentou:
   a referência da entity), que é o que faz `ledgerChanged` funcionar.
 
 
+## Ids inteiros — a troca de uuid por sequencial (27/08/2026)
+
+15 tabelas, 40 colunas, 33 rotas. `GET /accounts/9f3b1c2e-…` virou
+`GET /accounts/42`, e todo id no payload virou NÚMERO.
+
+- **`int`, não `bigint`, e a razão é o driver.** O `pg` devolve `bigint` como STRING em
+  JS (porque estoura `Number.MAX_SAFE_INTEGER`), então o id continuaria `string` no
+  TypeScript — exatamente o que a troca existia para deixar de ter. `int` vai a 2,1
+  bilhões de linhas por tabela e chega como `number`.
+- **O schema foi RECRIADO, não convertido.** Com o banco zerado por decisão do dono,
+  mapear uuid→int em ordem topológica mantendo FK coerente não se pagava. **A migration
+  APAGA todas as tabelas de dado**, e isso é o que foi decidido — ela roda no boot.
+- **O corpo veio de `pg_dump` sobre um banco criado pelo `synchronize`** a partir das
+  entities, não de transcrição à mão.
+- **Os quatro pontos que o compilador não pega**, verificados um a um:
+  1. **`patrimony.getCostCompositionAt` remontava a chave** (`key.split('|')[0]`) e
+     consultava um `Map` de ativos com o pedaço. Com id inteiro isso NUNCA casaria e
+     **toda posição sumiria do snapshot**, em silêncio. Corrigido na raiz: o
+     agrupamento passa a carregar o `assetId` junto, e não há mais texto para
+     reinterpretar. (O TypeScript pegou este por causa do `Map<number, …>`.)
+  2. **`day-trade.util` monta a chave em DOIS lugares** e continuou funcionando — o
+     template literal converte número igual nos dois lados. Justamente por isso foi
+     fechado: `dayTradeKey()` virou a única fonte. Se um dos lados passasse a formatar
+     diferente, day trade deixaria de ser detectado e a alíquota cairia de 20% para 15%
+     sem nenhum teste falhar.
+  3. **`imports` é seguro por construção**: o `tradeKey` do dedup é
+     (ticker, instituição, tipo, data, quantidade, preço) — não tem id nenhum. O mapa de
+     pares já carregava `{assetId, custodianId}` como VALOR, sem `split`.
+  4. **O `sub` do JWT virou número.** Todo token emitido antes disso deixa de valer: o
+     `sub` antigo é um uuid que não casa com linha nenhuma. Não há migração possível, e o
+     banco foi zerado junto.
+- **Os 6 campos de query DTO ganharam `@Type(() => Number)`.** O `transform: true` do
+  `ValidationPipe` não converte primitivo sozinho: sem isso, `?accountId=42` passaria a
+  falhar no `@IsInt`. Os `@IsInt` que ficaram sem `@Type` são de corpo JSON
+  (`closingDay`, `installmentTotal`, `splitRatio`), onde o número já chega número.
+- **`custodianIds` do import mudou de forma**: `{"XP": "<uuid>"}` virou `{"XP": 42}`. A
+  chave continua sendo o nome no arquivo; o valor é o id numérico.
+
+### O que quase sumiu em silêncio, e como foi pego
+
+Recriar o schema a partir das entities **perde tudo que só existia em SQL cru nas
+migrations**. Duas famílias inteiras quase se foram:
+
+- **Os três CHECK** (`chk_transactions_transfer_shape`, `chk_accounts_credit_card_shape`,
+  `chk_fixed_income_rate_shape`). O `synchronize` só conhece o que a entity declara, e
+  nenhum deles era decorator. O primeiro dump veio sem os três.
+- **As FKs e índices de importação** (`importBatchId` em `assets`, `custodians` e
+  `operations`, com `ON DELETE SET NULL`), nascidos no Bloco 3d.
+
+**Quem pegou foi o DIFF DE INVENTÁRIO**, não o dump nem os testes: comparar índice a
+índice e FK a FK entre o schema antigo e o novo (`pg_indexes` + `pg_get_constraintdef`).
+Os 17 testes de constraint teriam pegado os CHECK depois; as FKs de importação não
+teriam sido pegas por teste nenhum.
+
+**A correção foi na ORIGEM**: as três entities ganharam `@Check` (nome e expressão
+copiados de `pg_get_constraintdef`, não reescritos de memória) e as três de importação
+ganharam `@ManyToOne` + `@Index`. Agora a garantia viaja com o modelo, e qualquer
+recriação futura a leva junto. **Regra que fica: schema recriado a partir de entities
+exige diff de inventário contra o schema anterior — o dump não sabe o que ele não sabe.**
+
+### `migration:generate` e o único desvio que sobrou
+
+Depois da migration, `migration:generate` produz **1 mudança**: dropar
+`fk_transactions_operation`. É a FK de `transactions.operationId` → `operations`, que
+existe desde o Bloco 3c e **não pode ser declarada sem dar uma `@ManyToOne` a
+`Transaction`** — exatamente o que aquele bloco recusou. Está criada em SQL na migration,
+com a razão escrita ao lado.
+
+Vale o registro de que **a premissa daquela recusa não se sustenta hoje**: o motivo
+declarado era import circular, e `Operation` NÃO importa `Transaction`. Fechar o desvio
+é uma linha; é decisão de desenho, e ficou de fora desta migração de propósito.
+
+Para dimensionar: o mesmo `migration:generate` contra o schema ANTIGO propunha **380
+statements** — as migrations escritas à mão tinham divergido bastante das entities. O
+schema novo é o mais próximo delas que este projeto já teve.
+
+### Medição (27/08/2026, Postgres 16 em container)
+
+- **up / down / up**: `integer` → `uuid` → `integer`, com 3 CHECKs e 24 FKs nos dois
+  sentidos. O `down` é o espelho, gerado do mesmo jeito a partir do banco com as 22
+  migrations aplicadas — e também apaga tudo.
+- **Os 62 testes de isolamento por usuário passam no schema int**, e é o que eles existem
+  para provar: passavam no uuid, continuam passando no int. Nenhum caiu, então não houve
+  regressão de isolamento — que era o risco real, já que `/accounts/43` agora é uma
+  tentativa trivial.
+- **Os 17 testes de constraint passam**, o que prova que os CHECKs e o unique parcial
+  sobreviveram à recriação.
+- 669 testes unitários, lint limpo, build ok, `package-lock.json` intocado.
+
 ## CDI indexado — market-data, bloco A (26/08/2026)
 
 Um CDB contratado a "115% do CDI" era cadastrado como 115% AO ANO, porque
@@ -1256,6 +1345,18 @@ src/
   multiusuário leva `userId` no `where`**, e existe teste de isolamento que prova isso —
   ver "Isolamento por usuário" abaixo. Adotar o `TenantRepository` de verdade é bloco
   próprio, deliberadamente depois dos testes, para que a troca possa ser provada.
+- **Id é `int` sequencial em toda tabela.** Não usar `bigint`: o driver do `pg` o
+  devolve como string em JS e o id voltaria a ser texto no TypeScript. Rota de recurso
+  usa `ParseIntPipe`; DTO de id usa `@IsInt()`, e **DTO de QUERY precisa de
+  `@Type(() => Number)`** — o `transform: true` do ValidationPipe não converte primitivo
+  sozinho.
+- **Chave composta NUNCA é desmontada de volta com `split`.** Se o agrupamento precisa do
+  id depois, ele viaja como VALOR ao lado da chave. Foi assim que o snapshot de
+  patrimônio quase perdeu todas as posições na troca de uuid por inteiro.
+- **Constraint que só existe em SQL de migration some quando o schema é recriado.** Todo
+  CHECK, FK e índice precisa estar declarado na entity (`@Check`, `@ManyToOne`,
+  `@Index`); o que não estiver, o `synchronize` não gera. Ao recriar schema, **diff de
+  inventário contra o anterior** (`pg_indexes` + `pg_get_constraintdef`), sempre.
 - Todo JWT emitido carrega `jti` único (`AuthService.issueTokenPair`). Sem ele o payload
   seria só `{ sub, email, iat, exp }`, e `iat`/`exp` têm granularidade de segundo: dois
   tokens do mesmo usuário emitidos no mesmo segundo saíam byte-idênticos, e o refresh

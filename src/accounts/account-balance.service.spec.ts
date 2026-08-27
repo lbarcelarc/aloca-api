@@ -4,7 +4,7 @@ import { AccountBalanceService } from './account-balance.service';
 import { Account, AccountType } from './entities/account.entity';
 
 interface RawRow {
-  id: string;
+  id: number;
   name: string;
   type: AccountType;
   initialBalance: string;
@@ -27,10 +27,10 @@ describe('AccountBalanceService', () => {
   const selects: string[] = [];
   const wheres: string[] = [];
 
-  const userId = 'user-1';
+  const userId = 1047;
 
   const row = (overrides: Partial<RawRow> = {}): RawRow => ({
-    id: 'acc-1',
+    id: 1005,
     name: 'Nubank',
     type: AccountType.CHECKING,
     initialBalance: '1000.00',
@@ -195,8 +195,8 @@ describe('AccountBalanceService', () => {
 
   it('o consolidado soma as contas ativas e ignora as arquivadas', async () => {
     rows = [
-      row({ id: 'acc-1', paidIncome: '500.00' }),
-      row({ id: 'acc-2', initialBalance: '250.25', paidExpense: '50.25' }),
+      row({ id: 1005, paidIncome: '500.00' }),
+      row({ id: 1006, initialBalance: '250.25', paidExpense: '50.25' }),
     ];
 
     const summary = await service.getSummary(userId);
@@ -211,7 +211,7 @@ describe('AccountBalanceService', () => {
   describe('cartão de crédito no consolidado', () => {
     const cartao = (overrides: Partial<RawRow> = {}): RawRow =>
       row({
-        id: 'card-1',
+        id: 1024,
         name: 'Nubank Cartão',
         type: AccountType.CREDIT_CARD,
         closingDay: 25,
@@ -226,7 +226,7 @@ describe('AccountBalanceService', () => {
      */
     it('a dívida do cartão NÃO entra no totalBalance', async () => {
       rows = [
-        row({ id: 'acc-1', initialBalance: '5000.00' }),
+        row({ id: 1005, initialBalance: '5000.00' }),
         cartao({ paidExpense: '1200.00' }),
       ];
 
@@ -238,7 +238,7 @@ describe('AccountBalanceService', () => {
 
     it('a dívida sai ao lado e POSITIVA', async () => {
       rows = [
-        row({ id: 'acc-1', initialBalance: '5000.00' }),
+        row({ id: 1005, initialBalance: '5000.00' }),
         cartao({ paidExpense: '1200.00' }),
       ];
 
@@ -250,7 +250,7 @@ describe('AccountBalanceService', () => {
 
     it('fatura paga zera a dívida sem mexer no total de caixa', async () => {
       rows = [
-        row({ id: 'acc-1', initialBalance: '5000.00', paidExpense: '0' }),
+        row({ id: 1005, initialBalance: '5000.00', paidExpense: '0' }),
         cartao({ paidExpense: '1200.00', transfersIn: '1200.00' }),
       ];
 
@@ -262,8 +262,8 @@ describe('AccountBalanceService', () => {
 
     it('sem cartão nenhum, o total continua sendo o que sempre foi', async () => {
       rows = [
-        row({ id: 'acc-1', paidIncome: '500.00' }),
-        row({ id: 'acc-2', initialBalance: '250.25', paidExpense: '50.25' }),
+        row({ id: 1005, paidIncome: '500.00' }),
+        row({ id: 1006, initialBalance: '250.25', paidExpense: '50.25' }),
       ];
 
       const summary = await service.getSummary(userId);

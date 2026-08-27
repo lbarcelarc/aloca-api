@@ -1,5 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsEnum, IsOptional, IsUUID } from 'class-validator';
+import { IsDateString, IsEnum, IsOptional, IsInt } from 'class-validator';
+import { Type } from 'class-transformer';
 import {
   TransactionKind,
   TransactionStatus,
@@ -34,19 +35,21 @@ export class FindTransactionsQueryDto {
   @IsEnum(TransactionKind)
   type?: TransactionKind;
 
-  @ApiPropertyOptional({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
+  @ApiPropertyOptional({ example: 42 })
   @IsOptional()
-  @IsUUID()
-  categoryId?: string;
+  @IsInt()
+  @Type(() => Number)
+  categoryId?: number;
 
   @ApiPropertyOptional({
-    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    example: 42,
     description:
       'Filtra os lançamentos de uma conta de caixa. Casa origem E ' +
       'destino: o extrato de uma conta mostra a transferência que entrou ' +
       'nela, não só a que saiu.',
   })
   @IsOptional()
-  @IsUUID()
-  accountId?: string;
+  @IsInt()
+  @Type(() => Number)
+  accountId?: number;
 }

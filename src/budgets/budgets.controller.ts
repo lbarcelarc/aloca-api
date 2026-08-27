@@ -4,7 +4,7 @@ import {
   Delete,
   Get,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Post,
   Query,
   UseGuards,
@@ -64,7 +64,7 @@ export class BudgetsController {
   @ApiResponse({ status: 404, description: 'Orçamento não encontrado.' })
   remove(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.budgetsService.remove(id, user.userId);
   }

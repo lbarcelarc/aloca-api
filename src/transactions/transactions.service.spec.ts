@@ -26,9 +26,9 @@ describe('TransactionsService', () => {
   let categoriesRepo: { findOne: jest.Mock };
   let accountsRepo: { findOne: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const category: Category = {
-    id: 'cat-1',
+    id: 1025,
     userId,
     name: 'Mercado',
     type: TransactionType.EXPENSE,
@@ -40,7 +40,7 @@ describe('TransactionsService', () => {
   } as Category;
 
   const account: Account = {
-    id: 'acc-1',
+    id: 1005,
     userId,
     name: 'Nubank',
     type: AccountType.CHECKING,
@@ -178,7 +178,7 @@ describe('TransactionsService', () => {
       service.create(userId, {
         type: TransactionType.EXPENSE,
         description: 'x',
-        categoryId: 'inexistente',
+        categoryId: 1035,
         accountId: account.id,
         amount: '10.00',
         competenceDate: '2026-08-01',
@@ -189,38 +189,38 @@ describe('TransactionsService', () => {
 
   it('não permite editar uma transação já paga', async () => {
     transactionsRepo.findOne.mockResolvedValueOnce({
-      id: 'tx-1',
+      id: 1045,
       userId,
       status: TransactionStatus.PAID,
       type: TransactionType.EXPENSE,
     });
 
     await expect(
-      service.update('tx-1', userId, { description: 'nova descrição' }),
+      service.update(1045, userId, { description: 'nova descrição' }),
     ).rejects.toThrow(BadRequestException);
   });
 
   it('não permite excluir uma transação já paga', async () => {
     transactionsRepo.findOne.mockResolvedValueOnce({
-      id: 'tx-1',
+      id: 1045,
       userId,
       status: TransactionStatus.PAID,
     });
 
-    await expect(service.remove('tx-1', userId)).rejects.toThrow(
+    await expect(service.remove(1045, userId)).rejects.toThrow(
       BadRequestException,
     );
   });
 
   it('exclui a transação carregada, e não por critério (validação e hooks de entidade)', async () => {
     const tx = {
-      id: 'tx-1',
+      id: 1045,
       userId,
       status: TransactionStatus.PENDING,
     } as Transaction;
     transactionsRepo.findOne.mockResolvedValueOnce(tx);
 
-    await service.remove('tx-1', userId);
+    await service.remove(1045, userId);
 
     expect(transactionsRepo.softRemove).toHaveBeenCalledWith(tx);
   });
@@ -331,7 +331,7 @@ describe('TransactionsService', () => {
       it('filtra por origem OU destino, nunca só pela origem', async () => {
         const qb = mockRawRows([]);
 
-        await service.getSummary(userId, '2026-08-01', 'acc-1');
+        await service.getSummary(userId, '2026-08-01', 1005);
 
         // Só por `accountId`, a transferência RECEBIDA sumia do resumo, e
         // o crédito de uma venda de ativo — que tem accountId nulo e a
@@ -362,7 +362,7 @@ describe('TransactionsService', () => {
           },
         ]);
 
-        const result = await service.getSummary(userId, '2026-08-01', 'acc-1');
+        const result = await service.getSummary(userId, '2026-08-01', 1005);
 
         // Um total que mistura entrada e saída não significa nada: R$ 0
         // tanto pode ser "não houve movimento" quanto "entrou e saiu o
@@ -393,7 +393,7 @@ describe('TransactionsService', () => {
           },
         ]);
 
-        const result = await service.getSummary(userId, '2026-08-01', 'acc-1');
+        const result = await service.getSummary(userId, '2026-08-01', 1005);
 
         expect(result.expense.paid.toFixed(2)).toBe('2100.00');
         expect(result.transfersIn.paid.toFixed(2)).toBe('0.00');
@@ -482,7 +482,7 @@ describe('TransactionsService', () => {
   describe('categoria arquivada não recebe lançamento novo', () => {
     const arquivada = {
       ...category,
-      id: 'cat-arquivada',
+      id: 1027,
       archivedAt: new Date('2026-08-01T00:00:00.000Z'),
     } as Category;
 
@@ -504,23 +504,23 @@ describe('TransactionsService', () => {
 
     it('recusa trocar a categoria de uma transação para uma arquivada', async () => {
       transactionsRepo.findOne.mockResolvedValueOnce({
-        id: 'tx-1',
+        id: 1045,
         userId,
         type: TransactionType.EXPENSE,
         status: TransactionStatus.PENDING,
-        categoryId: 'cat-1',
+        categoryId: 1025,
       });
       categoriesRepo.findOne.mockResolvedValueOnce(arquivada);
 
       await expect(
-        service.update('tx-1', userId, { categoryId: arquivada.id }),
+        service.update(1045, userId, { categoryId: arquivada.id }),
       ).rejects.toThrow(ConflictException);
     });
 
     it('transação existente segue editável em valor mesmo com a categoria arquivada', async () => {
       // Não mexe em categoryId: arquivar não congela o passado.
       transactionsRepo.findOne.mockResolvedValueOnce({
-        id: 'tx-1',
+        id: 1045,
         userId,
         type: TransactionType.EXPENSE,
         status: TransactionStatus.PENDING,
@@ -529,7 +529,7 @@ describe('TransactionsService', () => {
         amount: new Decimal('100.00'),
       });
 
-      const result = await service.update('tx-1', userId, {
+      const result = await service.update(1045, userId, {
         amount: '150.00',
       });
 
@@ -539,7 +539,7 @@ describe('TransactionsService', () => {
   describe('conta de caixa obrigatória no lançamento', () => {
     const arquivada = {
       ...account,
-      id: 'acc-arquivada',
+      id: 1007,
       name: 'Conta antiga',
       archivedAt: new Date('2026-08-01T00:00:00.000Z'),
     } as Account;
@@ -573,7 +573,7 @@ describe('TransactionsService', () => {
           type: TransactionType.EXPENSE,
           description: 'x',
           categoryId: category.id,
-          accountId: 'inexistente',
+          accountId: 1035,
           amount: '10.00',
           competenceDate: '2026-08-01',
           dueDate: '2026-08-01',
@@ -599,7 +599,7 @@ describe('TransactionsService', () => {
 
     it('recusa mover um lançamento para conta arquivada', async () => {
       transactionsRepo.findOne.mockResolvedValueOnce({
-        id: 'tx-1',
+        id: 1045,
         userId,
         type: TransactionType.EXPENSE,
         status: TransactionStatus.PENDING,
@@ -609,14 +609,14 @@ describe('TransactionsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(arquivada);
 
       await expect(
-        service.update('tx-1', userId, { accountId: arquivada.id }),
+        service.update(1045, userId, { accountId: arquivada.id }),
       ).rejects.toThrow(ConflictException);
     });
 
     it('move um lançamento PENDING para outra conta ativa', async () => {
-      const outra = { ...account, id: 'acc-2', name: 'Itaú' };
+      const outra = { ...account, id: 1006, name: 'Itaú' };
       transactionsRepo.findOne.mockResolvedValueOnce({
-        id: 'tx-1',
+        id: 1045,
         userId,
         type: TransactionType.EXPENSE,
         status: TransactionStatus.PENDING,
@@ -625,7 +625,7 @@ describe('TransactionsService', () => {
       });
       accountsRepo.findOne.mockResolvedValueOnce(outra);
 
-      const updated = await service.update('tx-1', userId, {
+      const updated = await service.update(1045, userId, {
         accountId: outra.id,
       });
 
@@ -635,7 +635,7 @@ describe('TransactionsService', () => {
     it('lançamento existente em conta arquivada depois segue editável em valor', async () => {
       // Arquivar não congela o passado — mesma regra da categoria.
       transactionsRepo.findOne.mockResolvedValueOnce({
-        id: 'tx-1',
+        id: 1045,
         userId,
         type: TransactionType.EXPENSE,
         status: TransactionStatus.PENDING,
@@ -644,7 +644,7 @@ describe('TransactionsService', () => {
         amount: new Decimal('100.00'),
       });
 
-      const result = await service.update('tx-1', userId, { amount: '150.00' });
+      const result = await service.update(1045, userId, { amount: '150.00' });
 
       expect(result.amount.toFixed(2)).toBe('150.00');
       // Não consultou conta nenhuma: só o accountId explícito no corpo
@@ -653,7 +653,7 @@ describe('TransactionsService', () => {
     });
   });
   describe('transferência entre contas', () => {
-    const destino = { ...account, id: 'acc-2', name: 'Poupança' };
+    const destino = { ...account, id: 1006, name: 'Poupança' };
 
     const transferir = () =>
       service.createTransfer(userId, {
@@ -738,7 +738,7 @@ describe('TransactionsService', () => {
     it('recusa pôr categoria numa transferência', async () => {
       accountsRepo.findOne.mockReset();
       transactionsRepo.findOne.mockResolvedValueOnce({
-        id: 'tx-1',
+        id: 1045,
         userId,
         type: TransactionKind.TRANSFER,
         status: TransactionStatus.PENDING,
@@ -748,14 +748,14 @@ describe('TransactionsService', () => {
       });
 
       await expect(
-        service.update('tx-1', userId, { categoryId: category.id }),
+        service.update(1045, userId, { categoryId: category.id }),
       ).rejects.toThrow(BadRequestException);
     });
 
     it('recusa pôr conta de destino numa despesa', async () => {
       accountsRepo.findOne.mockReset();
       transactionsRepo.findOne.mockResolvedValueOnce({
-        id: 'tx-1',
+        id: 1045,
         userId,
         type: TransactionKind.EXPENSE,
         status: TransactionStatus.PENDING,
@@ -766,14 +766,14 @@ describe('TransactionsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(destino);
 
       await expect(
-        service.update('tx-1', userId, { destinationAccountId: destino.id }),
+        service.update(1045, userId, { destinationAccountId: destino.id }),
       ).rejects.toThrow(BadRequestException);
     });
 
     it('recusa editar a origem para a mesma conta do destino', async () => {
       accountsRepo.findOne.mockReset();
       transactionsRepo.findOne.mockResolvedValueOnce({
-        id: 'tx-1',
+        id: 1045,
         userId,
         type: TransactionKind.TRANSFER,
         status: TransactionStatus.PENDING,
@@ -784,19 +784,19 @@ describe('TransactionsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(destino);
 
       await expect(
-        service.update('tx-1', userId, { accountId: destino.id }),
+        service.update(1045, userId, { accountId: destino.id }),
       ).rejects.toThrow(BadRequestException);
     });
   });
 
   describe('correção de lançamento pago (unpay)', () => {
     const paga = {
-      id: 'tx-1',
+      id: 1045,
       userId,
       type: TransactionKind.EXPENSE,
       status: TransactionStatus.PAID,
-      categoryId: 'cat-1',
-      accountId: 'acc-1',
+      categoryId: 1025,
+      accountId: 1005,
       amount: new Decimal('150.00'),
       paidAt: new Date('2026-08-10T12:00:00.000Z'),
     };
@@ -804,7 +804,7 @@ describe('TransactionsService', () => {
     it('devolve PAID para PENDING e limpa o paidAt', async () => {
       transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
 
-      const result = await service.unpay('tx-1', userId);
+      const result = await service.unpay(1045, userId);
 
       // Enquanto PENDING o valor sai do saldo da conta, que é a verdade:
       // o valor certo ainda não foi informado.
@@ -814,10 +814,10 @@ describe('TransactionsService', () => {
 
     it('destrava a edição do valor, sem afrouxar a regra de PAID', async () => {
       transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
-      const pendente = await service.unpay('tx-1', userId);
+      const pendente = await service.unpay(1045, userId);
 
       transactionsRepo.findOne.mockResolvedValueOnce(pendente);
-      const corrigida = await service.update('tx-1', userId, {
+      const corrigida = await service.update(1045, userId, {
         amount: '120.00',
       });
 
@@ -830,7 +830,7 @@ describe('TransactionsService', () => {
         status: TransactionStatus.PENDING,
       });
 
-      await expect(service.unpay('tx-1', userId)).rejects.toThrow(
+      await expect(service.unpay(1045, userId)).rejects.toThrow(
         BadRequestException,
       );
     });
@@ -839,26 +839,26 @@ describe('TransactionsService', () => {
       transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
 
       await expect(
-        service.update('tx-1', userId, { amount: '120.00' }),
+        service.update(1045, userId, { amount: '120.00' }),
       ).rejects.toThrow(/unpay/);
     });
 
     it('a recusa de excluir PAID aponta o mesmo caminho', async () => {
       transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
 
-      await expect(service.remove('tx-1', userId)).rejects.toThrow(/unpay/);
+      await expect(service.remove(1045, userId)).rejects.toThrow(/unpay/);
     });
   });
   describe('lançamento vinculado a operação de investimento', () => {
     const vinculado = {
-      id: 'tx-op',
+      id: 1046,
       userId,
       type: TransactionKind.TRANSFER,
       status: TransactionStatus.PAID,
       categoryId: null,
-      accountId: 'acc-1',
+      accountId: 1005,
       destinationAccountId: null,
-      operationId: 'op-1',
+      operationId: 1037,
       amount: new Decimal('3499.90'),
       paidAt: new Date('2026-01-05T12:00:00.000Z'),
     };
@@ -868,14 +868,14 @@ describe('TransactionsService', () => {
     // discordando sobre o mesmo dinheiro, que é o defeito que a ponte
     // veio consertar.
     it.each([
-      ['editar', () => service.update('tx-op', userId, { amount: '10.00' })],
-      ['excluir', () => service.remove('tx-op', userId)],
-      ['cancelar', () => service.cancel('tx-op', userId)],
-      ['desfazer o pagamento', () => service.unpay('tx-op', userId)],
-      ['pagar', () => service.markPaid('tx-op', userId, {})],
+      ['editar', () => service.update(1046, userId, { amount: '10.00' })],
+      ['excluir', () => service.remove(1046, userId)],
+      ['cancelar', () => service.cancel(1046, userId)],
+      ['desfazer o pagamento', () => service.unpay(1046, userId)],
+      ['pagar', () => service.markPaid(1046, userId, {})],
       [
         'editar a série',
-        () => service.updateSeries('tx-op', userId, { description: 'x' }),
+        () => service.updateSeries(1046, userId, { description: 'x' }),
       ],
     ])('recusa %s a partir de Lançamentos', async (_label, act) => {
       transactionsRepo.findOne.mockResolvedValueOnce({ ...vinculado });
@@ -887,15 +887,15 @@ describe('TransactionsService', () => {
       transactionsRepo.findOne.mockResolvedValueOnce({ ...vinculado });
 
       await expect(
-        service.update('tx-op', userId, { amount: '10.00' }),
-      ).rejects.toThrow(/\/operations\/op-1/);
+        service.update(1046, userId, { amount: '10.00' }),
+      ).rejects.toThrow(/\/operations\/1037/);
     });
   });
 
   describe('compra no cartão de crédito', () => {
     const cartao: Account = {
       ...account,
-      id: 'card-1',
+      id: 1024,
       name: 'Nubank Cartão',
       type: AccountType.CREDIT_CARD,
       closingDay: 25,
@@ -1031,7 +1031,7 @@ describe('TransactionsService', () => {
   describe('cartão nas rotas que já existiam', () => {
     const cartao: Account = {
       ...account,
-      id: 'card-1',
+      id: 1024,
       name: 'Nubank Cartão',
       type: AccountType.CREDIT_CARD,
       closingDay: 25,
@@ -1105,16 +1105,16 @@ describe('TransactionsService', () => {
    * dois `where` derruba os testes correspondentes.
    */
   describe('isolamento por usuário', () => {
-    const OUTRO = 'user-2';
+    const OUTRO = 2047;
     const categoriaDoOutro = {
       ...category,
-      id: 'cat-2',
+      id: 1026,
       userId: OUTRO,
       name: 'Mercado do outro',
     };
     const contaDoOutro = {
       ...account,
-      id: 'acc-2',
+      id: 1006,
       userId: OUTRO,
       name: 'Conta do outro',
     };

@@ -44,9 +44,9 @@ export class PortfolioService {
    * a lista inteira por causa de uma linha.
    */
   async getPosition(
-    userId: string,
-    assetId: string,
-    custodianId: string,
+    userId: number,
+    assetId: number,
+    custodianId: number,
   ): Promise<PortfolioPosition> {
     const [asset, custodian] = await Promise.all([
       this.assets.findOne({ where: { id: assetId, userId } }),
@@ -95,7 +95,7 @@ export class PortfolioService {
    * impossível, e o erro diz isso em vez de sumir com a linha.
    */
   async listPositions(
-    userId: string,
+    userId: number,
     includeZero = false,
   ): Promise<PortfolioPosition[]> {
     const pairs = await this.operations
@@ -105,7 +105,7 @@ export class PortfolioService {
       .where('o.userId = :userId', { userId })
       .groupBy('o.assetId')
       .addGroupBy('o.custodianId')
-      .getRawMany<{ assetId: string; custodianId: string }>();
+      .getRawMany<{ assetId: number; custodianId: number }>();
 
     if (pairs.length === 0) return [];
 

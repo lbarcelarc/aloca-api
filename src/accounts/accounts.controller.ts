@@ -6,7 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -83,7 +83,7 @@ export class AccountsController {
 
   // ATENÇÃO À ORDEM: precisa vir ANTES de @Get(':id'). O Nest casa as
   // rotas na ordem de declaração, e depois de ':id' a string "summary"
-  // cairia no ParseUUIDPipe, respondendo 400 em vez de chamar este
+  // cairia no ParseIntPipe, respondendo 400 em vez de chamar este
   // handler. Mesma armadilha de GET /transactions/summary.
   @Get('summary')
   @ApiOperation({
@@ -102,7 +102,7 @@ export class AccountsController {
   @ApiResponse({ status: 404, description: 'Conta não encontrada.' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.accountsService.findOne(id, user.userId);
   }
@@ -122,7 +122,7 @@ export class AccountsController {
   })
   listInvoices(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.invoiceService.listMonths(id, user.userId);
   }
@@ -142,7 +142,7 @@ export class AccountsController {
   })
   getInvoice(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Param('month') month: string,
   ) {
     return this.invoiceService.getInvoice(id, user.userId, month);
@@ -169,7 +169,7 @@ export class AccountsController {
   })
   update(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateAccountDto,
   ) {
     return this.accountsService.update(id, user.userId, dto);
@@ -193,7 +193,7 @@ export class AccountsController {
   })
   archive(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.accountsService.archive(id, user.userId);
   }
@@ -209,7 +209,7 @@ export class AccountsController {
   @ApiResponse({ status: 404, description: 'Conta não encontrada.' })
   unarchive(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.accountsService.unarchive(id, user.userId);
   }
@@ -229,7 +229,7 @@ export class AccountsController {
   })
   remove(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.accountsService.remove(id, user.userId);
   }

@@ -33,7 +33,7 @@ export class CategoriesService {
    * Um único `save(array)` — o TypeORM emite um INSERT multi-linha, não 17
    * idas ao banco.
    */
-  createDefaults(userId: string, manager?: EntityManager): Promise<Category[]> {
+  createDefaults(userId: number, manager?: EntityManager): Promise<Category[]> {
     const repo = manager ? manager.getRepository(Category) : this.categories;
     const seeds = DEFAULT_CATEGORIES.map((seed) =>
       repo.create({
@@ -49,7 +49,7 @@ export class CategoriesService {
     return repo.save(seeds);
   }
 
-  async create(userId: string, dto: CreateCategoryDto): Promise<Category> {
+  async create(userId: number, dto: CreateCategoryDto): Promise<Category> {
     await this.assertNameAvailable(userId, dto.name, dto.type);
 
     const category = this.categories.create({
@@ -67,22 +67,22 @@ export class CategoriesService {
    * sem parâmetro, e ele nunca pode oferecer categoria arquivada. A tela de
    * categorias, que precisa vê-las, pede explicitamente.
    */
-  findAll(userId: string, includeArchived = false): Promise<Category[]> {
+  findAll(userId: number, includeArchived = false): Promise<Category[]> {
     return this.categories.find({
       where: includeArchived ? { userId } : { userId, archivedAt: IsNull() },
       order: { name: 'ASC' },
     });
   }
 
-  async findOne(id: string, userId: string): Promise<Category> {
+  async findOne(id: number, userId: number): Promise<Category> {
     const category = await this.categories.findOne({ where: { id, userId } });
     if (!category) throw new NotFoundException('Categoria não encontrada');
     return category;
   }
 
   async update(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: UpdateCategoryDto,
   ): Promise<Category> {
     const category = await this.findOne(id, userId);
@@ -96,7 +96,7 @@ export class CategoriesService {
     return this.categories.save(category);
   }
 
-  async archive(id: string, userId: string): Promise<Category> {
+  async archive(id: number, userId: number): Promise<Category> {
     const category = await this.findOne(id, userId);
     if (category.archivedAt) {
       return category; // idempotente: arquivar o que já está arquivado é no-op
@@ -110,7 +110,7 @@ export class CategoriesService {
    * ignora `archivedAt`: o nome ficou reservado o tempo todo — ver o
    * docblock da entity.
    */
-  async unarchive(id: string, userId: string): Promise<Category> {
+  async unarchive(id: number, userId: number): Promise<Category> {
     const category = await this.findOne(id, userId);
     if (!category.archivedAt) {
       return category;
@@ -136,7 +136,7 @@ export class CategoriesService {
    *    `relations: ['category']`, e a linha do orçamento ficaria sem nome
    *    na tela.
    */
-  async remove(id: string, userId: string): Promise<void> {
+  async remove(id: number, userId: number): Promise<void> {
     const category = await this.findOne(id, userId);
 
     if (category.isDefault) {
@@ -178,10 +178,10 @@ export class CategoriesService {
    * duas requisições simultâneas.
    */
   private async assertNameAvailable(
-    userId: string,
+    userId: number,
     name: string,
     type: Category['type'],
-    ignoreId?: string,
+    ignoreId?: number,
   ): Promise<void> {
     const existing = await this.categories.findOne({
       where: {

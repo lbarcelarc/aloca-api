@@ -6,7 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -74,7 +74,7 @@ export class CategoriesController {
   @ApiResponse({ status: 404, description: 'Categoria não encontrada.' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.categoriesService.findOne(id, user.userId);
   }
@@ -89,7 +89,7 @@ export class CategoriesController {
   })
   update(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateCategoryDto,
   ) {
     return this.categoriesService.update(id, user.userId, dto);
@@ -110,7 +110,7 @@ export class CategoriesController {
   @ApiResponse({ status: 404, description: 'Categoria não encontrada.' })
   archive(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.categoriesService.archive(id, user.userId);
   }
@@ -130,7 +130,7 @@ export class CategoriesController {
   @ApiResponse({ status: 404, description: 'Categoria não encontrada.' })
   unarchive(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.categoriesService.unarchive(id, user.userId);
   }
@@ -151,7 +151,7 @@ export class CategoriesController {
   })
   remove(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.categoriesService.remove(id, user.userId);
   }

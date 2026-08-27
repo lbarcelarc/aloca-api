@@ -3,10 +3,11 @@ import {
   IsDateString,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   MaxLength,
+  IsInt,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 const MONEY_REGEX = /^\d{1,16}(\.\d{1,2})?$/;
 
@@ -18,30 +19,33 @@ export class UpdateTransactionDto {
   @MaxLength(160)
   description?: string;
 
-  @ApiPropertyOptional({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
+  @ApiPropertyOptional({ example: 42 })
   @IsOptional()
-  @IsUUID()
-  categoryId?: string;
+  @IsInt()
+  @Type(() => Number)
+  categoryId?: number;
 
   @ApiPropertyOptional({
-    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    example: 42,
     description:
       'Move o lançamento para outra conta (numa transferência, é a conta ' +
       'de ORIGEM). Como toda edição, só vale enquanto ele estiver PENDING.',
   })
   @IsOptional()
-  @IsUUID()
-  accountId?: string;
+  @IsInt()
+  @Type(() => Number)
+  accountId?: number;
 
   @ApiPropertyOptional({
-    example: '7c8d9e0f-1a2b-4c3d-8e5f-6a7b8c9d0e1f',
+    example: 42,
     description:
       'Conta de DESTINO — só faz sentido em transferência; em receita ou ' +
       'despesa, responde 400.',
   })
   @IsOptional()
-  @IsUUID()
-  destinationAccountId?: string;
+  @IsInt()
+  @Type(() => Number)
+  destinationAccountId?: number;
 
   @ApiPropertyOptional({ example: '150.00' })
   @IsOptional()

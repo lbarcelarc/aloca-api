@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -58,6 +59,11 @@ export enum TransactionStatus {
   CANCELED = 'CANCELED',
 }
 
+/** Ver a nota do CHECK em `account.entity.ts`: declarado na entity para não sumir numa recriação de schema. */
+@Check(
+  'chk_transactions_transfer_shape',
+  `CASE WHEN "type" = 'TRANSFER' THEN "categoryId" IS NULL AND "categoryNameSnapshot" IS NULL AND (("operationId" IS NULL AND "accountId" IS NOT NULL AND "destinationAccountId" IS NOT NULL AND "destinationAccountId" <> "accountId") OR ("operationId" IS NOT NULL AND (("accountId" IS NULL) <> ("destinationAccountId" IS NULL)))) ELSE "destinationAccountId" IS NULL AND "operationId" IS NULL AND "accountId" IS NOT NULL AND "categoryNameSnapshot" IS NOT NULL END`,
+)
 @Entity('transactions')
 @Index('ix_tx_user_competence', ['userId', 'competenceDate'])
 @Index('ix_tx_user_status_due', ['userId', 'status', 'dueDate'])
@@ -69,11 +75,11 @@ export enum TransactionStatus {
   where: '"operationId" IS NOT NULL AND "deletedAt" IS NULL',
 })
 export class Transaction {
-  @PrimaryGeneratedColumn('uuid')
-  id: string;
+  @PrimaryGeneratedColumn()
+  id: number;
 
-  @Column({ type: 'uuid' })
-  userId: string;
+  @Column({ type: 'int' })
+  userId: number;
 
   @ManyToOne(() => User, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'userId' })
@@ -100,8 +106,8 @@ export class Transaction {
   @Column({ type: 'varchar', length: 160 })
   description: string;
 
-  @Column({ type: 'uuid', nullable: true })
-  categoryId: string | null;
+  @Column({ type: 'int', nullable: true })
+  categoryId: number | null;
 
   @ManyToOne(() => Category, { onDelete: 'SET NULL', nullable: true })
   @JoinColumn({ name: 'categoryId' })
@@ -144,8 +150,8 @@ export class Transaction {
    * sempre alcançável pela relação. O snapshot da categoria existe porque
    * lá a exclusão é possível e o `SET NULL` deixa a transação órfã.
    */
-  @Column({ type: 'uuid', nullable: true })
-  accountId: string | null;
+  @Column({ type: 'int', nullable: true })
+  accountId: number | null;
 
   @ManyToOne(() => Account, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'accountId' })
@@ -172,8 +178,8 @@ export class Transaction {
    * mesma e despesa com destino são impossíveis no banco, não apenas
    * improváveis no service.
    */
-  @Column({ type: 'uuid', nullable: true })
-  destinationAccountId: string | null;
+  @Column({ type: 'int', nullable: true })
+  destinationAccountId: number | null;
 
   /**
    * Operação de investimento que ORIGINOU este movimento de caixa.
@@ -198,13 +204,13 @@ export class Transaction {
    * apontando a operação). Sem isso, mexer na operação deixaria o saldo
    * errado em silêncio.
    *
-   * uuid simples, SEM relação do TypeORM, de propósito: uma `ManyToOne`
+   * Coluna simples, SEM relação do TypeORM, de propósito: uma `ManyToOne`
    * aqui faria `Transaction` importar `Operation`, que já importa
    * `Transaction` para montar o movimento — import circular entre
    * entidades. O join vive no `OperationsService`, numa direção só.
    */
-  @Column({ type: 'uuid', nullable: true })
-  operationId: string | null;
+  @Column({ type: 'int', nullable: true })
+  operationId: number | null;
 
   @ManyToOne(() => Account, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'destinationAccountId' })
@@ -219,8 +225,8 @@ export class Transaction {
   @Column({ type: 'timestamptz', nullable: true })
   paidAt: Date | null;
 
-  @Column({ type: 'uuid', nullable: true })
-  parentTransactionId: string | null;
+  @Column({ type: 'int', nullable: true })
+  parentTransactionId: number | null;
 
   @ManyToOne(() => Transaction, (t) => t.installments, {
     onDelete: 'CASCADE',

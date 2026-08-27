@@ -21,7 +21,7 @@ describe('PatrimonySnapshotService', () => {
     getFirstMovementDate: jest.Mock;
   };
 
-  const userId = 'user-1';
+  const userId = 1047;
 
   const composition = (acao: string, rendaFixa = '0') => ({
     [AssetClass.ACAO]: new Decimal(acao),
@@ -292,7 +292,7 @@ describe('PatrimonySnapshotService', () => {
       // do resultado e este teste falha — que é o ponto dele.
       repo.find = findApplyingOperator(['2026-03-01', '2026-04-01']);
 
-      const warning = await service.ledgerChangeWarning('user-1', '2026-03-01');
+      const warning = await service.ledgerChangeWarning(1047, '2026-03-01');
 
       expect(warning).toContain('2 mês(es)');
       expect(warning).toContain('2026-03');
@@ -305,7 +305,7 @@ describe('PatrimonySnapshotService', () => {
       // nenhum — o ponto mais óbvio da série ficaria mentindo em silêncio.
       repo.find = findApplyingOperator(['2026-03-01']);
 
-      const warning = await service.ledgerChangeWarning('user-1', '2026-03-01');
+      const warning = await service.ledgerChangeWarning(1047, '2026-03-01');
 
       expect(warning).toBeDefined();
       expect(warning).toContain('1 mês(es)');
@@ -314,7 +314,7 @@ describe('PatrimonySnapshotService', () => {
     it('não avisa quando não há snapshot no período', async () => {
       repo.find = findApplyingOperator(['2026-01-01', '2026-02-01']);
       await expect(
-        service.ledgerChangeWarning('user-1', '2026-03-01'),
+        service.ledgerChangeWarning(1047, '2026-03-01'),
       ).resolves.toBeUndefined();
     });
   });

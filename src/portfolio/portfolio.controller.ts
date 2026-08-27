@@ -2,7 +2,7 @@ import {
   Controller,
   Get,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -20,12 +20,12 @@ import { FindPositionsQueryDto } from './dto/find-positions-query.dto';
 
 const POSITION_EXAMPLE = {
   asset: {
-    id: '63ad6111-e315-4edb-8b2a-93873fa44835',
+    id: 42,
     ticker: 'PETR4',
     class: 'ACAO',
   },
   custodian: {
-    id: '30c30e2f-11f2-4a2e-adb4-58846e1cca29',
+    id: 42,
     name: 'XP Investimentos',
   },
   quantity: '132',
@@ -75,8 +75,8 @@ export class PortfolioController {
   })
   getPosition(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('assetId', ParseUUIDPipe) assetId: string,
-    @Param('custodianId', ParseUUIDPipe) custodianId: string,
+    @Param('assetId', ParseIntPipe) assetId: number,
+    @Param('custodianId', ParseIntPipe) custodianId: number,
   ) {
     return this.portfolioService.getPosition(user.userId, assetId, custodianId);
   }

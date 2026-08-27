@@ -106,9 +106,9 @@ describe('buildAnnualTaxReportCsv', () => {
       fixedIncome: {
         redemptions: [
           {
-            applicationId: 'app-1',
+            applicationId: 1009,
             paperType: FixedIncomePaperType.CDB,
-            custodianId: 'custodian-1',
+            custodianId: 1031,
             principal: '10000.00',
             applicationDate: '2025-01-01',
             redemptionDate: '2026-05-10',
@@ -118,9 +118,9 @@ describe('buildAnnualTaxReportCsv', () => {
             netRedemptionValue: '10425.00',
           },
           {
-            applicationId: 'app-2',
+            applicationId: 1010,
             paperType: FixedIncomePaperType.LCI,
-            custodianId: 'custodian-1',
+            custodianId: 1031,
             principal: '5000.00',
             applicationDate: '2025-01-01',
             redemptionDate: '2026-05-12',
@@ -152,9 +152,9 @@ describe('buildAnnualTaxReportCsv', () => {
       fixedIncome: {
         redemptions: [
           {
-            applicationId: 'app-1',
+            applicationId: 1009,
             paperType: FixedIncomePaperType.CDB,
-            custodianId: 'custodian-1',
+            custodianId: 1031,
             principal: '10000.00',
             applicationDate: '2025-12-20',
             redemptionDate: '2026-01-05',

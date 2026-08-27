@@ -11,6 +11,7 @@ import {
 } from 'typeorm';
 import Decimal from 'decimal.js';
 import { User } from '../../users/entities/user.entity';
+import { ImportBatch } from '../../imports/entities/import-batch.entity';
 import { Asset } from '../../assets/entities/asset.entity';
 import { Custodian } from '../../custodians/entities/custodian.entity';
 import { DecimalTransformer } from '../../common/database/transformers/decimal.transformer';
@@ -28,25 +29,25 @@ export enum OperationType {
 @Entity('operations')
 @Index('ix_op_position', ['userId', 'assetId', 'custodianId', 'operationDate'])
 export class Operation {
-  @PrimaryGeneratedColumn('uuid')
-  id: string;
+  @PrimaryGeneratedColumn()
+  id: number;
 
-  @Column({ type: 'uuid' })
-  userId: string;
+  @Column({ type: 'int' })
+  userId: number;
 
   @ManyToOne(() => User, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'userId' })
   user: User;
 
-  @Column({ type: 'uuid' })
-  assetId: string;
+  @Column({ type: 'int' })
+  assetId: number;
 
   @ManyToOne(() => Asset, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'assetId' })
   asset: Asset;
 
-  @Column({ type: 'uuid' })
-  custodianId: string;
+  @Column({ type: 'int' })
+  custodianId: number;
 
   @ManyToOne(() => Custodian, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'custodianId' })
@@ -132,8 +133,23 @@ export class Operation {
    * à mão. É o que permite desfazer uma importação inteira — inclusive os
    * cadastros que ela inventou a partir de um mapeamento errado.
    */
-  @Column({ type: 'uuid', nullable: true })
-  importBatchId: string | null;
+  @Index('ix_operations_import_batch')
+  @Column({ type: 'int', nullable: true })
+  importBatchId: number | null;
+
+  /**
+   * A relação existe para que a FK (`ON DELETE SET NULL`) e o índice
+   * VIAJEM COM A ENTITY. Eles nasceram em SQL cru no Bloco 3d e, por não
+   * estarem declarados aqui, quase sumiram quando o schema foi recriado na
+   * troca de uuid por inteiro — o mesmo susto dos três CHECK.
+   *
+   * `SET NULL` e não CASCADE: desfazer um lote APAGA as operações dele,
+   * mas o cadastro que passou a ser usado à mão sobrevive perdendo apenas
+   * a marca de origem.
+   */
+  @ManyToOne(() => ImportBatch, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'importBatchId' })
+  importBatch: ImportBatch | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

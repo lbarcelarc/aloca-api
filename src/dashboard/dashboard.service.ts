@@ -34,7 +34,7 @@ export class DashboardService {
    * escuro, de carona numa extração, seria fixar um número sem informação.
    * Fica para quando o uso com dado real disser qual é o número.
    */
-  async getSummary(userId: string): Promise<DashboardSummary> {
+  async getSummary(userId: number): Promise<DashboardSummary> {
     const [totalPatrimony, compositionByClass, fixedIncome, taxLastMonth] =
       await Promise.all([
         this.patrimonyService.getCurrentTotal(userId),
@@ -61,7 +61,7 @@ export class DashboardService {
    * fiscal do mês anterior explodiu. Os outros blocos seguem servíveis.
    */
   private async getTaxLastMonth(
-    userId: string,
+    userId: number,
   ): Promise<DashboardTaxSummary | null> {
     try {
       const { year, month } = getPreviousMonth(new Date());

@@ -4,7 +4,7 @@ import {
   Delete,
   Get,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Patch,
   Post,
   UseGuards,
@@ -58,7 +58,7 @@ export class AssetsController {
   @ApiResponse({ status: 404, description: 'Ativo não encontrado.' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.assetsService.findOne(id, user.userId);
   }
@@ -73,7 +73,7 @@ export class AssetsController {
   @ApiResponse({ status: 404, description: 'Ativo não encontrado.' })
   update(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateAssetDto,
   ) {
     return this.assetsService.update(id, user.userId, dto);
@@ -92,7 +92,7 @@ export class AssetsController {
   @ApiResponse({ status: 409, description: 'O ativo tem operações.' })
   remove(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.assetsService.remove(id, user.userId);
   }

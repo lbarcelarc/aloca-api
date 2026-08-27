@@ -25,7 +25,7 @@ import type { AuthenticatedUser } from './strategies/jwt.strategy';
 
 const AUTH_TOKENS_EXAMPLE = {
   user: {
-    id: '2dc256e2-cae7-4a05-98f6-14e0f0ab5dd1',
+    id: 42,
     email: 'arthur.godoy@example.com',
     name: 'Arthur Godoy Bezerra',
   },

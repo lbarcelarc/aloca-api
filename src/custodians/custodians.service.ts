@@ -24,7 +24,7 @@ export class CustodiansService {
     private readonly fixedIncome: Repository<FixedIncomeApplication>,
   ) {}
 
-  async create(userId: string, dto: CreateCustodianDto): Promise<Custodian> {
+  async create(userId: number, dto: CreateCustodianDto): Promise<Custodian> {
     const custodian = this.custodians.create({ ...dto, userId });
     try {
       return await this.custodians.save(custodian);
@@ -38,11 +38,11 @@ export class CustodiansService {
     }
   }
 
-  findAll(userId: string): Promise<Custodian[]> {
+  findAll(userId: number): Promise<Custodian[]> {
     return this.custodians.find({ where: { userId }, order: { name: 'ASC' } });
   }
 
-  async findOne(id: string, userId: string): Promise<Custodian> {
+  async findOne(id: number, userId: number): Promise<Custodian> {
     const custodian = await this.custodians.findOne({ where: { id, userId } });
     if (!custodian)
       throw new NotFoundException('Corretora/custodiante não encontrada');
@@ -50,8 +50,8 @@ export class CustodiansService {
   }
 
   async update(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: UpdateCustodianDto,
   ): Promise<Custodian> {
     const custodian = await this.findOne(id, userId);
@@ -91,7 +91,7 @@ export class CustodiansService {
    * histórico não tem para onde ir hoje — a mensagem diz isso em vez de
    * apontar um caminho que não existe.
    */
-  async remove(id: string, userId: string): Promise<void> {
+  async remove(id: number, userId: number): Promise<void> {
     const custodian = await this.findOne(id, userId);
 
     const [operationCount, fixedIncomeCount] = await Promise.all([

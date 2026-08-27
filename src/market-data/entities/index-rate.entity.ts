@@ -51,8 +51,8 @@ export enum MarketIndexType {
   unique: true,
 })
 export class IndexRate {
-  @PrimaryGeneratedColumn('uuid')
-  id: string;
+  @PrimaryGeneratedColumn()
+  id: number;
 
   @Column({ type: 'enum', enum: MarketIndexType })
   indexType: MarketIndexType;

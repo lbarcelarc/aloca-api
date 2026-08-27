@@ -32,7 +32,7 @@ export class TaxReportService {
   ) {}
 
   async getMonthlyReport(
-    userId: string,
+    userId: number,
     year: number,
     month: number,
   ): Promise<MonthlyTaxReport> {
@@ -82,7 +82,7 @@ export class TaxReportService {
   }
 
   async getAnnualReport(
-    userId: string,
+    userId: number,
     year: number,
   ): Promise<AnnualTaxReport> {
     const months = await Promise.all(
@@ -127,7 +127,7 @@ export class TaxReportService {
   }
 
   private async getRedemptionsInMonth(
-    userId: string,
+    userId: number,
     year: number,
     month: number,
   ): Promise<FixedIncomeRedemptionLine[]> {

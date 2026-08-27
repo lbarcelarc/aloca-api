@@ -27,7 +27,7 @@ export class BudgetsService {
     private readonly transactions: Repository<Transaction>,
   ) {}
 
-  async upsert(userId: string, dto: UpsertBudgetDto): Promise<Budget> {
+  async upsert(userId: number, dto: UpsertBudgetDto): Promise<Budget> {
     const category = await this.categories.findOne({
       where: { id: dto.categoryId, userId },
     });
@@ -55,7 +55,7 @@ export class BudgetsService {
   }
 
   async findForMonth(
-    userId: string,
+    userId: number,
     month: string,
   ): Promise<BudgetWithSpent[]> {
     const referenceMonth = normalizeToFirstOfMonth(month);
@@ -85,7 +85,7 @@ export class BudgetsService {
     }));
   }
 
-  async remove(id: string, userId: string): Promise<void> {
+  async remove(id: number, userId: number): Promise<void> {
     const budget = await this.budgets.findOne({ where: { id, userId } });
     if (!budget) throw new NotFoundException('Orçamento não encontrado');
     await this.budgets.delete({ id, userId });

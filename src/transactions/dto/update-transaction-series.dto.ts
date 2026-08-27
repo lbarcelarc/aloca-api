@@ -1,5 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsOptional, IsString, MaxLength, IsInt } from 'class-validator';
+import { Type } from 'class-transformer';
 
 /**
  * Edição em lote de uma série de parcelas. Só afeta parcelas com status PENDING
@@ -13,10 +14,11 @@ export class UpdateTransactionSeriesDto {
   @MaxLength(160)
   description?: string;
 
-  @ApiPropertyOptional({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
+  @ApiPropertyOptional({ example: 42 })
   @IsOptional()
-  @IsUUID()
-  categoryId?: string;
+  @IsInt()
+  @Type(() => Number)
+  categoryId?: number;
 
   @ApiPropertyOptional({
     example: 'Categoria reclassificada em lote',

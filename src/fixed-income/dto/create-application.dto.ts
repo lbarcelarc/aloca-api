@@ -3,9 +3,10 @@ import {
   IsDateString,
   IsEnum,
   IsOptional,
-  IsUUID,
   Matches,
+  IsInt,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import {
   FixedIncomeIndexType,
   FixedIncomePaperType,
@@ -31,9 +32,10 @@ const RATE_REGEX = /^\d{1,3}(\.\d{1,4})?$/;
  * regra do `cashAccountId` no Bloco 3c.
  */
 export class CreateApplicationDto {
-  @ApiProperty({ example: '30c30e2f-11f2-4a2e-adb4-58846e1cca29' })
-  @IsUUID()
-  custodianId: string;
+  @ApiProperty({ example: 42 })
+  @IsInt()
+  @Type(() => Number)
+  custodianId: number;
 
   @ApiProperty({
     enum: FixedIncomePaperType,

@@ -38,7 +38,7 @@ export class FixedIncomeService {
   ) {}
 
   async create(
-    userId: string,
+    userId: number,
     dto: CreateApplicationDto,
   ): Promise<FixedIncomeApplication> {
     const custodian = await this.custodians.findOne({
@@ -71,14 +71,14 @@ export class FixedIncomeService {
     return this.applications.save(application);
   }
 
-  findAll(userId: string): Promise<FixedIncomeApplication[]> {
+  findAll(userId: number): Promise<FixedIncomeApplication[]> {
     return this.applications.find({
       where: { userId },
       order: { applicationDate: 'DESC' },
     });
   }
 
-  async findOne(id: string, userId: string): Promise<FixedIncomeApplication> {
+  async findOne(id: number, userId: number): Promise<FixedIncomeApplication> {
     const application = await this.applications.findOne({
       where: { id, userId },
     });
@@ -89,8 +89,8 @@ export class FixedIncomeService {
   }
 
   async simulateRedemption(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: RedeemApplicationDto,
   ): Promise<RedemptionResult> {
     const application = await this.findOne(id, userId);
@@ -114,8 +114,8 @@ export class FixedIncomeService {
   }
 
   async redeem(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: RedeemApplicationDto,
   ): Promise<FixedIncomeApplication> {
     const application = await this.findOne(id, userId);
@@ -144,7 +144,7 @@ export class FixedIncomeService {
     return this.applications.save(application);
   }
 
-  async remove(id: string, userId: string): Promise<void> {
+  async remove(id: number, userId: number): Promise<void> {
     const application = await this.findOne(id, userId);
     this.assertNotRedeemed(application, 'excluir');
     // softRemove(entity) em vez de softDelete({id}): exclusão pela entity

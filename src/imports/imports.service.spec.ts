@@ -53,7 +53,7 @@ describe('ImportsService', () => {
   };
   let dataSource: { transaction: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
 
   beforeEach(async () => {
     let seq = 0;
@@ -204,7 +204,7 @@ describe('ImportsService', () => {
 
     it('recusa o mesmo arquivo já importado num lote ativo', async () => {
       batchesRepo.findOne.mockResolvedValueOnce({
-        id: 'batch-1',
+        id: 1022,
         createdAt: new Date('2026-08-01T00:00:00.000Z'),
       });
 
@@ -216,20 +216,20 @@ describe('ImportsService', () => {
 
   describe('duplicatas por linha', () => {
     const asset = {
-      id: 'asset-1',
+      id: 1014,
       userId,
       ticker: 'PETR4',
       class: AssetClass.ACAO,
     } as Asset;
     const custodian = {
-      id: 'cust-1',
+      id: 1030,
       userId,
       name: 'XP INVESTIMENTOS',
     } as Custodian;
 
     const jaNoLedger = (times: number) =>
       Array.from({ length: times }, (_, i) => ({
-        id: `op-${i}`,
+        id: 5000 + i,
         userId,
         assetId: asset.id,
         custodianId: custodian.id,
@@ -298,7 +298,7 @@ describe('ImportsService', () => {
         service.confirm(userId, file(), {
           fileHash: 'x'.repeat(64),
           acknowledgedWarnings: true,
-          cashAccountId: 'acc-1',
+          cashAccountId: 1005,
         }),
       ).rejects.toThrow(/duas vezes/);
     });
@@ -352,17 +352,17 @@ describe('ImportsService', () => {
     it('recusa quando não há nada novo para importar', async () => {
       const fileHash = await hashDo();
       assetsRepo.find.mockResolvedValue([
-        { id: 'asset-1', userId, ticker: 'PETR4' } as Asset,
+        { id: 1014, userId, ticker: 'PETR4' } as Asset,
       ]);
       custodiansRepo.find.mockResolvedValue([
-        { id: 'cust-1', userId, name: 'XP INVESTIMENTOS' } as Custodian,
+        { id: 1030, userId, name: 'XP INVESTIMENTOS' } as Custodian,
       ]);
       operationsRepo.find.mockResolvedValue([
         {
-          id: 'op-1',
+          id: 1037,
           userId,
-          assetId: 'asset-1',
-          custodianId: 'cust-1',
+          assetId: 1014,
+          custodianId: 1030,
           type: OperationType.BUY,
           operationDate: '2026-01-05',
           quantity: new Decimal('100'),
@@ -370,10 +370,10 @@ describe('ImportsService', () => {
           createdAt: new Date('2026-01-05T10:00:00.000Z'),
         },
         {
-          id: 'op-2',
+          id: 1038,
           userId,
-          assetId: 'asset-1',
-          custodianId: 'cust-1',
+          assetId: 1014,
+          custodianId: 1030,
           type: OperationType.BUY,
           operationDate: '2026-01-06',
           quantity: new Decimal('7'),
@@ -381,10 +381,10 @@ describe('ImportsService', () => {
           createdAt: new Date('2026-01-05T10:00:00.000Z'),
         },
         {
-          id: 'op-3',
+          id: 1039,
           userId,
-          assetId: 'asset-1',
-          custodianId: 'cust-1',
+          assetId: 1014,
+          custodianId: 1030,
           type: OperationType.SELL,
           operationDate: '2026-02-10',
           quantity: new Decimal('50'),
@@ -406,17 +406,17 @@ describe('ImportsService', () => {
     // Objeto novo por teste: o service marca `undoneAt` na instância, e um
     // fixture compartilhado faria o segundo teste ver o lote já desfeito.
     const novoLote = () =>
-      ({ id: 'batch-1', userId, undoneAt: null }) as ImportBatch;
+      ({ id: 1022, userId, undoneAt: null }) as ImportBatch;
 
     it('remove operações e os cadastros que o lote criou', async () => {
       const batch = novoLote();
       batchesRepo.findOne.mockResolvedValue(batch);
       const imported = [
         {
-          id: 'op-1',
+          id: 1037,
           userId,
-          assetId: 'asset-1',
-          custodianId: 'cust-1',
+          assetId: 1014,
+          custodianId: 1030,
           type: OperationType.BUY,
           operationDate: '2026-01-05',
           quantity: new Decimal('100'),
@@ -425,11 +425,11 @@ describe('ImportsService', () => {
         },
       ] as Operation[];
       operationsRepo.find.mockResolvedValue(imported);
-      assetsRepo.find.mockResolvedValue([{ id: 'asset-1' } as Asset]);
-      custodiansRepo.find.mockResolvedValue([{ id: 'cust-1' } as Custodian]);
+      assetsRepo.find.mockResolvedValue([{ id: 1014 } as Asset]);
+      custodiansRepo.find.mockResolvedValue([{ id: 1030 } as Custodian]);
       operationsRepo.count.mockResolvedValue(0);
 
-      await service.undo('batch-1', userId);
+      await service.undo(1022, userId);
 
       expect(operationsRepo.softRemove).toHaveBeenCalledWith(imported);
       expect(assetsRepo.softRemove).toHaveBeenCalled();
@@ -440,11 +440,11 @@ describe('ImportsService', () => {
     it('mantém o cadastro que passou a ser usado à mão', async () => {
       batchesRepo.findOne.mockResolvedValue(novoLote());
       operationsRepo.find.mockResolvedValue([]);
-      assetsRepo.find.mockResolvedValue([{ id: 'asset-1' } as Asset]);
+      assetsRepo.find.mockResolvedValue([{ id: 1014 } as Asset]);
       custodiansRepo.find.mockResolvedValue([]);
       operationsRepo.count.mockResolvedValue(2); // ainda referenciado
 
-      await service.undo('batch-1', userId);
+      await service.undo(1022, userId);
 
       expect(assetsRepo.softRemove).not.toHaveBeenCalled();
     });
@@ -452,10 +452,10 @@ describe('ImportsService', () => {
     it('recusa quando desfazer deixaria venda sem custódia', async () => {
       batchesRepo.findOne.mockResolvedValue(novoLote());
       const compraImportada = {
-        id: 'op-import',
+        id: 1041,
         userId,
-        assetId: 'asset-1',
-        custodianId: 'cust-1',
+        assetId: 1014,
+        custodianId: 1030,
         type: OperationType.BUY,
         operationDate: '2026-01-05',
         quantity: new Decimal('100'),
@@ -463,10 +463,10 @@ describe('ImportsService', () => {
         createdAt: new Date('2026-01-05T10:00:00.000Z'),
       } as Operation;
       const vendaManual = {
-        id: 'op-manual',
+        id: 1042,
         userId,
-        assetId: 'asset-1',
-        custodianId: 'cust-1',
+        assetId: 1014,
+        custodianId: 1030,
         type: OperationType.SELL,
         operationDate: '2026-03-01',
         quantity: new Decimal('100'),
@@ -480,7 +480,7 @@ describe('ImportsService', () => {
 
       // Sem esta recusa, calculatePosition passaria a estourar em TODA
       // leitura de portfólio e de apuração, com a causa três passos atrás.
-      await expect(service.undo('batch-1', userId)).rejects.toThrow(
+      await expect(service.undo(1022, userId)).rejects.toThrow(
         ConflictException,
       );
       expect(operationsRepo.softRemove).not.toHaveBeenCalled();

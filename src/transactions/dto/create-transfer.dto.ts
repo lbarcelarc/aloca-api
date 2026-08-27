@@ -3,10 +3,11 @@ import {
   IsDateString,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   MaxLength,
+  IsInt,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 const MONEY_REGEX = /^\d{1,16}(\.\d{1,2})?$/;
 
@@ -43,20 +44,22 @@ export class CreateTransferDto {
   description: string;
 
   @ApiProperty({
-    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    example: 42,
     description: 'Conta de ORIGEM, de onde o dinheiro sai.',
   })
-  @IsUUID()
-  fromAccountId: string;
+  @IsInt()
+  @Type(() => Number)
+  fromAccountId: number;
 
   @ApiProperty({
-    example: '7c8d9e0f-1a2b-4c3d-8e5f-6a7b8c9d0e1f',
+    example: 42,
     description:
       'Conta de DESTINO. Precisa ser diferente da origem — transferir ' +
       'para si mesma é recusada em 400, e o banco também a proíbe.',
   })
-  @IsUUID()
-  toAccountId: string;
+  @IsInt()
+  @Type(() => Number)
+  toAccountId: number;
 
   @ApiProperty({ example: '500.00' })
   @Matches(MONEY_REGEX, {

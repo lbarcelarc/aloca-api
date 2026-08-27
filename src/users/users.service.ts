@@ -34,7 +34,7 @@ export class UsersService {
    * ela só vem quando alguém pede explicitamente. Usado na troca de senha,
    * que precisa conferir a senha atual.
    */
-  findByIdWithPassword(id: string): Promise<User | null> {
+  findByIdWithPassword(id: number): Promise<User | null> {
     return this.usersRepository
       .createQueryBuilder('user')
       .addSelect('user.passwordHash')
@@ -42,11 +42,11 @@ export class UsersService {
       .getOne();
   }
 
-  async updatePassword(id: string, passwordHash: string): Promise<void> {
+  async updatePassword(id: number, passwordHash: string): Promise<void> {
     await this.usersRepository.update({ id }, { passwordHash });
   }
 
-  findById(id: string): Promise<User | null> {
+  findById(id: number): Promise<User | null> {
     return this.usersRepository.findOne({ where: { id } });
   }
 
@@ -59,7 +59,7 @@ export class UsersService {
    * ValidationPipe (forbidNonWhitelisted) já teria barrado o que ele
    * conhece. Responder 200 aqui esconderia o engano.
    */
-  async updateProfile(id: string, dto: UpdateProfileDto): Promise<User> {
+  async updateProfile(id: number, dto: UpdateProfileDto): Promise<User> {
     const user = await this.findById(id);
     if (!user) {
       throw new NotFoundException('Usuário não encontrado');

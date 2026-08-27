@@ -40,7 +40,7 @@ const MOVEMENT_JOIN =
   't."accountId" = a.id AND t."userId" = a."userId" AND t."deletedAt" IS NULL';
 
 interface BalanceRow {
-  id: string;
+  id: number;
   name: string;
   type: AccountType;
   initialBalance: string;
@@ -105,7 +105,7 @@ export class AccountBalanceService {
   ) {}
 
   async getBalances(
-    userId: string,
+    userId: number,
     includeArchived = false,
   ): Promise<AccountWithBalance[]> {
     const paidSince = `t.status = 'PAID' AND t."paidAt"::date >= a."initialDate"`;
@@ -168,8 +168,8 @@ export class AccountBalanceService {
    * prestes a sair do consolidado.
    */
   async getBalance(
-    accountId: string,
-    userId: string,
+    accountId: number,
+    userId: number,
   ): Promise<AccountWithBalance> {
     const balances = await this.getBalances(userId, true);
     const balance = balances.find((b) => b.id === accountId);
@@ -194,7 +194,7 @@ export class AccountBalanceService {
    * Não há caso legado: nenhum cartão existia antes desta migration, então
    * `totalBalance` continua devolvendo exatamente o que devolvia.
    */
-  async getSummary(userId: string): Promise<AccountsBalanceSummary> {
+  async getSummary(userId: number): Promise<AccountsBalanceSummary> {
     // Sem includeArchived: o total consolidado é só das contas em uso —
     // ver o docblock de AccountsBalanceSummary.
     const balances = await this.getBalances(userId);

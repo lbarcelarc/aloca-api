@@ -43,8 +43,8 @@ export class AccountDisregardedBefore {
  * partir da lista de lançamentos.
  */
 export class AccountWithBalance {
-  @ApiProperty({ example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b' })
-  id: string;
+  @ApiProperty({ example: 42 })
+  id: number;
 
   @ApiProperty({ example: 'Nubank' })
   name: string;

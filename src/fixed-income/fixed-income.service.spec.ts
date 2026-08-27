@@ -45,11 +45,11 @@ describe('FixedIncomeService', () => {
   let custodiansRepo: { findOne: jest.Mock };
   let cdiSeries: { window: jest.Mock };
 
-  const userId = 'user-1';
-  const custodian = { id: 'custodian-1', userId, name: 'Banco X' } as Custodian;
+  const userId = 1047;
+  const custodian = { id: 1031, userId, name: 'Banco X' } as Custodian;
 
   const activeApplication = {
-    id: 'app-1',
+    id: 1009,
     userId,
     custodianId: custodian.id,
     paperType: FixedIncomePaperType.CDB,
@@ -122,7 +122,7 @@ describe('FixedIncomeService', () => {
 
     await expect(
       service.create(userId, {
-        custodianId: 'inexistente',
+        custodianId: 1035,
         paperType: FixedIncomePaperType.CDB,
         indexType: FixedIncomeIndexType.PREFIXADO,
         contractedRate: '12.00',
@@ -220,7 +220,7 @@ describe('FixedIncomeService', () => {
   });
   describe('a forma do par (rateMode, taxa)', () => {
     const base = {
-      custodianId: 'custodian-1',
+      custodianId: 1031,
       paperType: FixedIncomePaperType.CDB,
       principal: '10000.00',
       applicationDate: '2026-01-01',
@@ -311,7 +311,7 @@ describe('FixedIncomeService', () => {
   describe('resgate de aplicação indexada ao CDI', () => {
     const indexedApplication = {
       ...activeApplication,
-      id: 'app-cdi',
+      id: 1011,
       indexType: FixedIncomeIndexType.CDI,
       rateMode: FixedIncomeRateMode.INDEXED,
       contractedRate: null,

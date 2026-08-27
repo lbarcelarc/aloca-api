@@ -42,18 +42,18 @@ describe('OperationsService', () => {
   let dataSource: { transaction: jest.Mock };
   let snapshots: { ledgerChangeWarning: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const asset = {
-    id: 'asset-1',
+    id: 1014,
     userId,
     ticker: 'PETR4',
     name: 'Petrobras',
     class: AssetClass.ACAO,
     currency: 'BRL',
   } as Asset;
-  const custodian = { id: 'custodian-1', userId, name: 'XP' } as Custodian;
+  const custodian = { id: 1031, userId, name: 'XP' } as Custodian;
   const account = {
-    id: 'acc-1',
+    id: 1005,
     userId,
     name: 'Corretora XP',
     type: AccountType.CHECKING,
@@ -143,7 +143,7 @@ describe('OperationsService', () => {
   it('bloqueia venda maior que a custódia disponível', async () => {
     operationsRepo.find.mockResolvedValueOnce([
       {
-        id: 'op-1',
+        id: 1037,
         userId,
         assetId: asset.id,
         custodianId: custodian.id,
@@ -179,7 +179,7 @@ describe('OperationsService', () => {
     await expect(
       service.create(userId, {
         type: OperationType.BUY,
-        assetId: 'inexistente',
+        assetId: 1035,
         custodianId: custodian.id,
         operationDate: '2026-01-01',
         quantity: '10',
@@ -243,10 +243,10 @@ describe('OperationsService', () => {
   });
 
   it('exclui a operação carregada, e não por critério (validação e hooks de entidade)', async () => {
-    const operation = { id: 'op-1', userId } as Operation;
+    const operation = { id: 1037, userId } as Operation;
     operationsRepo.findOne.mockResolvedValueOnce(operation);
 
-    await service.remove('op-1', userId);
+    await service.remove(1037, userId);
 
     expect(operationsRepo.softRemove).toHaveBeenCalledWith(operation);
   });
@@ -292,7 +292,7 @@ describe('OperationsService', () => {
     it('a venda credita a conta: origem vazia, conta no destino', async () => {
       operationsRepo.find.mockResolvedValueOnce([
         {
-          id: 'op-anterior',
+          id: 1040,
           userId,
           assetId: asset.id,
           custodianId: custodian.id,
@@ -353,14 +353,14 @@ describe('OperationsService', () => {
     });
 
     it('excluir a operação exclui o movimento junto', async () => {
-      const operation = { id: 'op-1', userId } as Operation;
-      const movement = { id: 'tx-1', operationId: 'op-1' } as Transaction;
+      const operation = { id: 1037, userId } as Operation;
+      const movement = { id: 1045, operationId: 1037 } as Transaction;
       operationsRepo.findOne.mockResolvedValueOnce(operation);
       // mockResolvedValue, não Once: o findOne já consulta os movimentos
       // para montar o `cashMovement` da resposta.
       transactionsRepo.find.mockResolvedValue([movement]);
 
-      await service.remove('op-1', userId);
+      await service.remove(1037, userId);
 
       // A FK é CASCADE, mas softRemove não dispara FK nenhuma: sem a
       // exclusão explícita, ficaria um débito na conta por uma compra
@@ -403,7 +403,7 @@ describe('OperationsService', () => {
     it('recusa venda cujas taxas superam o produto', async () => {
       operationsRepo.find.mockResolvedValueOnce([
         {
-          id: 'op-anterior',
+          id: 1040,
           userId,
           assetId: asset.id,
           custodianId: custodian.id,
@@ -435,7 +435,7 @@ describe('OperationsService', () => {
     // importação se encontram — cada bloco abaixo cobre uma dessas pontas.
     const buy = (over: Partial<Operation> = {}): Operation =>
       ({
-        id: 'op-1',
+        id: 1037,
         userId,
         assetId: asset.id,
         custodianId: custodian.id,
@@ -452,9 +452,9 @@ describe('OperationsService', () => {
 
     const movementOf = (over: Partial<Transaction> = {}): Transaction =>
       ({
-        id: 'tx-1',
+        id: 1045,
         userId,
-        operationId: 'op-1',
+        operationId: 1037,
         type: TransactionKind.TRANSFER,
         status: TransactionStatus.PAID,
         amount: new Decimal('3499.90'),
@@ -471,7 +471,7 @@ describe('OperationsService', () => {
       operationsRepo.find.mockResolvedValue([buy()]);
       transactionsRepo.find.mockResolvedValue([movementOf()]);
 
-      const result = await service.update('op-1', userId, { quantity: '50' });
+      const result = await service.update(1037, userId, { quantity: '50' });
 
       expect(result.cashMovementChange).toBe(CashMovementChange.UPDATED);
       // 50 x 34,90 + 9,90 — o financeiro efetivo, não a base de custo.
@@ -484,7 +484,7 @@ describe('OperationsService', () => {
       const movement = movementOf();
       transactionsRepo.find.mockResolvedValue([movement]);
 
-      await service.update('op-1', userId, { operationDate: '2026-03-05' });
+      await service.update(1037, userId, { operationDate: '2026-03-05' });
 
       expect(movement.competenceDate).toBe('2026-03-01');
       expect(movement.dueDate).toBe('2026-03-05');
@@ -496,7 +496,7 @@ describe('OperationsService', () => {
       operationsRepo.find.mockResolvedValue([buy()]);
       transactionsRepo.find.mockResolvedValue([]);
 
-      const result = await service.update('op-1', userId, {
+      const result = await service.update(1037, userId, {
         cashAccountId: account.id,
       });
 
@@ -509,7 +509,7 @@ describe('OperationsService', () => {
       operationsRepo.find.mockResolvedValue([buy()]);
       transactionsRepo.find.mockResolvedValue([movementOf()]);
 
-      const result = await service.update('op-1', userId, {
+      const result = await service.update(1037, userId, {
         cashAccountId: null,
       });
 
@@ -523,7 +523,7 @@ describe('OperationsService', () => {
       operationsRepo.find.mockResolvedValue([buy()]);
       transactionsRepo.find.mockResolvedValue([movementOf()]);
 
-      const result = await service.update('op-1', userId, {
+      const result = await service.update(1037, userId, {
         notes: 'conferido',
       });
 
@@ -534,7 +534,7 @@ describe('OperationsService', () => {
 
     it('recusa a edição que deixaria uma venda FUTURA sem lastro, nomeando a venda', async () => {
       const sale = {
-        ...buy({ id: 'op-2', type: OperationType.SELL }),
+        ...buy({ id: 1038, type: OperationType.SELL }),
         operationDate: '2026-08-20',
         quantity: new Decimal('80'),
         createdAt: new Date('2026-08-20T12:00:00Z'),
@@ -544,18 +544,18 @@ describe('OperationsService', () => {
       transactionsRepo.find.mockResolvedValue([]);
 
       await expect(
-        service.update('op-1', userId, { quantity: '50' }),
+        service.update(1037, userId, { quantity: '50' }),
       ).rejects.toThrow(BadRequestException);
       await expect(
-        service.update('op-1', userId, { quantity: '50' }),
-      ).rejects.toThrow(/venda de 80 PETR4 de 2026-08-20 \(operação op-2\)/);
+        service.update(1037, userId, { quantity: '50' }),
+      ).rejects.toThrow(/venda de 80 PETR4 de 2026-08-20 \(operação 1038\)/);
     });
 
     it('a validação de custódia é sobre a série com a operação SUBSTITUÍDA', async () => {
       // Se a série fosse a de antes MAIS o candidato, haveria 150 cotas e a
       // venda de 80 passaria. Substituindo, sobram 50.
       const sale = {
-        ...buy({ id: 'op-2', type: OperationType.SELL }),
+        ...buy({ id: 1038, type: OperationType.SELL }),
         operationDate: '2026-08-20',
         quantity: new Decimal('80'),
         createdAt: new Date('2026-08-20T12:00:00Z'),
@@ -565,13 +565,13 @@ describe('OperationsService', () => {
       transactionsRepo.find.mockResolvedValue([]);
 
       await expect(
-        service.update('op-1', userId, { quantity: '100' }),
+        service.update(1037, userId, { quantity: '100' }),
       ).resolves.toBeDefined();
     });
 
     it('recusa reduzir a própria venda abaixo do lastro, com mensagem própria', async () => {
       const sale = buy({
-        id: 'op-2',
+        id: 1038,
         type: OperationType.SELL,
         operationDate: '2026-02-01',
         quantity: new Decimal('10'),
@@ -582,20 +582,16 @@ describe('OperationsService', () => {
       transactionsRepo.find.mockResolvedValue([]);
 
       await expect(
-        service.update('op-2', userId, { quantity: '500' }),
+        service.update(1038, userId, { quantity: '500' }),
       ).rejects.toThrow(/esta própria venda sem lastro/);
     });
 
     it('desvincula do lote de importação quando o valor muda', async () => {
-      operationsRepo.findOne.mockResolvedValue(
-        buy({ importBatchId: 'batch-1' }),
-      );
-      operationsRepo.find.mockResolvedValue([
-        buy({ importBatchId: 'batch-1' }),
-      ]);
+      operationsRepo.findOne.mockResolvedValue(buy({ importBatchId: 1022 }));
+      operationsRepo.find.mockResolvedValue([buy({ importBatchId: 1022 })]);
       transactionsRepo.find.mockResolvedValue([]);
 
-      const result = await service.update('op-1', userId, {
+      const result = await service.update(1037, userId, {
         unitPrice: '35.00',
       });
 
@@ -604,18 +600,14 @@ describe('OperationsService', () => {
     });
 
     it('NÃO desvincula do lote numa edição só de notes', async () => {
-      operationsRepo.findOne.mockResolvedValue(
-        buy({ importBatchId: 'batch-1' }),
-      );
-      operationsRepo.find.mockResolvedValue([
-        buy({ importBatchId: 'batch-1' }),
-      ]);
+      operationsRepo.findOne.mockResolvedValue(buy({ importBatchId: 1022 }));
+      operationsRepo.find.mockResolvedValue([buy({ importBatchId: 1022 })]);
       transactionsRepo.find.mockResolvedValue([]);
 
-      const result = await service.update('op-1', userId, { notes: 'ok' });
+      const result = await service.update(1037, userId, { notes: 'ok' });
 
       expect(result.detachedFromImportBatch).toBe(false);
-      expect(result.operation.importBatchId).toBe('batch-1');
+      expect(result.operation.importBatchId).toBe(1022);
     });
 
     it('avisa que a série de patrimônio e a apuração ficaram obsoletas, sem regravar', async () => {
@@ -624,7 +616,7 @@ describe('OperationsService', () => {
       operationsRepo.find.mockResolvedValue([buy()]);
       transactionsRepo.find.mockResolvedValue([]);
 
-      const result = await service.update('op-1', userId, {
+      const result = await service.update(1037, userId, {
         operationDate: '2026-03-05',
       });
 
@@ -646,7 +638,7 @@ describe('OperationsService', () => {
       );
 
       await expect(
-        service.update('op-1', userId, { quantity: '10' }),
+        service.update(1037, userId, { quantity: '10' }),
       ).rejects.toThrow(/só existe em compra e venda/);
     });
 
@@ -656,25 +648,25 @@ describe('OperationsService', () => {
       transactionsRepo.find.mockResolvedValue([movementOf()]);
       accountsRepo.findOne.mockResolvedValue({
         ...account,
-        id: 'acc-2',
+        id: 1006,
         archivedAt: new Date(),
       });
 
       await expect(
-        service.update('op-1', userId, { cashAccountId: 'acc-2' }),
+        service.update(1037, userId, { cashAccountId: 1006 }),
       ).rejects.toThrow(ConflictException);
 
       // A conta que já estava vinculada não é revalidada: corrigir um
       // registro antigo não é lançamento novo.
       await expect(
-        service.update('op-1', userId, { quantity: '50' }),
+        service.update(1037, userId, { quantity: '50' }),
       ).resolves.toBeDefined();
     });
 
     it('404 em operação inexistente', async () => {
       operationsRepo.findOne.mockResolvedValue(null);
       await expect(
-        service.update('op-x', userId, { notes: 'x' }),
+        service.update(1043, userId, { notes: 'x' }),
       ).rejects.toThrow(NotFoundException);
     });
   });

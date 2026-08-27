@@ -25,18 +25,18 @@ describe('PortfolioService', () => {
     getRawMany: jest.Mock;
   };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const asset = {
-    id: 'asset-1',
+    id: 1014,
     userId,
     ticker: 'PETR4',
     class: AssetClass.ACAO,
   } as Asset;
-  const custodian = { id: 'custodian-1', userId, name: 'XP' } as Custodian;
+  const custodian = { id: 1031, userId, name: 'XP' } as Custodian;
 
   const buyOp = (quantity: string, unitPrice: string): Operation =>
     ({
-      id: 'op-1',
+      id: 1037,
       userId,
       assetId: asset.id,
       custodianId: custodian.id,
@@ -111,15 +111,15 @@ describe('PortfolioService', () => {
    * primeiros testes.
    */
   describe('isolamento por usuário', () => {
-    const OUTRO = 'user-2';
+    const OUTRO = 2047;
     const ativoDoOutro = {
-      id: 'asset-2',
+      id: 1015,
       userId: OUTRO,
       ticker: 'VALE3',
       class: AssetClass.ACAO,
     } as Asset;
     const corretoraDoOutro = {
-      id: 'custodian-2',
+      id: 1032,
       userId: OUTRO,
       name: 'Corretora do outro',
     } as Custodian;
@@ -162,7 +162,7 @@ describe('PortfolioService', () => {
     it('encontra o próprio par — o filtro não é "recusa tudo"', async () => {
       await expect(
         isolado.getPosition(userId, asset.id, custodian.id),
-      ).resolves.toMatchObject({ asset: { id: 'asset-1' } });
+      ).resolves.toMatchObject({ asset: { id: 1014 } });
     });
   });
 

@@ -12,11 +12,11 @@ import { User } from '../../users/entities/user.entity';
 @Entity('refresh_tokens')
 @Index('ix_refresh_tokens_user', ['userId'])
 export class RefreshToken {
-  @PrimaryGeneratedColumn('uuid')
-  id: string;
+  @PrimaryGeneratedColumn()
+  id: number;
 
-  @Column({ type: 'uuid' })
-  userId: string;
+  @Column({ type: 'int' })
+  userId: number;
 
   @ManyToOne(() => User, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'userId' })
@@ -32,8 +32,8 @@ export class RefreshToken {
   @Column({ type: 'timestamptz', nullable: true })
   revokedAt: Date | null;
 
-  @Column({ type: 'uuid', nullable: true })
-  replacedByTokenId: string | null;
+  @Column({ type: 'int', nullable: true })
+  replacedByTokenId: number | null;
 
   @Column({ type: 'varchar', length: 255, nullable: true })
   userAgent: string | null;

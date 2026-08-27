@@ -24,8 +24,8 @@ function assessment(
   },
 ): TaxMonthlyAssessment {
   return {
-    id: 'assessment-1',
-    userId: 'user-1',
+    id: 1013,
+    userId: 1047,
     referenceMonth: '2026-03-01',
     totalSold: dec('0'),
     grossResult: dec('0'),
@@ -44,9 +44,9 @@ function redemption(
   partial: Partial<FixedIncomeApplication>,
 ): FixedIncomeApplication {
   return {
-    id: 'app-1',
-    userId: 'user-1',
-    custodianId: 'custodian-1',
+    id: 1009,
+    userId: 1047,
+    custodianId: 1031,
     paperType: FixedIncomePaperType.CDB,
     principal: dec('10000.00'),
     applicationDate: '2025-01-01',
@@ -65,7 +65,7 @@ describe('TaxReportService', () => {
   let taxServiceMock: { getMonth: jest.Mock };
   let fixedIncomeRepo: { find: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
 
   beforeEach(async () => {
     taxServiceMock = { getMonth: jest.fn().mockResolvedValue([]) };

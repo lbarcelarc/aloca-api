@@ -112,7 +112,7 @@ export class ImportsService {
   ) {}
 
   async preview(
-    userId: string,
+    userId: number,
     file: UploadedCsv,
     dto: PreviewImportDto,
   ): Promise<ImportPreview> {
@@ -161,7 +161,7 @@ export class ImportsService {
   }
 
   async confirm(
-    userId: string,
+    userId: number,
     file: UploadedCsv,
     dto: ConfirmImportDto,
   ): Promise<ImportResult> {
@@ -277,7 +277,7 @@ export class ImportsService {
     });
   }
 
-  findAll(userId: string): Promise<ImportBatch[]> {
+  findAll(userId: number): Promise<ImportBatch[]> {
     return this.batches.find({
       where: { userId },
       order: { createdAt: 'DESC' },
@@ -295,7 +295,7 @@ export class ImportsService {
    * leitura de portfólio e de apuração — o ledger ficaria impossível de
    * ler, e a causa estaria três passos atrás.
    */
-  async undo(id: string, userId: string): Promise<void> {
+  async undo(id: number, userId: number): Promise<void> {
     const batch = await this.batches.findOne({ where: { id, userId } });
     if (!batch)
       throw new NotFoundException('Lote de importação não encontrado');
@@ -348,10 +348,10 @@ export class ImportsService {
   }
 
   private async assertRemovalKeepsLedgerValid(
-    userId: string,
+    userId: number,
     imported: Operation[],
   ): Promise<void> {
-    const pairs = new Map<string, { assetId: string; custodianId: string }>();
+    const pairs = new Map<string, { assetId: number; custodianId: number }>();
     for (const op of imported) {
       pairs.set(`${op.assetId}|${op.custodianId}`, {
         assetId: op.assetId,
@@ -620,7 +620,7 @@ export class ImportsService {
    * precisa ser criado, e qual posição resulta.
    */
   private async buildPlan(
-    userId: string,
+    userId: number,
     trades: ParsedTrade[],
     dto: PreviewImportDto,
   ) {
@@ -750,11 +750,11 @@ export class ImportsService {
    * paralela, que poderia divergir da que vale.
    */
   private buildPositions(
-    userId: string,
+    userId: number,
     toCreate: ParsedTrade[],
     existingOps: Operation[],
     existingAssets: Asset[],
-    custodianById: Map<string, Custodian>,
+    custodianById: Map<number, Custodian>,
     resolveCustodian: (name: string) => Custodian | null,
   ): ImportPositionPreview[] {
     const groups = new Map<
@@ -832,12 +832,12 @@ export class ImportsService {
 
   private async ensureAssets(
     manager: EntityManager,
-    userId: string,
+    userId: number,
     plan: {
       newAssets: Array<{ ticker: string; proposedClass: Asset['class'] }>;
     },
-    batchId: string,
-  ): Promise<Map<string, string>> {
+    batchId: number,
+  ): Promise<Map<string, number>> {
     const repo = manager.getRepository(Asset);
     const all = await repo.find({ where: { userId } });
     const byTicker = new Map(all.map((a) => [a.ticker, a.id]));
@@ -868,15 +868,15 @@ export class ImportsService {
    */
   private async ensureCustodians(
     manager: EntityManager,
-    userId: string,
+    userId: number,
     plan: { newCustodians: Array<{ name: string }> },
-    batchId: string,
-    explicitMapping?: Record<string, string>,
-  ): Promise<Map<string, string>> {
+    batchId: number,
+    explicitMapping?: Record<string, number>,
+  ): Promise<Map<string, number>> {
     const repo = manager.getRepository(Custodian);
     const existing = await repo.find({ where: { userId } });
 
-    const resolved = new Map<string, string>(
+    const resolved = new Map<string, number>(
       existing.map((c) => [c.name.toLowerCase(), c.id]),
     );
 

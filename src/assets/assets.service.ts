@@ -21,7 +21,7 @@ export class AssetsService {
     private readonly operations: Repository<Operation>,
   ) {}
 
-  async create(userId: string, dto: CreateAssetDto): Promise<Asset> {
+  async create(userId: number, dto: CreateAssetDto): Promise<Asset> {
     const asset = this.assets.create({ ...dto, userId });
     try {
       return await this.assets.save(asset);
@@ -35,19 +35,19 @@ export class AssetsService {
     }
   }
 
-  findAll(userId: string): Promise<Asset[]> {
+  findAll(userId: number): Promise<Asset[]> {
     return this.assets.find({ where: { userId }, order: { ticker: 'ASC' } });
   }
 
-  async findOne(id: string, userId: string): Promise<Asset> {
+  async findOne(id: number, userId: number): Promise<Asset> {
     const asset = await this.assets.findOne({ where: { id, userId } });
     if (!asset) throw new NotFoundException('Ativo não encontrado');
     return asset;
   }
 
   async update(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: UpdateAssetDto,
   ): Promise<Asset> {
     const asset = await this.findOne(id, userId);
@@ -67,7 +67,7 @@ export class AssetsService {
    * aparecer outro, ele entra nesta contagem — não num filtro novo em
    * outro lugar.
    */
-  async remove(id: string, userId: string): Promise<void> {
+  async remove(id: number, userId: number): Promise<void> {
     const asset = await this.findOne(id, userId);
 
     const operationCount = await this.operations.count({

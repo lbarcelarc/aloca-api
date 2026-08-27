@@ -65,7 +65,7 @@ export class TransactionsService {
   ) {}
 
   async create(
-    userId: string,
+    userId: number,
     dto: CreateTransactionDto,
   ): Promise<Transaction[]> {
     const category = await this.categories.findOne({
@@ -90,7 +90,7 @@ export class TransactionsService {
     const firstCompetence = normalizeToFirstOfMonth(dto.competenceDate);
 
     const rows: Transaction[] = [];
-    let parentId: string | null = null;
+    let parentId: number | null = null;
 
     for (let i = 0; i < installmentTotal; i++) {
       const tx = this.transactions.create({
@@ -163,7 +163,7 @@ export class TransactionsService {
    * agrupa por competência.
    */
   async createCardPurchase(
-    userId: string,
+    userId: number,
     dto: CreateCardPurchaseDto,
   ): Promise<Transaction[]> {
     const category = await this.categories.findOne({
@@ -200,7 +200,7 @@ export class TransactionsService {
     const purchasedAt = new Date(`${dto.purchaseDate}T00:00:00.000Z`);
 
     const rows: Transaction[] = [];
-    let parentId: string | null = null;
+    let parentId: number | null = null;
 
     for (let i = 0; i < installmentTotal; i++) {
       const tx = this.transactions.create({
@@ -251,7 +251,7 @@ export class TransactionsService {
    * nenhuma das duas — o que é a verdade de uma transferência agendada.
    */
   async createTransfer(
-    userId: string,
+    userId: number,
     dto: CreateTransferDto,
   ): Promise<Transaction> {
     if (dto.fromAccountId === dto.toAccountId) {
@@ -315,7 +315,7 @@ export class TransactionsService {
   }
 
   findAll(
-    userId: string,
+    userId: number,
     query: FindTransactionsQueryDto,
   ): Promise<Transaction[]> {
     const qb = this.transactions
@@ -369,9 +369,9 @@ export class TransactionsService {
    * direto em Decimal, sem passar por number em momento nenhum.
    */
   async getSummary(
-    userId: string,
+    userId: number,
     month?: string,
-    accountId?: string,
+    accountId?: number,
   ): Promise<TransactionsSummary> {
     const referenceMonth = month ? normalizeToFirstOfMonth(month) : null;
 
@@ -484,15 +484,15 @@ export class TransactionsService {
     return totals;
   }
 
-  async findOne(id: string, userId: string): Promise<Transaction> {
+  async findOne(id: number, userId: number): Promise<Transaction> {
     const tx = await this.transactions.findOne({ where: { id, userId } });
     if (!tx) throw new NotFoundException('Transação não encontrada');
     return tx;
   }
 
   async update(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: UpdateTransactionDto,
   ): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
@@ -565,8 +565,8 @@ export class TransactionsService {
    * ainda estejam PENDING. Parcelas pagas/canceladas nunca são tocadas.
    */
   async updateSeries(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: UpdateTransactionSeriesDto,
   ): Promise<Transaction[]> {
     const anchor = await this.findOne(id, userId);
@@ -618,8 +618,8 @@ export class TransactionsService {
   }
 
   async markPaid(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: MarkTransactionPaidDto,
   ): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
@@ -672,7 +672,7 @@ export class TransactionsService {
    * coluna nesta linha (`lastUnpaidAt`), não um módulo de auditoria de
    * volta.
    */
-  async unpay(id: string, userId: string): Promise<Transaction> {
+  async unpay(id: number, userId: number): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
     this.assertNotOperationBound(tx);
     if (tx.status !== TransactionStatus.PAID) {
@@ -685,7 +685,7 @@ export class TransactionsService {
     return this.transactions.save(tx);
   }
 
-  async cancel(id: string, userId: string): Promise<Transaction> {
+  async cancel(id: number, userId: number): Promise<Transaction> {
     const tx = await this.findOne(id, userId);
     this.assertNotOperationBound(tx);
     if (tx.status === TransactionStatus.PAID) {
@@ -697,7 +697,7 @@ export class TransactionsService {
     return this.transactions.save(tx);
   }
 
-  async remove(id: string, userId: string): Promise<void> {
+  async remove(id: number, userId: number): Promise<void> {
     const tx = await this.findOne(id, userId);
     this.assertNotOperationBound(tx);
     if (tx.status === TransactionStatus.PAID) {
@@ -730,7 +730,7 @@ export class TransactionsService {
     }
   }
 
-  private async findAccount(id: string, userId: string): Promise<Account> {
+  private async findAccount(id: number, userId: number): Promise<Account> {
     const account = await this.accounts.findOne({ where: { id, userId } });
     if (!account) throw new NotFoundException('Conta não encontrada');
     return account;

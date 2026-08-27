@@ -12,9 +12,9 @@ function op(partial: Partial<Operation> & { type: OperationType }): Operation {
   opCounter += 1;
   return {
     id: `op-${opCounter}`,
-    userId: 'user-1',
-    assetId: 'asset-1',
-    custodianId: 'custodian-1',
+    userId: 1047,
+    assetId: 1014,
+    custodianId: 1031,
     operationDate: '2026-01-01',
     quantity: null,
     unitPrice: null,
@@ -247,7 +247,7 @@ describe('calculatePosition', () => {
     const custodianAOperations = [
       op({
         type: OperationType.BUY,
-        custodianId: 'custodian-A',
+        custodianId: 1033,
         operationDate: '2026-01-01',
         quantity: dec('10'),
         unitPrice: dec('10'),
@@ -259,7 +259,7 @@ describe('calculatePosition', () => {
         ...custodianAOperations,
         op({
           type: OperationType.SELL,
-          custodianId: 'custodian-A',
+          custodianId: 1033,
           operationDate: '2026-02-01',
           quantity: dec('20'),
           unitPrice: dec('10'),

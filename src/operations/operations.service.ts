@@ -74,7 +74,7 @@ export class OperationsService {
   ) {}
 
   async create(
-    userId: string,
+    userId: number,
     dto: CreateOperationDto,
   ): Promise<OperationWithCashMovement> {
     const [asset, custodian] = await Promise.all([
@@ -166,8 +166,8 @@ export class OperationsService {
    *   4. Operação vinda de importação é DESVINCULADA do lote.
    */
   async update(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: UpdateOperationDto,
   ): Promise<UpdateOperationResult> {
     const operation = await this.operations.findOne({ where: { id, userId } });
@@ -391,7 +391,7 @@ export class OperationsService {
    * das vendas do ano depende daquela compra.
    */
   private async assertCustodyHolds(
-    userId: string,
+    userId: number,
     edited: Operation,
     ticker: string,
   ): Promise<void> {
@@ -429,8 +429,8 @@ export class OperationsService {
    * qualquer lançamento novo. E a operação precisa ser de compra ou venda.
    */
   private async resolveCashAccount(
-    userId: string,
-    cashAccountId: string,
+    userId: number,
+    cashAccountId: number,
     type: OperationType,
   ): Promise<Account> {
     if (type !== OperationType.BUY && type !== OperationType.SELL) {
@@ -496,7 +496,7 @@ export class OperationsService {
     manager: EntityManager,
     operation: Operation,
     ticker: string,
-    cashAccountId: string,
+    cashAccountId: number,
   ): Promise<Transaction> {
     const amount = this.cashAmountOf(operation);
 
@@ -528,7 +528,7 @@ export class OperationsService {
   private cashMovementFields(
     operation: Operation,
     ticker: string,
-    cashAccountId: string,
+    cashAccountId: number,
     amount: Decimal,
   ) {
     return {
@@ -554,7 +554,7 @@ export class OperationsService {
   }
 
   async findAll(
-    userId: string,
+    userId: number,
     query: FindOperationsQueryDto,
   ): Promise<OperationWithCashMovement[]> {
     const qb = this.operations
@@ -586,8 +586,8 @@ export class OperationsService {
   }
 
   async findOne(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
   ): Promise<OperationWithCashMovement> {
     const op = await this.operations.findOne({ where: { id, userId } });
     if (!op) throw new NotFoundException('Operação não encontrada');
@@ -604,7 +604,7 @@ export class OperationsService {
    * A FK é CASCADE, mas não resolve isto: `softRemove` não dispara FK
    * nenhuma. A exclusão do par é explícita, aqui.
    */
-  async remove(id: string, userId: string): Promise<void> {
+  async remove(id: number, userId: number): Promise<void> {
     const operation = await this.findOne(id, userId);
 
     await this.dataSource.transaction(async (manager) => {
@@ -628,16 +628,16 @@ export class OperationsService {
    * difíceis de diagnosticar.
    */
   async findCashMovements(
-    userId: string,
-    operationIds: string[],
-  ): Promise<Map<string, Transaction>> {
+    userId: number,
+    operationIds: number[],
+  ): Promise<Map<number, Transaction>> {
     if (operationIds.length === 0) return new Map();
 
     const movements = await this.transactions.find({
       where: { userId, operationId: In(operationIds) },
     });
 
-    const byOperation = new Map<string, Transaction>();
+    const byOperation = new Map<number, Transaction>();
     for (const movement of movements) {
       if (movement.operationId) byOperation.set(movement.operationId, movement);
     }
@@ -669,9 +669,9 @@ export class OperationsService {
 
   /** Busca as operations de um par (assetId, custodianId), prontas para calculatePosition. */
   findForPosition(
-    userId: string,
-    assetId: string,
-    custodianId: string,
+    userId: number,
+    assetId: number,
+    custodianId: number,
   ): Promise<Operation[]> {
     return this.operations.find({ where: { userId, assetId, custodianId } });
   }
@@ -779,8 +779,8 @@ function movementDiffers(
   movement: Transaction,
   next: {
     amount: Decimal;
-    accountId: string | null;
-    destinationAccountId: string | null;
+    accountId: number | null;
+    destinationAccountId: number | null;
     competenceDate: string;
     dueDate: string;
     paidAt: Date;

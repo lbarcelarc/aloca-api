@@ -11,9 +11,9 @@ function op(partial: Partial<Operation> & { type: OperationType }): Operation {
   counter += 1;
   return {
     id: `op-${counter}`,
-    userId: 'user-1',
-    assetId: 'asset-btc',
-    custodianId: 'custodian-1',
+    userId: 1047,
+    assetId: 1016,
+    custodianId: 1031,
     operationDate: '2026-01-01',
     quantity: null,
     unitPrice: null,

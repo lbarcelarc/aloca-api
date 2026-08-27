@@ -6,12 +6,12 @@ import {
   IsObject,
   IsOptional,
   IsString,
-  IsUUID,
   Length,
   Matches,
   ValidateNested,
+  IsInt,
 } from 'class-validator';
-import { plainToInstance, Transform } from 'class-transformer';
+import { plainToInstance, Transform, Type } from 'class-transformer';
 import Decimal from 'decimal.js';
 import { AssetClass } from '../../assets/entities/asset.entity';
 import {
@@ -157,13 +157,14 @@ export class PreviewImportDto {
   @ApiPropertyOptional({
     description:
       'Mapeia o nome da instituição do arquivo para uma corretora já ' +
-      'cadastrada (ex: {"XP INVESTIMENTOS CCTVM S/A":"<uuid>"}). Sem isso, ' +
+      'cadastrada (ex: {"XP INVESTIMENTOS CCTVM S/A": 42}). A CHAVE é o nome ' +
+      'que veio no arquivo; o VALOR é o id numérico da corretora. Sem isso, ' +
       'casa por nome igual ou cria uma nova.',
   })
   @IsOptional()
   @Transform(parseJsonField)
   @IsObject()
-  custodianIds?: Record<string, string>;
+  custodianIds?: Record<string, number>;
 
   @ApiPropertyOptional({
     type: [NoteCostDto],
@@ -223,8 +224,9 @@ export class ConfirmImportDto extends PreviewImportDto {
       'descrição do endpoint.',
   })
   @IsOptional()
-  @IsUUID()
-  cashAccountId?: string;
+  @IsInt()
+  @Type(() => Number)
+  cashAccountId?: number;
 }
 
 export class ImportSourceQueryDto {

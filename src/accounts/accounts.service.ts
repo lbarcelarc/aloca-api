@@ -38,7 +38,7 @@ export class AccountsService {
    * vazio e não consegue lançar nada até criar a primeira conta. É estado
    * de onboarding, não estado quebrado.
    */
-  async create(userId: string, dto: CreateAccountDto): Promise<Account> {
+  async create(userId: number, dto: CreateAccountDto): Promise<Account> {
     await this.assertNameAvailable(userId, dto.name);
     this.assertCardShape(dto.type, dto.closingDay, dto.dueDay);
 
@@ -54,14 +54,14 @@ export class AccountsService {
     return this.accounts.save(account);
   }
 
-  findAll(userId: string, includeArchived = false): Promise<Account[]> {
+  findAll(userId: number, includeArchived = false): Promise<Account[]> {
     return this.accounts.find({
       where: includeArchived ? { userId } : { userId, archivedAt: IsNull() },
       order: { name: 'ASC' },
     });
   }
 
-  async findOne(id: string, userId: string): Promise<Account> {
+  async findOne(id: number, userId: number): Promise<Account> {
     const account = await this.accounts.findOne({ where: { id, userId } });
     if (!account) throw new NotFoundException('Conta não encontrada');
     return account;
@@ -79,8 +79,8 @@ export class AccountsService {
    * correção certa é um lançamento de ajuste, que fica visível na lista.
    */
   async update(
-    id: string,
-    userId: string,
+    id: number,
+    userId: number,
     dto: UpdateAccountDto,
   ): Promise<AccountUpdateResult> {
     const account = await this.findOne(id, userId);
@@ -151,7 +151,7 @@ export class AccountsService {
    * muda" é uma promessa que o usuário não tem como conferir.
    */
   private async buildClosingRuleWarning(
-    userId: string,
+    userId: number,
     account: Account,
     previousClosingDay: number | null,
     previousDueDay: number | null,
@@ -234,7 +234,7 @@ export class AccountsService {
    * dívida pendente, e escondê-la do consolidado deixaria o total
    * otimista.
    */
-  async archive(id: string, userId: string): Promise<Account> {
+  async archive(id: number, userId: number): Promise<Account> {
     const account = await this.findOne(id, userId);
     if (account.archivedAt) {
       return account; // idempotente, como em categorias
@@ -271,7 +271,7 @@ export class AccountsService {
    * Nunca falha por colisão de nome: o nome ficou reservado o tempo todo,
    * porque `archivedAt` está fora da unique — ver o docblock da entity.
    */
-  async unarchive(id: string, userId: string): Promise<Account> {
+  async unarchive(id: number, userId: number): Promise<Account> {
     const account = await this.findOne(id, userId);
     if (!account.archivedAt) {
       return account;
@@ -291,7 +291,7 @@ export class AccountsService {
    * como histórico, e uma regra que olhasse status precisaria ser
    * revisitada a cada status novo.
    */
-  async remove(id: string, userId: string): Promise<void> {
+  async remove(id: number, userId: number): Promise<void> {
     const account = await this.findOne(id, userId);
 
     const transactionCount = await this.countMovements(userId, id);
@@ -319,7 +319,7 @@ export class AccountsService {
    * linha sobreviveria apontando para uma conta que o TypeORM não devolve
    * mais, e o saldo de quem transferiu ficaria com uma perna no vazio.
    */
-  private countMovements(userId: string, accountId: string): Promise<number> {
+  private countMovements(userId: number, accountId: number): Promise<number> {
     return this.transactions
       .createQueryBuilder('t')
       .where('t."userId" = :userId', { userId })
@@ -337,9 +337,9 @@ export class AccountsService {
    * global segue como rede para duas requisições simultâneas.
    */
   private async assertNameAvailable(
-    userId: string,
+    userId: number,
     name: string,
-    ignoreId?: string,
+    ignoreId?: number,
   ): Promise<void> {
     const existing = await this.accounts.findOne({
       where: { userId, name, ...(ignoreId ? { id: Not(ignoreId) } : {}) },

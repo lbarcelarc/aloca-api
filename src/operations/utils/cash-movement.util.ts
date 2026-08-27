@@ -71,8 +71,8 @@ export function calculateCashMovementAmount(operation: {
  */
 export function cashMovementSides(
   type: OperationType,
-  cashAccountId: string,
-): { accountId: string | null; destinationAccountId: string | null } {
+  cashAccountId: number,
+): { accountId: number | null; destinationAccountId: number | null } {
   return type === OperationType.BUY
     ? { accountId: cashAccountId, destinationAccountId: null }
     : { accountId: null, destinationAccountId: cashAccountId };

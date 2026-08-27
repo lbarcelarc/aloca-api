@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -55,21 +56,26 @@ export enum FixedIncomeStatus {
   RESGATADA = 'RESGATADA',
 }
 
+/** Ver a nota do CHECK em `account.entity.ts`: declarado na entity para não sumir numa recriação de schema. */
+@Check(
+  'chk_fixed_income_rate_shape',
+  `CASE WHEN "rateMode" = 'RESOLVED' THEN "contractedRate" IS NOT NULL AND "indexPercentage" IS NULL ELSE "contractedRate" IS NULL AND "indexPercentage" IS NOT NULL AND "indexType" = 'CDI' END`,
+)
 @Entity('fixed_income_applications')
 @Index('ix_fixed_income_user_status', ['userId', 'status'])
 export class FixedIncomeApplication {
-  @PrimaryGeneratedColumn('uuid')
-  id: string;
+  @PrimaryGeneratedColumn()
+  id: number;
 
-  @Column({ type: 'uuid' })
-  userId: string;
+  @Column({ type: 'int' })
+  userId: number;
 
   @ManyToOne(() => User, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'userId' })
   user: User;
 
-  @Column({ type: 'uuid' })
-  custodianId: string;
+  @Column({ type: 'int' })
+  custodianId: number;
 
   @ManyToOne(() => Custodian, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'custodianId' })

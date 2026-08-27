@@ -16,9 +16,9 @@ describe('CardInvoiceService', () => {
   let transactionsRepo: { find: jest.Mock; createQueryBuilder: jest.Mock };
   let accounts: { findOne: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const cartao = {
-    id: 'card-1',
+    id: 1024,
     userId,
     name: 'Nubank Cartão',
     type: AccountType.CREDIT_CARD,
@@ -28,7 +28,7 @@ describe('CardInvoiceService', () => {
 
   const linha = (overrides: Partial<Transaction>): Transaction =>
     ({
-      id: 'tx-1',
+      id: 1045,
       userId,
       type: TransactionKind.EXPENSE,
       status: TransactionStatus.PAID,
@@ -77,25 +77,25 @@ describe('CardInvoiceService', () => {
 
   it('soma compras, subtrai estornos e desconta o que já foi pago', async () => {
     transactionsRepo.find.mockResolvedValue([
-      linha({ id: 'a', amount: new Decimal('300.00') }),
-      linha({ id: 'b', amount: new Decimal('200.00') }),
+      linha({ id: 1002, amount: new Decimal('300.00') }),
+      linha({ id: 1019, amount: new Decimal('200.00') }),
       linha({
-        id: 'c',
+        id: 1023,
         type: TransactionKind.INCOME,
         amount: new Decimal('80.00'),
         description: 'Estorno',
       }),
       linha({
-        id: 'd',
+        id: 1034,
         type: TransactionKind.TRANSFER,
         amount: new Decimal('120.00'),
-        accountId: 'banco-1',
+        accountId: 1021,
         destinationAccountId: cartao.id,
         categoryNameSnapshot: null,
       }),
     ]);
 
-    const fatura = await service.getInvoice('card-1', userId, '2026-10');
+    const fatura = await service.getInvoice(1024, userId, '2026-10');
 
     expect(fatura.purchases.toFixed(2)).toBe('500.00');
     expect(fatura.refunds.toFixed(2)).toBe('80.00');
@@ -108,17 +108,17 @@ describe('CardInvoiceService', () => {
     transactionsRepo.find.mockResolvedValue([
       linha({ amount: new Decimal('300.00') }),
       linha({
-        id: 'd',
+        id: 1034,
         type: TransactionKind.TRANSFER,
         status: TransactionStatus.PENDING,
         amount: new Decimal('300.00'),
-        accountId: 'banco-1',
+        accountId: 1021,
         destinationAccountId: cartao.id,
         categoryNameSnapshot: null,
       }),
     ]);
 
-    const fatura = await service.getInvoice('card-1', userId, '2026-10');
+    const fatura = await service.getInvoice(1024, userId, '2026-10');
 
     expect(fatura.paid.toFixed(2)).toBe('0.00');
     expect(fatura.remaining.toFixed(2)).toBe('300.00');
@@ -128,13 +128,13 @@ describe('CardInvoiceService', () => {
     transactionsRepo.find.mockResolvedValue([
       linha({ amount: new Decimal('300.00') }),
       linha({
-        id: 'x',
+        id: 1048,
         status: TransactionStatus.CANCELED,
         amount: new Decimal('999.00'),
       }),
     ]);
 
-    const fatura = await service.getInvoice('card-1', userId, '2026-10');
+    const fatura = await service.getInvoice(1024, userId, '2026-10');
 
     expect(fatura.total.toFixed(2)).toBe('300.00');
     expect(fatura.items).toHaveLength(1);
@@ -144,13 +144,13 @@ describe('CardInvoiceService', () => {
     transactionsRepo.find.mockResolvedValue([
       linha({ amount: new Decimal('300.00') }),
       linha({
-        id: 'outra',
-        accountId: 'acc-outra',
+        id: 1044,
+        accountId: 1008,
         amount: new Decimal('50.00'),
       }),
     ]);
 
-    const fatura = await service.getInvoice('card-1', userId, '2026-10');
+    const fatura = await service.getInvoice(1024, userId, '2026-10');
 
     expect(fatura.total.toFixed(2)).toBe('300.00');
   });
@@ -161,7 +161,7 @@ describe('CardInvoiceService', () => {
    * mostra um mês de gastos no lugar de outro.
    */
   it('devolve o ciclo e a convenção no payload', async () => {
-    const fatura = await service.getInvoice('card-1', userId, '2026-10');
+    const fatura = await service.getInvoice(1024, userId, '2026-10');
 
     expect(fatura.referenceMonth).toBe('2026-10-01');
     expect(fatura.closingDate).toBe('2026-09-25');
@@ -173,11 +173,11 @@ describe('CardInvoiceService', () => {
 
   it('aceita YYYY-MM e YYYY-MM-DD, e recusa o resto', async () => {
     await expect(
-      service.getInvoice('card-1', userId, '2026-10-31'),
+      service.getInvoice(1024, userId, '2026-10-31'),
     ).resolves.toHaveProperty('referenceMonth', '2026-10-01');
-    await expect(
-      service.getInvoice('card-1', userId, 'outubro'),
-    ).rejects.toThrow(BadRequestException);
+    await expect(service.getInvoice(1024, userId, 'outubro')).rejects.toThrow(
+      BadRequestException,
+    );
   });
 
   it('recusa conta que não é cartão', async () => {
@@ -187,10 +187,10 @@ describe('CardInvoiceService', () => {
       name: 'Nubank',
     });
 
-    await expect(
-      service.getInvoice('acc-1', userId, '2026-10'),
-    ).rejects.toThrow(/não é um cartão de crédito/);
-    await expect(service.listMonths('acc-1', userId)).rejects.toThrow(
+    await expect(service.getInvoice(1005, userId, '2026-10')).rejects.toThrow(
+      /não é um cartão de crédito/,
+    );
+    await expect(service.listMonths(1005, userId)).rejects.toThrow(
       BadRequestException,
     );
   });
@@ -198,7 +198,7 @@ describe('CardInvoiceService', () => {
   it('a data da compra sai no item, não a competência', async () => {
     transactionsRepo.find.mockResolvedValue([linha({})]);
 
-    const fatura = await service.getInvoice('card-1', userId, '2026-10');
+    const fatura = await service.getInvoice(1024, userId, '2026-10');
 
     expect(fatura.items[0].purchaseDate).toBe('2026-08-26');
   });
@@ -217,7 +217,7 @@ describe('CardInvoiceService', () => {
     });
     transactionsRepo.find.mockResolvedValue([linha({ dueDate: '2026-10-05' })]);
 
-    const fatura = await service.getInvoice('card-1', userId, '2026-10');
+    const fatura = await service.getInvoice(1024, userId, '2026-10');
 
     expect(fatura.dueDate).toBe('2026-10-05');
   });
@@ -225,7 +225,7 @@ describe('CardInvoiceService', () => {
   it('fatura vazia cai na regra atual, que é o caso da fatura futura', async () => {
     transactionsRepo.find.mockResolvedValue([]);
 
-    const fatura = await service.getInvoice('card-1', userId, '2027-06');
+    const fatura = await service.getInvoice(1024, userId, '2027-06');
 
     expect(fatura.dueDate).toBe('2027-06-05');
     expect(fatura.total.toFixed(2)).toBe('0.00');

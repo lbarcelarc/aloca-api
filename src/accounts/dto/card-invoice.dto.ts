@@ -39,8 +39,8 @@ export class CardInvoiceConvention {
 
 /** Uma linha da fatura. */
 export class CardInvoiceItem {
-  @ApiProperty({ example: '9f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b' })
-  id: string;
+  @ApiProperty({ example: 42 })
+  id: number;
 
   @ApiProperty({ example: 'Mercado' })
   description: string;
@@ -93,8 +93,8 @@ export class CardInvoiceItem {
  * outra justificativa.
  */
 export class CardInvoice {
-  @ApiProperty({ example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b' })
-  accountId: string;
+  @ApiProperty({ example: 42 })
+  accountId: number;
 
   @ApiProperty({ example: 'Nubank' })
   accountName: string;

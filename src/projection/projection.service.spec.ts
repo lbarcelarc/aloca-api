@@ -9,7 +9,7 @@ describe('ProjectionService', () => {
   let service: ProjectionService;
   let patrimonyService: { getCurrentTotal: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
 
   beforeEach(async () => {
     patrimonyService = {

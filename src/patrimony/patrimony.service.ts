@@ -76,7 +76,7 @@ export class PatrimonyService {
    * queda.
    */
   async getCostCompositionAt(
-    userId: string,
+    userId: number,
     date: string,
   ): Promise<CompositionAtDate> {
     const composition = {
@@ -109,14 +109,22 @@ export class PatrimonyService {
     // Replay por par (ativo, custodiante), como o portfólio faz: preço
     // médio e custódia são fatos do par, e somar por cima disso é o que
     // dá o custo total da classe.
-    const byPair = new Map<string, Operation[]>();
+    // A chave do agrupamento carrega o assetId JUNTO, em vez de ser um
+    // texto `assetId|custodianId` desmontado com split depois.
+    //
+    // Com id em texto, remontar funcionava por acaso; com id inteiro, o
+    // `split` devolveria string e o `Map<number, …>` nunca casaria — toda
+    // posição sumiria do snapshot de patrimônio, em silêncio. O tipo
+    // agora impede a volta: não há string para reinterpretar.
+    const byPair = new Map<string, { assetId: number; ops: Operation[] }>();
     for (const op of operations) {
       const key = `${op.assetId}|${op.custodianId}`;
-      byPair.set(key, [...(byPair.get(key) ?? []), op]);
+      const group = byPair.get(key) ?? { assetId: op.assetId, ops: [] };
+      group.ops.push(op);
+      byPair.set(key, group);
     }
 
-    for (const [key, ops] of byPair) {
-      const assetId = key.split('|')[0];
+    for (const { assetId, ops } of byPair.values()) {
       const assetClass = classByAsset.get(assetId);
       if (!assetClass) continue;
       const position = calculatePosition(ops);
@@ -135,7 +143,7 @@ export class PatrimonyService {
   }
 
   /** Data da primeira movimentação do usuário, ou null se não houver. */
-  async getFirstMovementDate(userId: string): Promise<string | null> {
+  async getFirstMovementDate(userId: number): Promise<string | null> {
     const [firstOperation, firstApplication] = await Promise.all([
       this.operations.findOne({
         where: { userId },
@@ -177,7 +185,7 @@ export class PatrimonyService {
    * com o dado até `/dashboard/summary`. Patrimônio a menos sem ninguém
    * dizer é o defeito que este projeto recusa desde o Bloco 3.
    */
-  async getFixedIncomeValuation(userId: string): Promise<FixedIncomeValuation> {
+  async getFixedIncomeValuation(userId: number): Promise<FixedIncomeValuation> {
     const applications = await this.fixedIncomeApplications.find({
       where: { userId, status: FixedIncomeStatus.ATIVA },
     });
@@ -232,7 +240,7 @@ export class PatrimonyService {
   }
 
   /** Compatibilidade: só o total, sem o aviso. */
-  async getFixedIncomeCurrentValue(userId: string): Promise<Decimal> {
+  async getFixedIncomeCurrentValue(userId: number): Promise<Decimal> {
     return (await this.getFixedIncomeValuation(userId)).total;
   }
 
@@ -295,7 +303,7 @@ export class PatrimonyService {
   }
 
   /** Posições (ações/BDR/cripto) + renda fixa a mercado-modelo. */
-  async getCurrentTotal(userId: string): Promise<Decimal> {
+  async getCurrentTotal(userId: number): Promise<Decimal> {
     const [positions, fixedIncomeValue] = await Promise.all([
       this.portfolioService.listPositions(userId, false),
       this.getFixedIncomeCurrentValue(userId),
@@ -307,7 +315,7 @@ export class PatrimonyService {
     return positionsValue.plus(fixedIncomeValue);
   }
 
-  async getCompositionByClass(userId: string): Promise<CompositionEntry[]> {
+  async getCompositionByClass(userId: number): Promise<CompositionEntry[]> {
     const [positions, fixedIncomeValue] = await Promise.all([
       this.portfolioService.listPositions(userId, false),
       this.getFixedIncomeCurrentValue(userId),

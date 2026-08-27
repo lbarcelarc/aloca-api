@@ -25,7 +25,7 @@ export class UsersController {
     description: 'Perfil do usuário (sem o hash de senha).',
     schema: {
       example: {
-        id: '2dc256e2-cae7-4a05-98f6-14e0f0ab5dd1',
+        id: 42,
         email: 'arthur.godoy@example.com',
         name: 'Arthur Godoy Bezerra',
         baseCurrency: 'BRL',

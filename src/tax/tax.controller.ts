@@ -111,9 +111,9 @@ export class TaxController {
         fixedIncome: {
           redemptions: [
             {
-              applicationId: '8221ab7d-241e-4f26-a22d-02c1d191f4ca',
+              applicationId: 42,
               paperType: 'CDB',
-              custodianId: '5a709f78-4259-4840-8e5d-f16b70a33797',
+              custodianId: 42,
               principal: '10000.00',
               applicationDate: '2025-01-01',
               redemptionDate: '2026-03-10',

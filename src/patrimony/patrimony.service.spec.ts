@@ -25,8 +25,8 @@ const dec = (v: string) => new Decimal(v);
 
 function asset(partial: Partial<Asset>): Asset {
   return {
-    id: 'asset-1',
-    userId: 'user-1',
+    id: 1014,
+    userId: 1047,
     ticker: 'PETR4',
     class: AssetClass.ACAO,
     ...partial,
@@ -36,7 +36,7 @@ function asset(partial: Partial<Asset>): Asset {
 function position(partial: Partial<PortfolioPosition>): PortfolioPosition {
   return {
     asset: asset({}),
-    custodian: { id: 'custodian-1', name: 'XP' } as Custodian,
+    custodian: { id: 1031, name: 'XP' } as Custodian,
     quantity: dec('0'),
     avgPrice: dec('0'),
     totalCost: dec('0'),
@@ -67,7 +67,7 @@ describe('PatrimonyService', () => {
     getMany: jest.fn().mockResolvedValue(rows),
   });
 
-  const userId = 'user-1';
+  const userId = 1047;
 
   beforeEach(async () => {
     fixedIncomeRepo = {
@@ -122,7 +122,7 @@ describe('PatrimonyService', () => {
     ]);
     fixedIncomeRepo.find.mockResolvedValue([
       {
-        id: 'app-1',
+        id: 1009,
         paperType: FixedIncomePaperType.CDB,
         indexType: FixedIncomeIndexType.PREFIXADO,
         rateMode: FixedIncomeRateMode.RESOLVED,
@@ -145,8 +145,8 @@ describe('PatrimonyService', () => {
   });
 
   it('getCompositionByClass agrupa por classe e calcula percentuais', async () => {
-    const acao = asset({ id: 'a1', class: AssetClass.ACAO });
-    const cripto = asset({ id: 'a2', class: AssetClass.CRIPTO });
+    const acao = asset({ id: 1003, class: AssetClass.ACAO });
+    const cripto = asset({ id: 1004, class: AssetClass.CRIPTO });
     portfolioService.listPositions.mockResolvedValue([
       position({ asset: acao, totalCost: dec('6000.00') }),
       position({ asset: cripto, totalCost: dec('4000.00') }),
@@ -167,7 +167,7 @@ describe('PatrimonyService', () => {
   it('getCompositionByClass inclui RENDA_FIXA quando há aplicações ativas', async () => {
     fixedIncomeRepo.find.mockResolvedValue([
       {
-        id: 'app-1',
+        id: 1009,
         paperType: FixedIncomePaperType.CDB,
         indexType: FixedIncomeIndexType.PREFIXADO,
         rateMode: FixedIncomeRateMode.RESOLVED,
@@ -188,7 +188,7 @@ describe('PatrimonyService', () => {
   });
   describe('renda fixa indexada ao CDI no patrimônio', () => {
     const indexed = {
-      id: 'app-cdi',
+      id: 1011,
       paperType: FixedIncomePaperType.CDB,
       indexType: FixedIncomeIndexType.CDI,
       rateMode: FixedIncomeRateMode.INDEXED,
@@ -214,7 +214,7 @@ describe('PatrimonyService', () => {
       // Banco Central.
       fixedIncomeRepo.find.mockResolvedValue([
         indexed,
-        { ...indexed, id: 'app-cdi-2', applicationDate: '2025-06-02' },
+        { ...indexed, id: 1012, applicationDate: '2025-06-02' },
       ]);
 
       await service.getFixedIncomeValuation(userId);
@@ -276,7 +276,7 @@ describe('PatrimonyService', () => {
     it('sem aplicação indexada, não há aviso nem consulta de série', async () => {
       fixedIncomeRepo.find.mockResolvedValue([
         {
-          id: 'app-1',
+          id: 1009,
           paperType: FixedIncomePaperType.CDB,
           indexType: FixedIncomeIndexType.PREFIXADO,
           rateMode: FixedIncomeRateMode.RESOLVED,

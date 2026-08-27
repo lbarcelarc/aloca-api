@@ -4,12 +4,12 @@ import {
   IsInt,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   Max,
   MaxLength,
   Min,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { TransactionType } from '../entities/category.entity';
 import { ISO_DATE_REGEX } from '../../accounts/dto/create-account.dto';
 
@@ -54,18 +54,20 @@ export class CreateCardPurchaseDto {
   @MaxLength(160)
   description: string;
 
-  @ApiProperty({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
-  @IsUUID()
-  categoryId: string;
+  @ApiProperty({ example: 42 })
+  @IsInt()
+  @Type(() => Number)
+  categoryId: number;
 
   @ApiProperty({
-    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    example: 42,
     description:
       'Conta do tipo CREDIT_CARD. Conta de caixa é recusada com 400 ' +
       'apontando POST /transactions.',
   })
-  @IsUUID()
-  accountId: string;
+  @IsInt()
+  @Type(() => Number)
+  accountId: number;
 
   @ApiProperty({
     example: '1234.56',

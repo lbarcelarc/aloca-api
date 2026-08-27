@@ -10,9 +10,9 @@ describe('AssetsService', () => {
   let assetsRepo: { findOne: jest.Mock; softRemove: jest.Mock };
   let operationsRepo: { count: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const asset = {
-    id: 'asset-1',
+    id: 1014,
     userId,
     ticker: 'PETR4',
     class: AssetClass.ACAO,

@@ -30,9 +30,9 @@ describe('BudgetsService', () => {
     getRawMany: jest.Mock;
   };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const category = {
-    id: 'cat-1',
+    id: 1025,
     userId,
     name: 'Mercado',
     type: TransactionType.EXPENSE,
@@ -47,16 +47,16 @@ describe('BudgetsService', () => {
       groupBy: jest.fn().mockReturnThis(),
       getRawMany: jest
         .fn()
-        .mockResolvedValue([{ categoryId: 'cat-1', spent: '300.00' }]),
+        .mockResolvedValue([{ categoryId: 1025, spent: '300.00' }]),
     };
 
     budgetsRepo = {
       findOne: jest.fn(),
       find: jest.fn().mockResolvedValue([
         {
-          id: 'b-1',
+          id: 1020,
           userId,
-          categoryId: 'cat-1',
+          categoryId: 1025,
           referenceMonth: '2026-08-01',
           limitAmount: new Decimal('500.00'),
         },
@@ -91,7 +91,7 @@ describe('BudgetsService', () => {
     budgetsRepo.findOne.mockResolvedValueOnce(null);
 
     const result = await service.upsert(userId, {
-      categoryId: 'cat-1',
+      categoryId: 1025,
       referenceMonth: '2026-08-15',
       limitAmount: '500.00',
     });
@@ -102,16 +102,16 @@ describe('BudgetsService', () => {
 
   it('atualiza o orçamento existente em vez de duplicar', async () => {
     const existing = {
-      id: 'b-1',
+      id: 1020,
       userId,
-      categoryId: 'cat-1',
+      categoryId: 1025,
       referenceMonth: '2026-08-01',
       limitAmount: new Decimal('500.00'),
     } as unknown as Budget;
     budgetsRepo.findOne.mockResolvedValueOnce(existing);
 
     await service.upsert(userId, {
-      categoryId: 'cat-1',
+      categoryId: 1025,
       referenceMonth: '2026-08-01',
       limitAmount: '800.00',
     });
@@ -125,7 +125,7 @@ describe('BudgetsService', () => {
 
     await expect(
       service.upsert(userId, {
-        categoryId: 'inexistente',
+        categoryId: 1035,
         referenceMonth: '2026-08-01',
         limitAmount: '100.00',
       }),
@@ -149,7 +149,7 @@ describe('BudgetsService', () => {
     // orçamento consulta. A exclusão é por CONSTRUÇÃO: não há filtro de
     // tipo nesta query para alguém esquecer de manter ao mexer nela.
     queryBuilder.getRawMany.mockResolvedValueOnce([
-      { categoryId: 'cat-1', spent: '300.00' },
+      { categoryId: 1025, spent: '300.00' },
       { categoryId: null, spent: '900.00' },
     ]);
 

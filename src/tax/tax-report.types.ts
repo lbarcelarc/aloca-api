@@ -11,9 +11,9 @@ export interface StockModalitySummary {
 }
 
 export interface FixedIncomeRedemptionLine {
-  applicationId: string;
+  applicationId: number;
   paperType: FixedIncomePaperType;
-  custodianId: string;
+  custodianId: number;
   principal: string;
   applicationDate: string;
   redemptionDate: string;

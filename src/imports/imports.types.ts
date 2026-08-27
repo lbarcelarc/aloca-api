@@ -78,7 +78,7 @@ export interface ImportPreview {
 }
 
 export interface ImportResult {
-  batchId: string;
+  batchId: number;
   fileName: string;
   operationCount: number;
   duplicatesIgnored: number;

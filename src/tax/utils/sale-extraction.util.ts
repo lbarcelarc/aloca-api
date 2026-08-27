@@ -9,7 +9,7 @@ import { TaxModality } from '../entities/tax-monthly-assessment.entity';
 import { isDayTrade } from './day-trade.util';
 
 export interface RawSaleEvent {
-  assetId: string;
+  assetId: number;
   operationDate: string;
   referenceMonth: string;
   /**

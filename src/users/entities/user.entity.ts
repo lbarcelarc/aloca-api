@@ -10,8 +10,8 @@ import {
 
 @Entity('users')
 export class User {
-  @PrimaryGeneratedColumn('uuid')
-  id: string;
+  @PrimaryGeneratedColumn()
+  id: number;
 
   @Index('uq_users_email', { unique: true })
   @Column({ type: 'varchar', length: 255 })

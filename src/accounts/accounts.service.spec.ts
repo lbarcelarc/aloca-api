@@ -24,12 +24,12 @@ describe('AccountsService', () => {
   let transactionsRepo: { count: jest.Mock; createQueryBuilder: jest.Mock };
   let balances: { getBalance: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
   let movementCount = 0;
 
   const makeAccount = (overrides: Partial<Account> = {}): Account =>
     ({
-      id: 'acc-1',
+      id: 1005,
       userId,
       name: 'Nubank',
       type: AccountType.CHECKING,
@@ -130,11 +130,11 @@ describe('AccountsService', () => {
    * os testes deste bloco.
    */
   describe('isolamento por usuário', () => {
-    const OUTRO = 'user-2';
+    const OUTRO = 2047;
 
-    const daVitima = makeAccount({ id: 'acc-1', userId, name: 'Nubank' });
+    const daVitima = makeAccount({ id: 1005, userId, name: 'Nubank' });
     const doOutro = makeAccount({
-      id: 'acc-2',
+      id: 1006,
       userId: OUTRO,
       name: 'Itaú do outro',
     });
@@ -167,14 +167,14 @@ describe('AccountsService', () => {
       // Sem este, o teste acima passaria com um service quebrado que
       // nunca acha nada.
       await expect(isolado.findOne(daVitima.id, userId)).resolves.toMatchObject(
-        { id: 'acc-1', userId },
+        { id: 1005, userId },
       );
     });
 
     it('a listagem não vaza conta de outro usuário', async () => {
       const listadas = await isolado.findAll(userId, true);
 
-      expect(listadas.map((a) => a.id)).toEqual(['acc-1']);
+      expect(listadas.map((a) => a.id)).toEqual([1005]);
     });
 
     it('404 ao arquivar, atualizar e excluir conta alheia', async () => {
@@ -196,7 +196,7 @@ describe('AccountsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
       movementCount = 0;
 
-      const updated = await service.update('acc-1', userId, {
+      const updated = await service.update(1005, userId, {
         initialBalance: '2540.75',
         initialDate: '2026-08-19',
       });
@@ -210,7 +210,7 @@ describe('AccountsService', () => {
       movementCount = 7;
 
       await expect(
-        service.update('acc-1', userId, { initialBalance: '2540.75' }),
+        service.update(1005, userId, { initialBalance: '2540.75' }),
       ).rejects.toThrow(/lance um ajuste/);
     });
 
@@ -220,7 +220,7 @@ describe('AccountsService', () => {
         .mockResolvedValueOnce(null); // nome livre
       movementCount = 7;
 
-      const updated = await service.update('acc-1', userId, {
+      const updated = await service.update(1005, userId, {
         name: 'Nubank (conta salário)',
       });
 
@@ -234,7 +234,7 @@ describe('AccountsService', () => {
   describe('arquivamento', () => {
     it('arquivar guarda o instante e é idempotente', async () => {
       accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
-      const arquivada = await service.archive('acc-1', userId);
+      const arquivada = await service.archive(1005, userId);
       expect(arquivada.archivedAt).toBeInstanceOf(Date);
 
       const jaArquivada = makeAccount({
@@ -243,7 +243,7 @@ describe('AccountsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(jaArquivada);
       accountsRepo.save.mockClear();
 
-      const denovo = await service.archive('acc-1', userId);
+      const denovo = await service.archive(1005, userId);
       expect(denovo.archivedAt).toEqual(jaArquivada.archivedAt);
       expect(accountsRepo.save).not.toHaveBeenCalled();
     });
@@ -256,7 +256,7 @@ describe('AccountsService', () => {
 
       // Conta arquivada sai do consolidado: arquivar com dinheiro dentro
       // faria o número herói encolher sem nada ter sido gasto.
-      await expect(service.archive('acc-1', userId)).rejects.toThrow(
+      await expect(service.archive(1005, userId)).rejects.toThrow(
         /Transfira o saldo/,
       );
       expect(accountsRepo.save).not.toHaveBeenCalled();
@@ -269,7 +269,7 @@ describe('AccountsService', () => {
       });
 
       // Esconder dívida pendente do consolidado deixaria o total otimista.
-      await expect(service.archive('acc-1', userId)).rejects.toThrow(
+      await expect(service.archive(1005, userId)).rejects.toThrow(
         ConflictException,
       );
     });
@@ -279,7 +279,7 @@ describe('AccountsService', () => {
         makeAccount({ archivedAt: new Date('2026-07-01T00:00:00.000Z') }),
       );
 
-      const ativa = await service.unarchive('acc-1', userId);
+      const ativa = await service.unarchive(1005, userId);
 
       expect(ativa.archivedAt).toBeNull();
       // Uma única leitura: a do próprio registro. Nenhuma checagem de
@@ -293,7 +293,7 @@ describe('AccountsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(makeAccount());
       movementCount = 3;
 
-      await expect(service.remove('acc-1', userId)).rejects.toThrow(
+      await expect(service.remove(1005, userId)).rejects.toThrow(
         ConflictException,
       );
       expect(accountsRepo.softRemove).not.toHaveBeenCalled();
@@ -304,7 +304,7 @@ describe('AccountsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(account);
       movementCount = 0;
 
-      await service.remove('acc-1', userId);
+      await service.remove(1005, userId);
 
       expect(accountsRepo.softRemove).toHaveBeenCalledWith(account);
     });
@@ -360,7 +360,7 @@ describe('AccountsService', () => {
     it('não avisa nada quando a regra de fechamento não mudou', async () => {
       accountsRepo.findOne.mockResolvedValueOnce(cartao());
 
-      const atualizada = await service.update('acc-1', userId, {
+      const atualizada = await service.update(1005, userId, {
         name: 'Nubank Roxinho',
       });
 
@@ -375,7 +375,7 @@ describe('AccountsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(cartao());
       movementCount = 8;
 
-      const atualizada = await service.update('acc-1', userId, {
+      const atualizada = await service.update(1005, userId, {
         closingDay: 20,
       });
 
@@ -392,7 +392,7 @@ describe('AccountsService', () => {
       accountsRepo.findOne.mockResolvedValueOnce(cartao());
       movementCount = 0;
 
-      const atualizada = await service.update('acc-1', userId, { dueDay: 12 });
+      const atualizada = await service.update(1005, userId, { dueDay: 12 });
 
       expect(atualizada.closingRuleChangeWarning).toContain('5 -> 12');
       expect(atualizada.closingRuleChangeWarning).toContain(
@@ -406,7 +406,7 @@ describe('AccountsService', () => {
         currentBalance: new Decimal('-1170.00'),
       });
 
-      await expect(service.archive('acc-1', userId)).rejects.toThrow(
+      await expect(service.archive(1005, userId)).rejects.toThrow(
         /Pague a fatura em aberto/,
       );
     });
@@ -417,7 +417,7 @@ describe('AccountsService', () => {
         currentBalance: new Decimal('500.00'),
       });
 
-      await expect(service.archive('acc-1', userId)).rejects.toThrow(
+      await expect(service.archive(1005, userId)).rejects.toThrow(
         /Transfira o saldo/,
       );
     });

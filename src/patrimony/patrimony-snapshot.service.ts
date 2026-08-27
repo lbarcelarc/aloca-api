@@ -81,7 +81,7 @@ export class PatrimonySnapshotService {
    *   Recalcular ali seria inventar um número novo com cara de histórico.
    */
   async capture(
-    userId: string,
+    userId: number,
     dto: CaptureSnapshotDto,
     now = new Date(),
   ): Promise<CaptureSnapshotResult> {
@@ -114,7 +114,7 @@ export class PatrimonySnapshotService {
    * distinção precisa existir desde a primeira linha.
    */
   async backfill(
-    userId: string,
+    userId: number,
     basis: PatrimonyBasis = PatrimonyBasis.COST,
     now = new Date(),
   ): Promise<BackfillResult> {
@@ -149,7 +149,7 @@ export class PatrimonySnapshotService {
   }
 
   async findSeries(
-    userId: string,
+    userId: number,
     query: FindSnapshotsQueryDto,
   ): Promise<PatrimonySnapshotPoint[]> {
     const basis = query.basis ?? PatrimonyBasis.COST;
@@ -183,7 +183,7 @@ export class PatrimonySnapshotService {
   }
 
   private async captureMonth(
-    userId: string,
+    userId: number,
     month: string,
     basis: PatrimonyBasis,
     now: Date,
@@ -266,7 +266,7 @@ export class PatrimonySnapshotService {
    * daquele mês também.
    */
   async ledgerChangeWarning(
-    userId: string,
+    userId: number,
     fromMonth: string,
   ): Promise<string | undefined> {
     const affected = await this.snapshots.find({
@@ -287,7 +287,7 @@ export class PatrimonySnapshotService {
   }
 
   private async staleMonthsWarning(
-    userId: string,
+    userId: number,
     month: string,
     basis: PatrimonyBasis,
   ): Promise<{ staleMonthsWarning?: string }> {

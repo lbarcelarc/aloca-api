@@ -12,9 +12,9 @@ describe('CustodiansService', () => {
   let operationsRepo: { count: jest.Mock };
   let fixedIncomeRepo: { count: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const custodian = {
-    id: 'custodian-1',
+    id: 1031,
     userId,
     name: 'XP Investimentos',
   } as Custodian;

@@ -20,11 +20,11 @@ describe('CategoriesService', () => {
   let transactionsRepo: { count: jest.Mock };
   let budgetsRepo: { count: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
 
   const categoria = (over: Partial<Category> = {}): Category =>
     ({
-      id: 'cat-1',
+      id: 1025,
       userId,
       name: 'Mercado',
       type: TransactionType.EXPENSE,
@@ -152,7 +152,7 @@ describe('CategoriesService', () => {
     it('arquivar grava o instante', async () => {
       categoriesRepo.findOne.mockResolvedValue(categoria());
 
-      const result = await service.archive('cat-1', userId);
+      const result = await service.archive(1025, userId);
 
       expect(result.archivedAt).toBeInstanceOf(Date);
     });
@@ -163,7 +163,7 @@ describe('CategoriesService', () => {
         categoria({ archivedAt: jaArquivada }),
       );
 
-      const result = await service.archive('cat-1', userId);
+      const result = await service.archive(1025, userId);
 
       expect(result.archivedAt).toBe(jaArquivada);
       expect(categoriesRepo.save).not.toHaveBeenCalled();
@@ -174,7 +174,7 @@ describe('CategoriesService', () => {
         categoria({ archivedAt: new Date() }),
       );
 
-      const result = await service.unarchive('cat-1', userId);
+      const result = await service.unarchive(1025, userId);
 
       expect(result.archivedAt).toBeNull();
     });
@@ -184,13 +184,13 @@ describe('CategoriesService', () => {
         categoria({ archivedAt: new Date() }),
       );
 
-      await expect(service.unarchive('cat-1', userId)).resolves.toBeDefined();
+      await expect(service.unarchive(1025, userId)).resolves.toBeDefined();
     });
 
     it('categoria semeada pode ser arquivada (é a saída para se livrar dela)', async () => {
       categoriesRepo.findOne.mockResolvedValue(categoria({ isDefault: true }));
 
-      const result = await service.archive('cat-1', userId);
+      const result = await service.archive(1025, userId);
 
       expect(result.archivedAt).toBeInstanceOf(Date);
     });
@@ -200,10 +200,10 @@ describe('CategoriesService', () => {
     it('exclui categoria sem histórico', async () => {
       categoriesRepo.findOne.mockResolvedValue(categoria());
 
-      await service.remove('cat-1', userId);
+      await service.remove(1025, userId);
 
       expect(categoriesRepo.softDelete).toHaveBeenCalledWith({
-        id: 'cat-1',
+        id: 1025,
         userId,
       });
     });
@@ -211,12 +211,10 @@ describe('CategoriesService', () => {
     it('recusa categoria semeada, sugerindo arquivar', async () => {
       categoriesRepo.findOne.mockResolvedValue(categoria({ isDefault: true }));
 
-      await expect(service.remove('cat-1', userId)).rejects.toThrow(
+      await expect(service.remove(1025, userId)).rejects.toThrow(
         ConflictException,
       );
-      await expect(service.remove('cat-1', userId)).rejects.toThrow(
-        /[Aa]rquive/,
-      );
+      await expect(service.remove(1025, userId)).rejects.toThrow(/[Aa]rquive/);
       expect(categoriesRepo.softDelete).not.toHaveBeenCalled();
     });
 
@@ -224,7 +222,7 @@ describe('CategoriesService', () => {
       categoriesRepo.findOne.mockResolvedValue(categoria());
       transactionsRepo.count.mockResolvedValue(3);
 
-      await expect(service.remove('cat-1', userId)).rejects.toThrow(
+      await expect(service.remove(1025, userId)).rejects.toThrow(
         ConflictException,
       );
       expect(categoriesRepo.softDelete).not.toHaveBeenCalled();
@@ -233,11 +231,11 @@ describe('CategoriesService', () => {
     it('conta transação de QUALQUER status — não filtra por status', async () => {
       categoriesRepo.findOne.mockResolvedValue(categoria());
 
-      await service.remove('cat-1', userId);
+      await service.remove(1025, userId);
 
       // O where não pode ter status: uma transação CANCELED também bloqueia.
       expect(transactionsRepo.count).toHaveBeenCalledWith({
-        where: { userId, categoryId: 'cat-1' },
+        where: { userId, categoryId: 1025 },
       });
     });
 
@@ -246,7 +244,7 @@ describe('CategoriesService', () => {
       transactionsRepo.count.mockResolvedValue(0);
       budgetsRepo.count.mockResolvedValue(1);
 
-      await expect(service.remove('cat-1', userId)).rejects.toThrow(
+      await expect(service.remove(1025, userId)).rejects.toThrow(
         ConflictException,
       );
       expect(categoriesRepo.softDelete).not.toHaveBeenCalled();
@@ -255,7 +253,7 @@ describe('CategoriesService', () => {
     it('categoria inexistente vira 404', async () => {
       categoriesRepo.findOne.mockResolvedValue(null);
 
-      await expect(service.remove('cat-1', userId)).rejects.toThrow(
+      await expect(service.remove(1025, userId)).rejects.toThrow(
         NotFoundException,
       );
     });

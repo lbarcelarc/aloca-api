@@ -1,12 +1,14 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsDateString, IsUUID, Matches } from 'class-validator';
+import { IsDateString, Matches, IsInt } from 'class-validator';
+import { Type } from 'class-transformer';
 
 const MONEY_REGEX = /^\d{1,16}(\.\d{1,2})?$/;
 
 export class UpsertBudgetDto {
-  @ApiProperty({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
-  @IsUUID()
-  categoryId: string;
+  @ApiProperty({ example: 42 })
+  @IsInt()
+  @Type(() => Number)
+  categoryId: number;
 
   @ApiProperty({
     example: '2026-08-01',

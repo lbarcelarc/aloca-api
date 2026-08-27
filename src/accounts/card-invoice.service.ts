@@ -57,7 +57,7 @@ export class CardInvoiceService {
     private readonly accounts: AccountsService,
   ) {}
 
-  async listMonths(accountId: string, userId: string): Promise<string[]> {
+  async listMonths(accountId: number, userId: number): Promise<string[]> {
     const card = await this.findCard(accountId, userId);
 
     const rows = await this.transactions
@@ -79,8 +79,8 @@ export class CardInvoiceService {
   }
 
   async getInvoice(
-    accountId: string,
-    userId: string,
+    accountId: number,
+    userId: number,
     month: string,
   ): Promise<CardInvoice> {
     const card = await this.findCard(accountId, userId);
@@ -156,7 +156,7 @@ export class CardInvoiceService {
     return invoice;
   }
 
-  private async findCard(accountId: string, userId: string): Promise<Account> {
+  private async findCard(accountId: number, userId: number): Promise<Account> {
     const account = await this.accounts.findOne(accountId, userId);
     if (!isCreditCard(account)) {
       throw new BadRequestException(

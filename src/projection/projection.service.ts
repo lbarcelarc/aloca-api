@@ -9,7 +9,7 @@ export class ProjectionService {
   constructor(private readonly patrimonyService: PatrimonyService) {}
 
   async simulate(
-    userId: string,
+    userId: number,
     monthlyContribution: Decimal,
     annualReturnRate: Decimal,
     months: number,

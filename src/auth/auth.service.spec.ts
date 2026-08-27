@@ -28,7 +28,7 @@ import { RefreshToken } from './entities/refresh-token.entity';
 const FIXED_TIME = new Date('2026-08-18T12:00:00.000Z');
 
 const USER = {
-  id: '1c335cc5-bc89-45b2-ba70-8649e53f4642',
+  id: 1001,
   email: 'usuario@example.com',
   name: 'Usuario Teste',
 };
@@ -60,7 +60,7 @@ class FakeRefreshTokenRepository {
         );
       }
       this.hashes.add(entity.tokenHash);
-      entity.id = `row-${this.saved.length + 1}`;
+      entity.id = this.saved.length + 1;
       this.saved.push(entity);
     }
     return Promise.resolve(entity);
@@ -68,7 +68,7 @@ class FakeRefreshTokenRepository {
 
   /** Revogação em lote, como o `update` do TypeORM por critério. */
   update(
-    criteria: { userId?: string; tokenHash?: string },
+    criteria: { userId?: number; tokenHash?: string },
     patch: { revokedAt: Date },
   ): Promise<void> {
     this.saved
@@ -86,7 +86,7 @@ class FakeRefreshTokenRepository {
   }
 
   findOne(options: {
-    where: { tokenHash: string; userId: string };
+    where: { tokenHash: string; userId: number };
   }): Promise<RefreshToken | null> {
     const found = this.saved.find(
       (row) =>

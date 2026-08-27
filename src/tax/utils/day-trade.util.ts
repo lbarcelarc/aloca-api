@@ -4,6 +4,22 @@ import {
 } from '../../operations/entities/operation.entity';
 
 /**
+ * A ÚNICA fonte da chave, usada pela construção do conjunto e pela
+ * consulta.
+ *
+ * Montá-la em dois lugares funcionava por acaso enquanto o id era texto:
+ * um template literal converte número para string do mesmo jeito nos dois
+ * lados, então a troca de uuid por inteiro NÃO quebrou nada aqui — e é
+ * justamente por isso que o risco merecia ser fechado. Nenhum teste teria
+ * falhado se um dos lados passasse a formatar diferente; day trade
+ * deixaria de ser detectado e a alíquota cairia de 20% para 15% em
+ * silêncio.
+ */
+function dayTradeKey(assetId: number, operationDate: string): string {
+  return `${assetId}|${operationDate}`;
+}
+
+/**
  * Constrói o conjunto de chaves "assetId|operationDate" em que houve compra
  * E venda do mesmo ativo no mesmo dia — sinal de day trade, independente de
  * corretora (uma compra na corretora A e venda na B no mesmo dia ainda conta).
@@ -20,7 +36,7 @@ export function buildDayTradeSet(operations: Operation[]): Set<string> {
     if (op.type !== OperationType.BUY && op.type !== OperationType.SELL) {
       continue;
     }
-    const key = `${op.assetId}|${op.operationDate}`;
+    const key = dayTradeKey(op.assetId, op.operationDate);
     const group = groups.get(key) ?? { hasBuy: false, hasSell: false };
     if (op.type === OperationType.BUY) group.hasBuy = true;
     if (op.type === OperationType.SELL) group.hasSell = true;
@@ -36,8 +52,8 @@ export function buildDayTradeSet(operations: Operation[]): Set<string> {
 
 export function isDayTrade(
   dayTradeSet: Set<string>,
-  assetId: string,
+  assetId: number,
   operationDate: string,
 ): boolean {
-  return dayTradeSet.has(`${assetId}|${operationDate}`);
+  return dayTradeSet.has(dayTradeKey(assetId, operationDate));
 }

@@ -19,8 +19,8 @@ function op(partial: Partial<Operation> & { type: OperationType }): Operation {
   opCounter += 1;
   return {
     id: `op-${opCounter}`,
-    userId: 'user-1',
-    custodianId: 'custodian-1',
+    userId: 1047,
+    custodianId: 1031,
     quantity: null,
     unitPrice: null,
     fees: null,
@@ -51,14 +51,14 @@ describe('TaxService (isolamento entre classes fiscais)', () => {
   let assetsRepo: { find: jest.Mock };
   let operationsRepo: { find: jest.Mock };
 
-  const userId = 'user-1';
+  const userId = 1047;
   const stockAsset = {
-    id: 'asset-stock',
+    id: 1018,
     userId,
     class: AssetClass.ACAO,
   } as Asset;
   const cryptoAsset = {
-    id: 'asset-crypto',
+    id: 1017,
     userId,
     class: AssetClass.CRIPTO,
   } as Asset;

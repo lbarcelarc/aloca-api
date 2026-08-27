@@ -4,7 +4,7 @@ import {
   Delete,
   Get,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -92,7 +92,7 @@ export class FixedIncomeController {
   @ApiResponse({ status: 404, description: 'Aplicação não encontrada.' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.fixedIncomeService.findOne(id, user.userId);
   }
@@ -125,7 +125,7 @@ export class FixedIncomeController {
   })
   simulateRedemption(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: RedeemApplicationDto,
   ) {
     return this.fixedIncomeService.simulateRedemption(id, user.userId, dto);
@@ -157,7 +157,7 @@ export class FixedIncomeController {
   })
   redeem(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: RedeemApplicationDto,
   ) {
     return this.fixedIncomeService.redeem(id, user.userId, dto);
@@ -174,7 +174,7 @@ export class FixedIncomeController {
   })
   remove(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.fixedIncomeService.remove(id, user.userId);
   }

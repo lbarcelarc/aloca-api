@@ -5,12 +5,12 @@ import {
   IsInt,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   Max,
   MaxLength,
   Min,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { TransactionType } from '../entities/category.entity';
 
 const MONEY_REGEX = /^\d{1,16}(\.\d{1,2})?$/;
@@ -25,19 +25,21 @@ export class CreateTransactionDto {
   @MaxLength(160)
   description: string;
 
-  @ApiProperty({ example: '80275259-c77b-42b3-af2b-130faac80aeb' })
-  @IsUUID()
-  categoryId: string;
+  @ApiProperty({ example: 42 })
+  @IsInt()
+  @Type(() => Number)
+  categoryId: number;
 
   @ApiProperty({
-    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    example: 42,
     description:
       'Conta de caixa de onde o dinheiro sai (ou para onde entra). ' +
       'Obrigatório — é o que permite derivar o saldo. Num parcelamento, ' +
       'todas as parcelas nascem na mesma conta.',
   })
-  @IsUUID()
-  accountId: string;
+  @IsInt()
+  @Type(() => Number)
+  accountId: number;
 
   @ApiProperty({
     example: '1234.56',

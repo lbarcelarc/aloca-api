@@ -22,11 +22,11 @@ export enum CashMovementDirection {
  * classe decorada.
  */
 export class OperationCashMovement {
-  @ApiProperty({ example: '3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7' })
-  transactionId: string;
+  @ApiProperty({ example: 42 })
+  transactionId: number;
 
-  @ApiProperty({ example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b' })
-  accountId: string;
+  @ApiProperty({ example: 42 })
+  accountId: number;
 
   @ApiProperty({
     enum: CashMovementDirection,

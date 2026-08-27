@@ -4,7 +4,7 @@ import {
   Delete,
   Get,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -155,7 +155,7 @@ export class TransactionsController {
 
   // ATENÇÃO À ORDEM: precisa vir ANTES de @Get(':id'). O Nest casa as rotas
   // na ordem de declaração, e depois de ':id' a string "summary" cairia no
-  // ParseUUIDPipe, respondendo 400 em vez de chamar este handler.
+  // ParseIntPipe, respondendo 400 em vez de chamar este handler.
   @Get('summary')
   @ApiOperation({
     summary: 'Totais de receitas e despesas do mês, por status',
@@ -186,7 +186,7 @@ export class TransactionsController {
   @ApiResponse({ status: 404, description: 'Transação não encontrada.' })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.transactionsService.findOne(id, user.userId);
   }
@@ -208,7 +208,7 @@ export class TransactionsController {
   })
   update(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateTransactionDto,
   ) {
     return this.transactionsService.update(id, user.userId, dto);
@@ -227,7 +227,7 @@ export class TransactionsController {
   })
   updateSeries(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateTransactionSeriesDto,
   ) {
     return this.transactionsService.updateSeries(id, user.userId, dto);
@@ -243,7 +243,7 @@ export class TransactionsController {
   })
   markPaid(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: MarkTransactionPaidDto,
   ) {
     return this.transactionsService.markPaid(id, user.userId, dto);
@@ -266,7 +266,7 @@ export class TransactionsController {
   })
   unpay(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.transactionsService.unpay(id, user.userId);
   }
@@ -281,7 +281,7 @@ export class TransactionsController {
   })
   cancel(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.transactionsService.cancel(id, user.userId);
   }
@@ -296,7 +296,7 @@ export class TransactionsController {
   })
   remove(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.transactionsService.remove(id, user.userId);
   }

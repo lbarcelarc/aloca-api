@@ -4,7 +4,7 @@ import {
   Delete,
   Get,
   Param,
-  ParseUUIDPipe,
+  ParseIntPipe,
   Patch,
   Post,
   UseGuards,
@@ -62,7 +62,7 @@ export class CustodiansController {
   })
   findOne(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.custodiansService.findOne(id, user.userId);
   }
@@ -80,7 +80,7 @@ export class CustodiansController {
   })
   update(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateCustodianDto,
   ) {
     return this.custodiansService.update(id, user.userId, dto);
@@ -105,7 +105,7 @@ export class CustodiansController {
   })
   remove(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('id', ParseIntPipe) id: number,
   ) {
     return this.custodiansService.remove(id, user.userId);
   }

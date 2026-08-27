@@ -85,16 +85,16 @@ describe('cash-movement.util', () => {
       // O lado de fora do caixa é a AUSÊNCIA de conta — o investimento
       // não é conta, e inventar uma faria aparecer no consolidado um
       // saldo que não é dinheiro disponível.
-      expect(cashMovementSides(OperationType.BUY, 'acc-1')).toEqual({
-        accountId: 'acc-1',
+      expect(cashMovementSides(OperationType.BUY, 1005)).toEqual({
+        accountId: 1005,
         destinationAccountId: null,
       });
     });
 
     it('venda põe na conta: origem vazia, conta no destino', () => {
-      expect(cashMovementSides(OperationType.SELL, 'acc-1')).toEqual({
+      expect(cashMovementSides(OperationType.SELL, 1005)).toEqual({
         accountId: null,
-        destinationAccountId: 'acc-1',
+        destinationAccountId: 1005,
       });
     });
   });

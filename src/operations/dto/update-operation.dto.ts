@@ -3,7 +3,6 @@ import {
   IsDateString,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   MaxLength,
   ValidateIf,
@@ -11,7 +10,9 @@ import {
   ValidatorConstraint,
   ValidatorConstraintInterface,
   ValidationArguments,
+  IsInt,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 const QTY_REGEX = /^\d{1,18}(\.\d{1,8})?$/;
 const PRICE_REGEX = /^\d{1,18}(\.\d{1,8})?$/;
@@ -115,7 +116,7 @@ export class UpdateOperationDto {
   notes?: string | null;
 
   @ApiPropertyOptional({
-    example: '0f6b1a2c-8d3e-4f50-9a1b-2c3d4e5f6a7b',
+    example: 42,
     nullable: true,
     description:
       'Conta de caixa envolvida. Informar uma onde não havia CRIA o ' +
@@ -123,20 +124,21 @@ export class UpdateOperationDto {
       'que existe (e recalcula valor/data se eles mudaram).',
   })
   @IsOptional()
-  @IsUUID()
-  cashAccountId?: string | null;
+  @IsInt()
+  @Type(() => Number)
+  cashAccountId?: number | null;
 
   // ---- Recusados com razão, em vez de "should not exist" ----
 
   @ApiPropertyOptional({ description: 'RECUSADO. ' + REASON_IDENTITY })
   @ValidateIf((_o, value) => value !== undefined)
   @Validate(ImutavelNaEdicao, [REASON_IDENTITY])
-  assetId?: string;
+  assetId?: number;
 
   @ApiPropertyOptional({ description: 'RECUSADO. ' + REASON_IDENTITY })
   @ValidateIf((_o, value) => value !== undefined)
   @Validate(ImutavelNaEdicao, [REASON_IDENTITY])
-  custodianId?: string;
+  custodianId?: number;
 
   @ApiPropertyOptional({ description: 'RECUSADO. ' + REASON_TYPE })
   @ValidateIf((_o, value) => value !== undefined)
@@ -171,5 +173,5 @@ export class UpdateOperationDto {
   @ApiPropertyOptional({ description: 'RECUSADO. ' + REASON_SHAPE })
   @ValidateIf((_o, value) => value !== undefined)
   @Validate(ImutavelNaEdicao, [REASON_SHAPE])
-  importBatchId?: string;
+  importBatchId?: number;
 }

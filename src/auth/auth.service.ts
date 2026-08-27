@@ -96,7 +96,7 @@ export class AuthService {
     refreshTokenValue: string,
     meta?: { userAgent?: string; ip?: string },
   ) {
-    let payload: { sub: string; email: string };
+    let payload: { sub: number; email: string };
     try {
       payload = await this.jwtService.verifyAsync(refreshTokenValue, {
         secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
@@ -154,7 +154,7 @@ export class AuthService {
    * que é trabalho próprio e não faz parte disto.
    */
   async changePassword(
-    userId: string,
+    userId: number,
     dto: ChangePasswordDto,
     meta?: { userAgent?: string; ip?: string },
   ): Promise<TokenPair> {
@@ -187,7 +187,7 @@ export class AuthService {
     return this.issueTokenPair(user.id, user.email, meta);
   }
 
-  private async revokeAllRefreshTokens(userId: string): Promise<void> {
+  private async revokeAllRefreshTokens(userId: number): Promise<void> {
     await this.refreshTokens.update(
       { userId, revokedAt: IsNull() },
       { revokedAt: new Date() },
@@ -195,7 +195,7 @@ export class AuthService {
   }
 
   private async issueTokenPair(
-    userId: string,
+    userId: number,
     email: string,
     meta?: { userAgent?: string; ip?: string },
   ): Promise<TokenPair> {
