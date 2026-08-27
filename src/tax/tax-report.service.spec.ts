@@ -62,13 +62,25 @@ function redemption(
 
 describe('TaxReportService', () => {
   let service: TaxReportService;
-  let taxServiceMock: { getMonth: jest.Mock };
+  let taxServiceMock: {
+    getMonth: jest.Mock;
+    readMonth: jest.Mock;
+    recalculate: jest.Mock;
+  };
   let fixedIncomeRepo: { find: jest.Mock };
 
   const userId = 1047;
 
   beforeEach(async () => {
-    taxServiceMock = { getMonth: jest.fn().mockResolvedValue([]) };
+    // `readMonth` é o que o relatório usa desde que o anual passou a
+    // recalcular UMA vez; `getMonth` continua no mock porque é o caminho
+    // das rotas de mês isolado.
+    const readMonth = jest.fn().mockResolvedValue([]);
+    taxServiceMock = {
+      getMonth: readMonth,
+      readMonth,
+      recalculate: jest.fn().mockResolvedValue([]),
+    };
     fixedIncomeRepo = { find: jest.fn().mockResolvedValue([]) };
 
     const moduleRef = await Test.createTestingModule({
@@ -263,5 +275,38 @@ describe('TaxReportService', () => {
     );
     // fev: swing + crypto (2) | set: day (1) | mar: 1 resgate | jul: 2 resgates = 6
     expect(dataLines).toHaveLength(6);
+  });
+  describe('o anual recalcula UMA vez, não doze', () => {
+    /**
+     * Não é otimização: os doze recálculos concorrentes gravavam as MESMAS
+     * linhas de `tax_monthly_assessments` e, com a tabela fria, faziam o
+     * Postgres recusar com `23505` — que o filtro de unique devolvia como
+     * **409 na primeira chamada do ano**.
+     *
+     * O recálculo é do USUÁRIO INTEIRO, não do mês: chamá-lo doze vezes
+     * nunca acrescentou informação, só corrida e doze replays do ledger.
+     *
+     * A prova ponta a ponta, contra Postgres real e com a tabela fria,
+     * está em `tax-annual-cold.spec.ts`.
+     */
+    it('chama recalculate uma única vez para o ano inteiro', async () => {
+      await service.getAnnualReport(userId, 2026);
+
+      expect(taxServiceMock.recalculate).toHaveBeenCalledTimes(1);
+      expect(taxServiceMock.recalculate).toHaveBeenCalledWith(userId);
+    });
+
+    it('lê os doze meses sem recalcular de novo', async () => {
+      await service.getAnnualReport(userId, 2026);
+
+      expect(taxServiceMock.readMonth).toHaveBeenCalledTimes(12);
+    });
+
+    it('o relatório de UM mês continua recalculando', async () => {
+      // A rota de mês isolado não tem quem recalcule por ela.
+      await service.getMonthlyReport(userId, 2026, 3);
+
+      expect(taxServiceMock.recalculate).toHaveBeenCalledTimes(1);
+    });
   });
 });

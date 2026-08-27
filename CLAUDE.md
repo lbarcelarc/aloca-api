@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-669 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+672 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -54,9 +54,11 @@ cadastro, que trouxeram 13; e 439 antes do cartão de crédito, que trouxe 70 �
 só da regra de fechamento, quase todos de propriedade; 509 antes da edição de
 operação, que trouxe 35; 544 antes do CDI indexado, que trouxe 117 — 66 deles só do
 produtório, quase todos de propriedade; e 661 antes dos testes de isolamento por
-usuário, que trouxeram 8 unitários), **mais 17 testes de constraint de banco e 62 de
-isolamento por usuário**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-669 passando e 79 skipped. Ver "Testes de constraint" logo abaixo.
+usuário, que trouxeram 8 unitários; e 669 antes da correção da corrida do relatório
+anual, que trouxe 3), **mais 17 testes de constraint de banco, 62 de isolamento por
+usuário e 3 do relatório anual com a apuração fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
+672 passando e 82 skipped (17 de constraint, 62 de isolamento e 3 do relatório anual com
+a apuração fria). Ver "Testes de constraint" logo abaixo.
 
 ### Isolamento por usuário (`src/common/testing/tenant-isolation.spec.ts`)
 
@@ -1008,25 +1010,43 @@ Conferido de propósito que as três relações `@ManyToOne(ImportBatch)` acresc
 troca de ids **não vazam** `importBatch` no payload — relação não-eager não é carregada, e
 o formato da resposta é idêntico ao de antes.
 
-#### PENDÊNCIA: `GET /tax/report/annual` responde 409 na PRIMEIRA chamada
+#### CORRIGIDO: `GET /tax/report/annual` respondia 409 na PRIMEIRA chamada
 
-**Achado pelo smoke test, e NÃO é regressão da troca de ids** — reproduzido idêntico no
-commit anterior contra um banco uuid limpo.
+**Achado pelo smoke test, e NÃO era regressão da troca de ids** — reproduzido idêntico no
+commit anterior contra um banco uuid limpo. Corrigido em 27/08/2026, antes de o front
+encostar no banco zerado, porque com a base vazia a primeira consulta ao Fiscal É a
+chamada fria.
 
-`getAnnualReport` dispara os 12 meses em `Promise.all`, e **cada `getMonthlyReport` chama
-`taxService.recalculate`**. Com `tax_monthly_assessments` FRIA, várias das 12 execuções
-fazem `findOne` (não acham), `create` e `INSERT` da MESMA linha ao mesmo tempo: o Postgres
-recusa com `23505` e o `UniqueViolationFilter` traduz para 409. Da segunda chamada em
-diante a linha existe, todas caem no UPDATE e é idempotente.
+`getAnnualReport` disparava os 12 meses em `Promise.all`, e **cada `getMonthlyReport`
+chamava `taxService.recalculate`**. Com `tax_monthly_assessments` FRIA, várias das 12
+execuções faziam `findOne` (não achavam), `create` e `INSERT` da MESMA linha ao mesmo
+tempo: o Postgres recusava com `23505` e o `UniqueViolationFilter` traduzia para 409. Da
+segunda chamada em diante a linha existia, todas caíam no UPDATE e o defeito sumia — o
+que o fazia parecer intermitente. Latente desde que o filtro de unique existe (6g); antes
+dele teria sido um 500.
 
-**Só morde com a tabela fria**, e é por isso que nenhuma medição anterior o pegou: todas
-passavam por relatório mensal antes. Está latente desde que o filtro de unique existe
-(6g) — antes dele teria sido um 500.
+**A correção tem duas metades, e a medição desmentiu qual delas sustenta o quê:**
 
-**Com o banco zerado pela troca de ids, a primeira consulta ao Fiscal É a chamada fria.**
+1. **`syncAssessments` grava com `upsert` (`INSERT ... ON CONFLICT DO UPDATE`)**, e não
+   mais `findOne` → `create` → `save`. O par ler-depois-gravar não é atômico; com `ON
+   CONFLICT`, a decisão de inserir ou atualizar é do BANCO, dentro da mesma instrução, e
+   não há janela entre ler e gravar. **É esta metade que fecha a corrida.**
+2. **O anual recalcula UMA vez e depois só lê** (`TaxService.readMonth`,
+   `TaxReportService.buildMonthlyReport`). O recálculo é do USUÁRIO INTEIRO, não do mês:
+   chamá-lo doze vezes nunca acrescentou informação. **Isso sozinho NÃO fechava a
+   corrida** — o front pode pedir o dashboard e o Fiscal ao mesmo tempo, e aí a
+   concorrência não passa pelo anual. O que essa metade resolve é custo: **doze replays
+   completos do ledger (48 consultas) viraram um.**
 
-Saída provável, a confirmar sondando: o anual chamar `recalculate` UMA vez e os 12 meses
-só lerem.
+Medido com mutação em `tax-annual-cold.spec.ts` (Postgres real, gated por
+`TEST_DATABASE_URL`, `npm run test:tax-cold`): com o código original inteiro, **2 dos 3
+falham**; revertendo só o `upsert`, **1 falha**; revertendo só o anual, **passam os
+três**. A prova da segunda metade é unitária (contagem de chamadas a `recalculate`),
+porque o banco não mostra quantas vezes foi chamado.
+
+**A lição que fica além deste caso:** ler-depois-gravar em rota de LEITURA é corrida
+esperando acontecer, e ela só aparece com a tabela fria — que é o estado de todo banco
+novo e de nenhum ambiente já usado.
 
 #### PENDÊNCIA: o TTL do CDI suprime lacuna grande, não só a do dia
 
@@ -1043,7 +1063,7 @@ três horas.
 `fixedIncomeCoverageWarning`), mas é conservador demais: uma lacuna de um mês merece uma
 busca, uma lacuna de um dia não. A saída provável é o TTL valer só abaixo de um limiar de
 dias. **Não corrigido de propósito** — é decisão própria, e mexer no TTL junto com outra
-coisa esconderia qual das duas mudou o comportamento.
+coisa esconderia qual das duas mudou o comportamento. **Segue pendente.**
 
 ## CDI indexado — market-data, bloco A (26/08/2026)
 

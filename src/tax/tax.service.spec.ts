@@ -46,6 +46,7 @@ describe('TaxService (isolamento entre classes fiscais)', () => {
     find: jest.Mock;
     create: jest.Mock;
     save: jest.Mock;
+    upsert: jest.Mock;
     remove: jest.Mock;
   };
   let assetsRepo: { find: jest.Mock };
@@ -83,9 +84,25 @@ describe('TaxService (isolamento entre classes fiscais)', () => {
         (data: Partial<TaxMonthlyAssessment>) => data as TaxMonthlyAssessment,
       ),
       save: jest.fn((data: TaxMonthlyAssessment) => {
-        const row = { ...data, id: data.id ?? `row-${savedRows.length}` };
+        const row = { ...data, id: data.id ?? savedRows.length + 1 };
         savedRows.push(row);
         return Promise.resolve(row);
+      }),
+      // O fake do `upsert` APLICA o conflito: grava por cima quando a
+      // chave já existe, em vez de empilhar linha duplicada. Um fake que
+      // só empurrasse no array esconderia justamente o comportamento que
+      // o upsert existe para dar.
+      upsert: jest.fn((data: TaxMonthlyAssessment) => {
+        const i = savedRows.findIndex(
+          (r) =>
+            r.userId === data.userId &&
+            r.assetClass === data.assetClass &&
+            r.referenceMonth === data.referenceMonth &&
+            r.modality === data.modality,
+        );
+        if (i >= 0) savedRows[i] = { ...savedRows[i], ...data };
+        else savedRows.push({ ...data, id: savedRows.length + 1 });
+        return Promise.resolve({});
       }),
       remove: jest.fn().mockResolvedValue(undefined),
     };

@@ -54,6 +54,28 @@ export class TaxService {
     assetClass?: TaxAssetClass,
   ): Promise<TaxMonthlyAssessment[]> {
     await this.recalculate(userId);
+    return this.readMonth(userId, year, month, assetClass);
+  }
+
+  /**
+   * Lê a apuração de um mês SEM recalcular.
+   *
+   * Existe para quem já recalculou — hoje, o relatório ANUAL. Ele monta
+   * doze meses, e cada um chamando `recalculate` significava doze replays
+   * completos do ledger (48 consultas) para produzir sempre o mesmo
+   * resultado, além da corrida que isso criava. Ver
+   * `TaxReportService.getAnnualReport`.
+   *
+   * NÃO é atalho para servir dado velho: quem chama é responsável por ter
+   * recalculado antes, e as duas rotas que leem um mês isolado
+   * (`getMonth`) continuam recalculando.
+   */
+  readMonth(
+    userId: number,
+    year: number,
+    month: number,
+    assetClass?: TaxAssetClass,
+  ): Promise<TaxMonthlyAssessment[]> {
     const referenceMonth = `${year}-${String(month).padStart(2, '0')}-01`;
     return this.assessments.find({
       where: assetClass
@@ -138,50 +160,66 @@ export class TaxService {
     assetClass: TaxAssetClass,
     results: AssessmentRow[],
   ): Promise<TaxMonthlyAssessment[]> {
-    const saved: TaxMonthlyAssessment[] = [];
-
     for (const result of results) {
-      let row = await this.assessments.findOne({
-        where: {
-          userId,
-          referenceMonth: result.referenceMonth,
-          assetClass,
-          modality: result.modality,
-        },
-      });
-      if (!row) {
-        row = this.assessments.create({
-          userId,
-          assetClass,
-          referenceMonth: result.referenceMonth,
-          modality: result.modality,
-        });
-      }
-      row.totalSold = result.totalSold;
-      row.grossResult = result.grossResult;
-      row.isExempt = result.isExempt;
-      row.lossCarriedForward = result.lossCarriedForward;
-      row.taxableGain = result.taxableGain;
-      row.taxDue = result.taxDue;
-      row.lossCarriedToNextMonth = result.lossCarriedToNextMonth;
+      const values = {
+        userId,
+        assetClass,
+        referenceMonth: result.referenceMonth,
+        modality: result.modality,
+        totalSold: result.totalSold,
+        grossResult: result.grossResult,
+        isExempt: result.isExempt,
+        lossCarriedForward: result.lossCarriedForward,
+        taxableGain: result.taxableGain,
+        taxDue: result.taxDue,
+        lossCarriedToNextMonth: result.lossCarriedToNextMonth,
+      };
 
-      saved.push(await this.assessments.save(row));
+      // `upsert` (INSERT ... ON CONFLICT DO UPDATE), e não
+      // findOne -> create -> save.
+      //
+      // O par ler-depois-gravar NÃO É ATÔMICO: duas execuções concorrentes
+      // para o mesmo usuário faziam as duas o `findOne`, as duas não
+      // achavam nada e as duas tentavam INSERT da mesma linha. O Postgres
+      // recusava a segunda com `23505` e o `UniqueViolationFilter`
+      // devolvia 409 — num GET, num relatório que não deveria falhar por
+      // ser lido duas vezes ao mesmo tempo.
+      //
+      // Só acontecia com a tabela FRIA (com a linha já existente, as duas
+      // caem no UPDATE), e por isso passou despercebido até o primeiro
+      // acesso a um banco zerado. Com `ON CONFLICT`, a decisão de inserir
+      // ou atualizar é do BANCO, dentro da mesma instrução: não há janela
+      // entre ler e gravar para outra execução se meter.
+      //
+      // É INSERT, não escrita por critério — a convenção da casa sobre
+      // `save(entity)`/`softRemove(entity)` fala de UPDATE e DELETE por
+      // critério, que pulam validação e hooks de entidade. Aqui não há
+      // hook, e a atomicidade vale mais que a simetria.
+      await this.assessments.upsert(values, [
+        'userId',
+        'referenceMonth',
+        'assetClass',
+        'modality',
+      ]);
     }
+
+    const persisted = await this.assessments.find({
+      where: { userId, assetClass },
+    });
 
     const validKeys = new Set(
       results.map((r) => `${r.referenceMonth}|${r.modality}`),
     );
-    const existing = await this.assessments.find({
-      where: { userId, assetClass },
-    });
-    const stale = existing.filter(
+    const stale = persisted.filter(
       (e) => !validKeys.has(`${e.referenceMonth}|${e.modality}`),
     );
     if (stale.length > 0) {
       await this.assessments.remove(stale);
     }
 
-    return saved;
+    return persisted.filter((e) =>
+      validKeys.has(`${e.referenceMonth}|${e.modality}`),
+    );
   }
 }
 

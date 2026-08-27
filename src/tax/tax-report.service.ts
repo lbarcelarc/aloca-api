@@ -36,9 +36,24 @@ export class TaxReportService {
     year: number,
     month: number,
   ): Promise<MonthlyTaxReport> {
+    await this.taxService.recalculate(userId);
+    return this.buildMonthlyReport(userId, year, month);
+  }
+
+  /**
+   * Monta o relatório de um mês a partir do que já está apurado, SEM
+   * recalcular. Quem chama garante que o recálculo já rodou.
+   *
+   * A separação existe por causa do anual: ver `getAnnualReport`.
+   */
+  private async buildMonthlyReport(
+    userId: number,
+    year: number,
+    month: number,
+  ): Promise<MonthlyTaxReport> {
     const referenceMonth = `${year}-${String(month).padStart(2, '0')}-01`;
 
-    const assessments = await this.taxService.getMonth(userId, year, month);
+    const assessments = await this.taxService.readMonth(userId, year, month);
     const swing = toModalitySummary(
       assessments.find(
         (a) =>
@@ -81,13 +96,40 @@ export class TaxReportService {
     };
   }
 
+  /**
+   * UM recálculo para o ano inteiro, e depois doze LEITURAS.
+   *
+   * Antes, os doze meses saíam de `Promise.all` de `getMonthlyReport`, e
+   * cada um chamava `recalculate`. Duas consequências, ambas ruins:
+   *
+   * 1. **Corrida.** Doze recálculos simultâneos gravavam as MESMAS linhas
+   *    de `tax_monthly_assessments`. Com a tabela fria, vários faziam o
+   *    `findOne`, não achavam nada e tentavam INSERT ao mesmo tempo: o
+   *    Postgres recusava com `23505` e a resposta virava **409 na
+   *    primeira chamada do ano**. Da segunda em diante funcionava, porque
+   *    a linha já existia — o que fazia o defeito parecer intermitente.
+   * 2. **Custo.** Doze replays completos do ledger (48 consultas) para
+   *    produzir doze vezes o mesmo resultado, num serviço em free tier.
+   *
+   * O recálculo é do USUÁRIO INTEIRO, não do mês: `recalculate` sempre
+   * reapurou o ledger todo. Chamá-lo uma vez por mês nunca acrescentou
+   * informação — só corrida e trabalho.
+   *
+   * A corrida também foi fechada na origem, no `upsert` do
+   * `TaxService.syncAssessments`: aqui ela deixa de acontecer, lá ela
+   * deixa de ser possível. As duas coisas, porque o front pode pedir o
+   * dashboard e o Fiscal ao mesmo tempo — e aí a concorrência não passa
+   * por este método.
+   */
   async getAnnualReport(
     userId: number,
     year: number,
   ): Promise<AnnualTaxReport> {
+    await this.taxService.recalculate(userId);
+
     const months = await Promise.all(
       Array.from({ length: 12 }, (_, i) =>
-        this.getMonthlyReport(userId, year, i + 1),
+        this.buildMonthlyReport(userId, year, i + 1),
       ),
     );
 
