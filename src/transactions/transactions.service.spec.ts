@@ -11,6 +11,7 @@ import { Transaction, TransactionStatus } from './entities/transaction.entity';
 import { Category, TransactionType } from './entities/category.entity';
 import { TransactionKind } from './entities/transaction.entity';
 import { Account, AccountType } from '../accounts/entities/account.entity';
+import { inMemoryRepository } from '../common/testing/in-memory-repository.fake';
 
 describe('TransactionsService', () => {
   let service: TransactionsService;
@@ -170,7 +171,7 @@ describe('TransactionsService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('rejeita quando a categoria não existe para o usuário', async () => {
+  it('rejeita quando a categoria não existe (mock devolve null — é o ramo, não o filtro)', async () => {
     categoriesRepo.findOne.mockResolvedValueOnce(null);
 
     await expect(
@@ -1090,6 +1091,94 @@ describe('TransactionsService', () => {
           dueDate: '2026-10-05',
         }),
       ).rejects.toThrow(/não pode ser a ORIGEM/);
+    });
+  });
+
+  /**
+   * O teste do ramo "categoria não encontrada" acima manda o mock devolver
+   * null: ele prova o RAMO, e nada sobre o filtro — por isso o nome dele
+   * deixou de dizer "para o usuário".
+   *
+   * Quem prova o filtro é este bloco, com o fake que APLICA o `where`: a
+   * categoria e a conta do outro usuário existem na lista, e só o
+   * `userId` decide. Mutação que prova: tirar `userId` de qualquer um dos
+   * dois `where` derruba os testes correspondentes.
+   */
+  describe('isolamento por usuário', () => {
+    const OUTRO = 'user-2';
+    const categoriaDoOutro = {
+      ...category,
+      id: 'cat-2',
+      userId: OUTRO,
+      name: 'Mercado do outro',
+    };
+    const contaDoOutro = {
+      ...account,
+      id: 'acc-2',
+      userId: OUTRO,
+      name: 'Conta do outro',
+    };
+
+    let isolado: TransactionsService;
+
+    const lancamento = (over: Record<string, unknown> = {}) => ({
+      type: TransactionType.EXPENSE,
+      description: 'x',
+      categoryId: category.id,
+      accountId: account.id,
+      amount: '10.00',
+      competenceDate: '2026-08-01',
+      dueDate: '2026-08-01',
+      ...over,
+    });
+
+    beforeEach(async () => {
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          TransactionsService,
+          {
+            provide: getRepositoryToken(Transaction),
+            useValue: transactionsRepo,
+          },
+          {
+            provide: getRepositoryToken(Category),
+            useValue: inMemoryRepository<Category>([
+              category,
+              categoriaDoOutro,
+            ]),
+          },
+          {
+            provide: getRepositoryToken(Account),
+            useValue: inMemoryRepository<Account>([account, contaDoOutro]),
+          },
+        ],
+      }).compile();
+      isolado = moduleRef.get(TransactionsService);
+    });
+
+    it('404 ao lançar em categoria de outro usuário', async () => {
+      await expect(
+        isolado.create(
+          userId,
+          lancamento({ categoryId: categoriaDoOutro.id }) as never,
+        ),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('404 ao lançar em conta de outro usuário', async () => {
+      await expect(
+        isolado.create(
+          userId,
+          lancamento({ accountId: contaDoOutro.id }) as never,
+        ),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('lança normalmente na própria categoria e conta', async () => {
+      // Sem este, os dois acima passariam com um service que recusa tudo.
+      await expect(isolado.create(userId, lancamento())).resolves.toHaveLength(
+        1,
+      );
     });
   });
 });

@@ -46,16 +46,85 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-661 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+669 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
 cadastro, que trouxeram 13; e 439 antes do cartão de crédito, que trouxe 70 — 38 deles
 só da regra de fechamento, quase todos de propriedade; 509 antes da edição de
-operação, que trouxe 35; e 544 antes do CDI indexado, que trouxe 117 — 66 deles só do
-produtório, quase todos de propriedade), **mais 17 testes de
-constraint de banco**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-661 passando e 17 skipped. Ver "Testes de constraint" logo abaixo.
+operação, que trouxe 35; 544 antes do CDI indexado, que trouxe 117 — 66 deles só do
+produtório, quase todos de propriedade; e 661 antes dos testes de isolamento por
+usuário, que trouxeram 8 unitários), **mais 17 testes de constraint de banco e 62 de
+isolamento por usuário**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
+669 passando e 79 skipped. Ver "Testes de constraint" logo abaixo.
+
+### Isolamento por usuário (`src/common/testing/tenant-isolation.spec.ts`)
+
+**62 testes contra Postgres real**, gated por `TEST_DATABASE_URL` como os de
+constraint. Pedem TODAS as 33 rotas de recurso (`:id`) com o token de OUTRO usuário e
+exigem 404 — e depois exigem que o DONO consiga usar as mesmas rotas, porque um service
+que respondesse 404 para todo mundo passaria na primeira metade.
+
+```
+TEST_DATABASE_URL="$TESTURL" npm run test:isolation
+```
+
+**Por que não podia ser unitário:** o teste unitário prova que o service PEDE o filtro;
+só o banco prova que a linha não volta, e só o app inteiro de pé prova que guard, pipe,
+controller e service estão encadeados. Um guard desligado por engano numa rota não
+aparece em mock nenhum.
+
+**Por que existe AGORA, antes da troca de ids:** enquanto o id é uuid, pedir recurso
+alheio exige adivinhar `9f3b1c2e-…`. Com inteiro sequencial, `/accounts/43` é uma
+tentativa, e o isolamento deixa de ser dívida teórica para virar a única defesa. Teste
+que passa no uuid e continua passando no int é evidência de que a troca não afrouxou
+nada — escrito já no int, não teria com o que comparar.
+
+Três decisões do arquivo que não são detalhe:
+
+- **O corpo de cada rota é o mínimo VÁLIDO.** O `ValidationPipe` roda ANTES do
+  controller: com corpo inválido a resposta seria 400 e o teste afirmaria "não vazou"
+  sem nunca ter chegado ao service.
+- **Meta-teste que lê os controllers.** Uma rota `:id` nova que não entre na tabela
+  derruba a suíte. Sem ele, rota nova nasceria descoberta em silêncio — que é o estado
+  do qual este arquivo existe para sair. Ele já pagou por si: pegou
+  `GET /portfolio/positions/:assetId/:custodianId` e `DELETE /imports/:id`, que eu tinha
+  deixado de fora.
+- **`DATABASE_URL` é apontada para o banco de teste por um import que vem PRIMEIRO**
+  (`isolation-env.fake.ts`), porque o `ConfigModule` lê o `.env` no momento em que
+  `app.module` é avaliado e o dotenv não sobrescreve variável já definida. A ordem dos
+  imports é a garantia, e por isso não fica sozinha: o spec confere em runtime que a
+  `DataSource` que subiu é a de teste e aborta antes de escrever qualquer linha. Este
+  arquivo CRIA usuários e dados — ao contrário do de constraints, que faz ROLLBACK.
+
+Verificado em 26/08/2026 que não é vazio: tirar `userId` do `where` de
+`AccountsService.findOne` e do lookup de categoria do `TransactionsService` derruba
+**11 dos 62**.
+
+### Testes de isolamento unitários, e o teste que MENTIA
+
+Havia em `accounts.service.spec.ts` um teste chamado **"404 quando a conta não é do
+usuário"** que mandava `findOne.mockResolvedValueOnce(null)` e depois verificava que deu
+404. O resultado era do mock: **ele passaria igual se o service nunca tivesse filtrado
+por `userId`**. Medido em 26/08/2026 — com o filtro removido do service, o teste antigo
+PASSA e os três novos falham.
+
+É a **quinta** aparição desta forma de teste vazio no projeto (as anteriores: o
+`MoreThan`/`MoreThanOrEqual` do `ledgerChangeWarning`, o `FILTER` do saldo que o mock
+não exercita, o operador do `Between` da série de CDI, e o preço médio conferido no
+preview de importação). O que a torna perigosa aqui é o NOME: teste com nome de
+garantia faz quem lê parar de verificar, igual à linha errada de convenção.
+
+`common/testing/in-memory-repository.fake.ts` é a saída: repositório em memória que
+APLICA o `where`, com as linhas dos dois usuários dentro, e que **estoura em operador
+não suportado em vez de casar tudo** — um fake que ignora `Between` em silêncio devolve
+linha demais e recria o problema que veio resolver.
+
+Reescritos com ele, e cada um com a mutação que prova: `accounts` (3 testes),
+`portfolio` (3) e `transactions` (3). Os testes de RAMO que restaram — "usuário
+inexistente vira 404" no `auth`, "404 em operação inexistente" no `operations` — ficam
+como estão: o mock decide, mas o nome deles afirma só o ramo `if (!x) throw`, que é
+comportamento real do service. Nome honesto, teste honesto.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -1165,8 +1234,28 @@ src/
 
 ## Convenções de código
 
-- Todo repositório/query filtra automaticamente por `userId` (multi-tenant desde a base
-  — nunca confiar em filtro manual esquecível em cada endpoint).
+- **O filtro por `userId` é MANUAL, não automático — e isto aqui já afirmou o
+  contrário.** Até 26/08/2026 esta linha dizia que "todo repositório/query filtra
+  automaticamente por `userId`, nunca confiando em filtro manual esquecível". **Era
+  falso.** Existe um `TenantRepository` em `common/repositories/` que faria exatamente
+  isso, e ele **não é usado por ninguém**: o filtro é `where: { id, userId }` repetido à
+  mão em 23 lugares.
+
+  A correção é a linha, não o código: uma varredura de todos os services em 26/08/2026
+  não achou nenhum vazamento — as 8 consultas com `where` sem `userId` são todas
+  legítimas (as três do `market-data`, que é tabela global por desenho, as quatro do
+  `users`, que buscam o próprio usuário por e-mail ou id, e a do snapshot, cujo `where`
+  é variável e inclui `userId`). O código isola; o que não existia era garantia
+  estrutural nem prova.
+
+  **Por que a linha errada era pior que a ausência dela:** documentação que descreve uma
+  garantia inexistente faz quem lê parar de verificar. Quem acrescentasse endpoint novo
+  confiando nela deixaria o `userId` de fora achando que a base cobria.
+
+  O que vale hoje, e é o que precisa ser mantido: **toda consulta por id em service
+  multiusuário leva `userId` no `where`**, e existe teste de isolamento que prova isso —
+  ver "Isolamento por usuário" abaixo. Adotar o `TenantRepository` de verdade é bloco
+  próprio, deliberadamente depois dos testes, para que a troca possa ser provada.
 - Todo JWT emitido carrega `jti` único (`AuthService.issueTokenPair`). Sem ele o payload
   seria só `{ sub, email, iat, exp }`, e `iat`/`exp` têm granularidade de segundo: dois
   tokens do mesmo usuário emitidos no mesmo segundo saíam byte-idênticos, e o refresh

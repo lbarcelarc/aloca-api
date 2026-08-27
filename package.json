@@ -32,7 +32,8 @@
     "migration:show:prod": "npm run typeorm:prod -- migration:show",
     "start:render": "npm run migration:run:prod && npm run start:prod",
     "lock:regen": "npx -y npm@10 install --package-lock-only",
-    "lock:verify": "npx -y npm@10 ci --dry-run --os=linux --cpu=x64"
+    "lock:verify": "npx -y npm@10 ci --dry-run --os=linux --cpu=x64",
+    "test:isolation": "jest src/common/testing/tenant-isolation.spec.ts --runInBand"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

@@ -9,6 +9,7 @@ import {
 } from '../operations/entities/operation.entity';
 import { Asset, AssetClass } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
+import { inMemoryRepository } from '../common/testing/in-memory-repository.fake';
 
 describe('PortfolioService', () => {
   let service: PortfolioService;
@@ -98,12 +99,71 @@ describe('PortfolioService', () => {
     expect(position.custodian).toBe(custodian);
   });
 
-  it('lança NotFoundException quando o ativo não existe para o usuário', async () => {
-    assetsRepo.findOne.mockResolvedValueOnce(null);
+  /**
+   * O teste que havia aqui dizia "quando o ativo não existe PARA O
+   * USUÁRIO" e mandava `assetsRepo.findOne` devolver null: o resultado era
+   * do mock, não do filtro. Passaria igual com um service que consultasse
+   * ativo alheio sem restrição.
+   *
+   * O bloco abaixo usa o fake que APLICA o `where`: o ativo e a corretora
+   * do outro usuário existem na lista, e só o filtro decide. Mutação que
+   * prova: tirar `userId` do `where` de `getPosition` derruba os dois
+   * primeiros testes.
+   */
+  describe('isolamento por usuário', () => {
+    const OUTRO = 'user-2';
+    const ativoDoOutro = {
+      id: 'asset-2',
+      userId: OUTRO,
+      ticker: 'VALE3',
+      class: AssetClass.ACAO,
+    } as Asset;
+    const corretoraDoOutro = {
+      id: 'custodian-2',
+      userId: OUTRO,
+      name: 'Corretora do outro',
+    } as Custodian;
 
-    await expect(
-      service.getPosition(userId, 'inexistente', custodian.id),
-    ).rejects.toThrow(NotFoundException);
+    let isolado: PortfolioService;
+
+    beforeEach(async () => {
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          PortfolioService,
+          { provide: getRepositoryToken(Operation), useValue: operationsRepo },
+          {
+            provide: getRepositoryToken(Asset),
+            useValue: inMemoryRepository<Asset>([asset, ativoDoOutro]),
+          },
+          {
+            provide: getRepositoryToken(Custodian),
+            useValue: inMemoryRepository<Custodian>([
+              custodian,
+              corretoraDoOutro,
+            ]),
+          },
+        ],
+      }).compile();
+      isolado = moduleRef.get(PortfolioService);
+    });
+
+    it('404 ao pedir posição de ativo de outro usuário', async () => {
+      await expect(
+        isolado.getPosition(userId, ativoDoOutro.id, custodian.id),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('404 ao pedir posição em corretora de outro usuário', async () => {
+      await expect(
+        isolado.getPosition(userId, asset.id, corretoraDoOutro.id),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('encontra o próprio par — o filtro não é "recusa tudo"', async () => {
+      await expect(
+        isolado.getPosition(userId, asset.id, custodian.id),
+      ).resolves.toMatchObject({ asset: { id: 'asset-1' } });
+    });
   });
 
   it('lista posições com quantidade > 0 por padrão', async () => {

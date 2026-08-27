@@ -10,6 +10,7 @@ import { AccountsService } from './accounts.service';
 import { Account, AccountType } from './entities/account.entity';
 import { Transaction } from '../transactions/entities/transaction.entity';
 import { AccountBalanceService } from './account-balance.service';
+import { inMemoryRepository } from '../common/testing/in-memory-repository.fake';
 
 describe('AccountsService', () => {
   let service: AccountsService;
@@ -113,11 +114,81 @@ describe('AccountsService', () => {
     ).rejects.toThrow(/Desarquive-a/);
   });
 
-  it('404 quando a conta não é do usuário', async () => {
-    accountsRepo.findOne.mockResolvedValueOnce(null);
-    await expect(service.findOne('acc-1', userId)).rejects.toThrow(
-      NotFoundException,
-    );
+  /**
+   * ESTE BLOCO NÃO USA O MOCK DO `beforeEach`, e a diferença é o teste
+   * inteiro.
+   *
+   * Aqui existia um teste com este mesmo nome que mandava
+   * `findOne.mockResolvedValueOnce(null)` e depois verificava que deu 404.
+   * Ele passava porque o mock devolvia o que mandaram devolver — passaria
+   * IGUAL se o service nunca tivesse filtrado por `userId`. Nome de
+   * garantia, conteúdo nenhum.
+   *
+   * O fake abaixo APLICA o `where`: as contas dos dois usuários estão na
+   * lista, e só o filtro decide qual volta. Mutação que prova que não é
+   * vazio: tirar `userId` do `where` de `AccountsService.findOne` derruba
+   * os testes deste bloco.
+   */
+  describe('isolamento por usuário', () => {
+    const OUTRO = 'user-2';
+
+    const daVitima = makeAccount({ id: 'acc-1', userId, name: 'Nubank' });
+    const doOutro = makeAccount({
+      id: 'acc-2',
+      userId: OUTRO,
+      name: 'Itaú do outro',
+    });
+
+    let isolado: AccountsService;
+
+    beforeEach(async () => {
+      const repo = inMemoryRepository<Account>([daVitima, doOutro]);
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          AccountsService,
+          { provide: getRepositoryToken(Account), useValue: repo },
+          {
+            provide: getRepositoryToken(Transaction),
+            useValue: transactionsRepo,
+          },
+          { provide: AccountBalanceService, useValue: balances },
+        ],
+      }).compile();
+      isolado = moduleRef.get(AccountsService);
+    });
+
+    it('404 ao pedir conta de outro usuário pelo id', async () => {
+      await expect(isolado.findOne(doOutro.id, userId)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('encontra a própria conta — o filtro não é "recusa tudo"', async () => {
+      // Sem este, o teste acima passaria com um service quebrado que
+      // nunca acha nada.
+      await expect(isolado.findOne(daVitima.id, userId)).resolves.toMatchObject(
+        { id: 'acc-1', userId },
+      );
+    });
+
+    it('a listagem não vaza conta de outro usuário', async () => {
+      const listadas = await isolado.findAll(userId, true);
+
+      expect(listadas.map((a) => a.id)).toEqual(['acc-1']);
+    });
+
+    it('404 ao arquivar, atualizar e excluir conta alheia', async () => {
+      // As três passam por findOne: se o filtro cair, caem juntas.
+      await expect(isolado.archive(doOutro.id, userId)).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(
+        isolado.update(doOutro.id, userId, { name: 'sequestrada' }),
+      ).rejects.toThrow(NotFoundException);
+      await expect(isolado.remove(doOutro.id, userId)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
   });
 
   describe('saldo inicial só é reescrito enquanto não há lançamento', () => {
