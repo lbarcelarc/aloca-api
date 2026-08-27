@@ -992,6 +992,59 @@ schema novo é o mais próximo delas que este projeto já teve.
   sobreviveram à recriação.
 - 669 testes unitários, lint limpo, build ok, `package-lock.json` intocado.
 
+### Smoke test do schema int, e os dois achados (27/08/2026)
+
+App compilada e subida contra um Postgres 16 novo com as 23 migrations, `NODE_ENV=production`,
+~70 verificações por HTTP. O caminho feliz inteiro passou: conta e cartão, lançamento e
+`pay`, compra de cartão 3x caindo em outubro/novembro/dezembro (compra em 26/08 com
+fechamento 25 fecha em 25/09 e vence em 05/10), pagamento de fatura com `totalBalance` e
+`creditCardDebt` separados, operação com `cashAccountId` debitando 3.009,90 e PM
+30,09900000, `PATCH /operations/:id` devolvendo 1.500,00 ao caixa, importação da B3,
+transferência entre contas, `unpay` → editar → pagar, as quatro guardas de exclusão em
+409, backfill do snapshot, dashboard, e o **CDB a 115% do CDI apurado contra a série real
+do Banco Central** (145 dias úteis, R$ 10.941,86, cobertura completa).
+
+Conferido de propósito que as três relações `@ManyToOne(ImportBatch)` acrescentadas na
+troca de ids **não vazam** `importBatch` no payload — relação não-eager não é carregada, e
+o formato da resposta é idêntico ao de antes.
+
+#### PENDÊNCIA: `GET /tax/report/annual` responde 409 na PRIMEIRA chamada
+
+**Achado pelo smoke test, e NÃO é regressão da troca de ids** — reproduzido idêntico no
+commit anterior contra um banco uuid limpo.
+
+`getAnnualReport` dispara os 12 meses em `Promise.all`, e **cada `getMonthlyReport` chama
+`taxService.recalculate`**. Com `tax_monthly_assessments` FRIA, várias das 12 execuções
+fazem `findOne` (não acham), `create` e `INSERT` da MESMA linha ao mesmo tempo: o Postgres
+recusa com `23505` e o `UniqueViolationFilter` traduz para 409. Da segunda chamada em
+diante a linha existe, todas caem no UPDATE e é idempotente.
+
+**Só morde com a tabela fria**, e é por isso que nenhuma medição anterior o pegou: todas
+passavam por relatório mensal antes. Está latente desde que o filtro de unique existe
+(6g) — antes dele teria sido um 500.
+
+**Com o banco zerado pela troca de ids, a primeira consulta ao Fiscal É a chamada fria.**
+
+Saída provável, a confirmar sondando: o anual chamar `recalculate` UMA vez e os 12 meses
+só lerem.
+
+#### PENDÊNCIA: o TTL do CDI suprime lacuna grande, não só a do dia
+
+O `TAIL_REFRESH_TTL_MS` de 3 horas do `CdiSeriesService` foi desenhado para UMA lacuna: a
+taxa de hoje nunca está publicada, e sem TTL toda leitura de dashboard bateria no Banco
+Central para descobrir o mesmo. **Ele não distingue tamanho de lacuna.**
+
+Visto no smoke: uma simulação de resgate pediu a série até 31/07 e gravou
+`coveredThrough` ali; o dashboard, que pede até ontem, encontrou o TTL ainda válido, NÃO
+rebuscou e declarou a cobertura incompleta — subvalorizando o CDB em quase um mês por até
+três horas.
+
+**O comportamento é honesto** (nada foi extrapolado, e o aviso saiu no
+`fixedIncomeCoverageWarning`), mas é conservador demais: uma lacuna de um mês merece uma
+busca, uma lacuna de um dia não. A saída provável é o TTL valer só abaixo de um limiar de
+dias. **Não corrigido de propósito** — é decisão própria, e mexer no TTL junto com outra
+coisa esconderia qual das duas mudou o comportamento.
+
 ## CDI indexado — market-data, bloco A (26/08/2026)
 
 Um CDB contratado a "115% do CDI" era cadastrado como 115% AO ANO, porque
