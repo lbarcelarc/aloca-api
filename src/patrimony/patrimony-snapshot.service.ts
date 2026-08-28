@@ -307,8 +307,8 @@ export class PatrimonySnapshotService {
       `A série de patrimônio tem ${months.size} mês(es) com snapshot em ` +
       `${fromMonth.slice(0, 7)} ou depois, e todos passaram a divergir do ` +
       'ledger: a operação editada entra na base de custo do mês dela e de ' +
-      'todos os seguintes. Rode POST /patrimony/snapshots/backfill para ' +
-      'regravar a série inteira.'
+      'todos os seguintes. Reconstrua a série de patrimônio para regravar ' +
+      'todos os meses de uma vez.'
     );
   }
 
@@ -330,8 +330,8 @@ export class PatrimonySnapshotService {
         `O ledger de ${month.slice(0, 7)} mudou, então os ${months.size} ` +
         'mês(es) seguintes que já têm snapshot também estão ' +
         'desatualizados: a operação retroativa entra na base de custo ' +
-        'deles também. Rode POST /patrimony/snapshots/backfill para ' +
-        'regravar a série inteira.',
+        'deles também. Reconstrua a série de patrimônio para regravar ' +
+        'todos os meses de uma vez.',
     };
   }
 

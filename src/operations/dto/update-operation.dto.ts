@@ -43,8 +43,7 @@ const REASON_IDENTITY =
   'edição, é outra operação: a custódia e o preço médio são calculados ' +
   'POR PAR (ativo, corretora), então mover a linha reescreveria dois ' +
   'ledgers de uma vez — o par que perdeu e o par que ganhou. Corretora ' +
-  'errada se corrige excluindo (DELETE /operations/:id) e registrando ' +
-  'de novo.';
+  'errada se corrige excluindo a operação e registrando de novo.';
 
 const REASON_TYPE =
   'Trocar o tipo da operação não é edição: cada tipo tem campos e efeito ' +

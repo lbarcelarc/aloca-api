@@ -248,8 +248,8 @@ export class AccountsService {
       // uma mensagem que manda fazer o que não se faz é pior que
       // mensagem nenhuma.
       const saida = isCreditCard(account)
-        ? 'Pague a fatura em aberto antes de arquivar (POST ' +
-          '/transactions/transfer da conta bancária para este cartão).'
+        ? 'Pague a fatura em aberto antes de arquivar: registre uma ' +
+          'transferência da conta bancária para este cartão.'
         : 'Transfira o saldo para outra conta antes de arquivar.';
       const oQueE = isCreditCard(account)
         ? 'dívida de fatura em aberto'

@@ -181,9 +181,9 @@ export class TransactionsService {
     this.assertAccountNotArchived(card);
     if (!isCreditCard(card)) {
       throw new BadRequestException(
-        `"${card.name}" não é um cartão de crédito. Lançamento em conta de ` +
-          'caixa é POST /transactions, que pede competenceDate e dueDate — ' +
-          'aqui os dois são derivados do fechamento do cartão.',
+        `"${card.name}" não é um cartão de crédito. Em conta de caixa o ` +
+          'lançamento é uma despesa ou receita comum, com competência e ' +
+          'vencimento informados — aqui os dois saem do fechamento do cartão.',
       );
     }
 
@@ -702,8 +702,8 @@ export class TransactionsService {
     this.assertNotOperationBound(tx);
     if (tx.status === TransactionStatus.PAID) {
       throw new BadRequestException(
-        'Não é possível excluir uma transação já paga. Desfaça o pagamento ' +
-          '(PATCH /transactions/:id/unpay) e exclua em seguida.',
+        'Não é possível excluir um lançamento já pago. Desfaça o pagamento ' +
+          'e exclua em seguida.',
       );
     }
     // softRemove(entity) em vez de softDelete({id}): exclusão pela entity
@@ -778,8 +778,8 @@ export class TransactionsService {
   private assertNotCreditCard(account: Account): void {
     if (isCreditCard(account)) {
       throw new BadRequestException(
-        `"${account.name}" é um cartão de crédito: use POST ` +
-          '/transactions/card-purchase, que deriva a fatura pela data da ' +
+        `"${account.name}" é um cartão de crédito: registre como compra ` +
+          'no cartão, que deriva a fatura pela data da ' +
           'compra e pelo dia de fechamento. Aqui a competência viria do ' +
           'cliente e a compra cairia numa fatura que a regra não escolheu.',
       );
@@ -790,8 +790,8 @@ export class TransactionsService {
     if (tx.operationId) {
       throw new ConflictException(
         'Este lançamento pertence a uma operação de investimento e não é ' +
-          'editável aqui. Altere ou exclua a operação ' +
-          `(/operations/${tx.operationId}) — o movimento de caixa segue junto.`,
+          `editável aqui. Altere ou exclua a operação nº ${tx.operationId} — ` +
+          'o movimento de caixa segue junto.',
       );
     }
   }
@@ -805,9 +805,9 @@ export class TransactionsService {
   private assertEditable(tx: Transaction): void {
     if (tx.status !== TransactionStatus.PENDING) {
       throw new BadRequestException(
-        'Só é possível editar uma transação PENDING. Se ela já foi paga e o ' +
-          'valor está errado, desfaça o pagamento (PATCH ' +
-          '/transactions/:id/unpay), corrija e pague de novo.',
+        'Só é possível editar um lançamento ainda não pago. Se ele já foi ' +
+          'pago e o valor está errado, desfaça o pagamento, corrija e pague ' +
+          'de novo.',
       );
     }
   }

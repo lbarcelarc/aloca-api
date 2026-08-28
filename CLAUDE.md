@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-698 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+703 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -55,10 +55,11 @@ só da regra de fechamento, quase todos de propriedade; 509 antes da edição de
 operação, que trouxe 35; 544 antes do CDI indexado, que trouxe 117 — 66 deles só do
 produtório, quase todos de propriedade; e 661 antes dos testes de isolamento por
 usuário, que trouxeram 8 unitários; e 669 antes da correção da corrida do relatório
-anual, que trouxe 3; e 672 antes da cotação de ação, que trouxe 26), **mais 17 testes de
+anual, que trouxe 3; 672 antes da cotação de ação, que trouxe 26; e 698 antes da varredura de texto de
+usuário, que trouxe 5), **mais 17 testes de
 constraint de banco, 62 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-698 passando e 82 skipped (17 de constraint, 62 de isolamento e 3 do relatório anual com
+703 passando e 82 skipped (17 de constraint, 62 de isolamento e 3 do relatório anual com
 a apuração fria). Ver "Testes de constraint" logo abaixo.
 
 ### Isolamento por usuário (`src/common/testing/tenant-isolation.spec.ts`)
@@ -128,6 +129,42 @@ Reescritos com ele, e cada um com a mutação que prova: `accounts` (3 testes),
 inexistente vira 404" no `auth`, "404 em operação inexistente" no `operations` — ficam
 como estão: o mock decide, mas o nome deles afirma só o ramo `if (!x) throw`, que é
 comportamento real do service. Nome honesto, teste honesto.
+
+### Texto de usuário não cita rota (`src/common/testing/user-facing-text.spec.ts`)
+
+As mensagens desta API chegam à TELA: o `aloca-web` renderiza `message`,
+`staleMonthsWarning`, `answers`, `doesNotAnswer` e companhia **como vieram** — é a regra
+do rótulo que viaja com o dado. A consequência é direta: "Rode POST
+`/patrimony/snapshots/backfill`" aparecia para quem não tem terminal, ao lado de um botão
+que faz exatamente isso.
+
+**A varredura achou 15 ocorrências, não as duas que se conheciam** — em 8 arquivos, e a
+mais surpreendente não estava em service nenhum: `REASON_IDENTITY`, em
+`operations/dto/update-operation.dto.ts`, alimenta **o Swagger E o `@Validate` do
+class-validator**, então chegava ao usuário como 400 dizendo "se corrige excluindo
+(DELETE /operations/:id)".
+
+**O que a varredura NÃO cobre, e por quê:**
+
+- **Decoradores `@Api*`**: ali o leitor é quem INTEGRA com a API, e "use POST
+  /transactions" é a informação certa. O conteúdo é removido contando PARÊNTESES, não por
+  heurística de linha — descrição de Swagger é multilinha e concatena com `+`.
+- **Decoradores que declaram rota** (`@Post('card-purchase')`): é o roteamento. Sem essa
+  exclusão, o único jeito de "corrigir" seria mudar a URL — o oposto do que o teste
+  protege.
+- **`src/main.ts`**: monta o Swagger e não produz mensagem de usuário nenhuma.
+
+**`backfill` sozinho NÃO é violação**, e a distinção não é preciosismo: é o nome de uma
+AÇÃO, e o `aloca-web` casa `/backfill de MARKET/` na mensagem para classificar a recusa
+do snapshot a mercado. O proibido é o CAMINHO (`POST /patrimony/snapshots/backfill`).
+
+**A lição que a varredura carrega**, e por isso ela lê o código inteiro em vez de uma
+lista: uma varredura equivalente no `aloca-web` deixou oito ocorrências passarem porque
+só lia templates. Mensagem de usuário nasce em service, em util, em constante exportada e
+em DTO.
+
+Verificado por mutação em 28/08/2026: devolver uma citação de rota a uma mensagem derruba
+o teste, com arquivo e linha na saída.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -1949,6 +1986,12 @@ Estado do schema em produção (Neon), a CONFERIR com `migration:show` antes de 
 - Não fazer o default de um parâmetro cair no caminho CARO. `SWAGGER_ENABLED` é o
   exemplo que sobrou: a omissão escolhe o lado fechado, e só a string exata `true`
   liga. (O `includeInsight` seguia a mesma regra e saiu com o `ai-insights`.)
+- **Não citar rota, verbo HTTP ou nome de endpoint em texto que chega ao usuário.** As
+  mensagens desta API são renderizadas na tela como vieram; "Rode POST /..." é instrução
+  impossível para quem não tem terminal. Diga a AÇÃO ("reconstrua a série de
+  patrimônio"), não o endpoint. Em `@Api*` do Swagger é o contrário: ali citar a rota é
+  a informação certa. A varredura que garante isso está em
+  `common/testing/user-facing-text.spec.ts`.
 - **Não deixar leitura de coleção depender de `findOne` estrito por item.** Foi
   assim que uma corretora apagada derrubou a tela de posições inteira e o
   `GET /dashboard/summary` — ver "Exclusão de cadastro com vínculo".

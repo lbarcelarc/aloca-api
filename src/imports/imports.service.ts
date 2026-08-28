@@ -91,7 +91,7 @@ export const MAX_ECHOED_REJECTED = 100;
 export const CORPORATE_EVENTS_WARNING =
   'EVENTOS CORPORATIVOS NÃO SÃO IMPORTADOS. O relatório de negociação da B3 ' +
   'lista apenas compras e vendas. Desdobramento, grupamento e bonificação ' +
-  'alteram o preço médio e precisam ser lançados à mão em /operations. Se a ' +
+  'alteram o preço médio e precisam ser lançados à mão, como operações. Se a ' +
   'posição conferida abaixo divergir do extrato da corretora, é ' +
   'provavelmente isso que está faltando.';
 
@@ -170,7 +170,7 @@ export class ImportsService {
         'Importação não movimenta caixa, de propósito. O saldo inicial da ' +
           'conta já embute o efeito das compras e vendas passadas: gerar as ' +
           'transferências aqui tiraria o mesmo dinheiro duas vezes. Ligue ao ' +
-          'caixa apenas as operações novas, por /operations.',
+          'caixa apenas as operações novas, ao registrá-las.',
       );
     }
     if (!dto.acknowledgedWarnings) {

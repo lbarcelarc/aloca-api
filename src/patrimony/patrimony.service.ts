@@ -516,9 +516,9 @@ export class PatrimonyService {
         : `Quanto meu patrimônio vale hoje, com ${atCost} posição(ões) ` +
           'entrando a CUSTO por falta de cotação, e renda fixa a modelo';
     composition.doesNotAnswer =
-      'Quanto eu aportei — para isso, a série a custo (basis COST) em ' +
-      '/patrimony/snapshots. E não responde marcação a mercado de renda ' +
-      'fixa, que exigiria curva de juros.';
+      'Quanto eu aportei — para isso, a série de patrimônio na base a ' +
+      'custo. E não responde marcação a mercado de renda fixa, que exigiria ' +
+      'curva de juros.';
 
     const result = new PatrimonyTotal();
     result.total = total;

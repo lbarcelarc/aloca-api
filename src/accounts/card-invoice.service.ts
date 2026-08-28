@@ -160,9 +160,9 @@ export class CardInvoiceService {
     const account = await this.accounts.findOne(accountId, userId);
     if (!isCreditCard(account)) {
       throw new BadRequestException(
-        `"${account.name}" não é um cartão de crédito: só conta do tipo ` +
-          'CREDIT_CARD tem fatura. O extrato de uma conta de caixa é ' +
-          'GET /transactions?accountId=.',
+        `"${account.name}" não é um cartão de crédito, e só cartão tem ` +
+          'fatura. O que uma conta de caixa tem é o extrato dos lançamentos ' +
+          'dela.',
       );
     }
     return account;

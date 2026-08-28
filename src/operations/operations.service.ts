@@ -827,7 +827,7 @@ function taxWarningFor(
     'recalculados a partir do ledger, e a edição entra na base de cálculo ' +
     'do mês dela em diante. Não é preciso recalcular nada (a apuração é ' +
     'refeita a cada consulta), mas se o DARF de algum desses meses já foi ' +
-    'pago, confira GET /tax/report/annual — o valor devido pode ter mudado ' +
-    'depois do pagamento.'
+    'pago, confira o relatório fiscal do ano — o valor devido pode ter ' +
+    'mudado depois do pagamento.'
   );
 }

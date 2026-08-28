@@ -840,13 +840,15 @@ describe('TransactionsService', () => {
 
       await expect(
         service.update(1045, userId, { amount: '120.00' }),
-      ).rejects.toThrow(/unpay/);
+      ).rejects.toThrow(/desfaça o pagamento/i);
     });
 
     it('a recusa de excluir PAID aponta o mesmo caminho', async () => {
       transactionsRepo.findOne.mockResolvedValueOnce({ ...paga });
 
-      await expect(service.remove(1045, userId)).rejects.toThrow(/unpay/);
+      await expect(service.remove(1045, userId)).rejects.toThrow(
+        /Desfaça o pagamento/i,
+      );
     });
   });
   describe('lançamento vinculado a operação de investimento', () => {
@@ -888,7 +890,7 @@ describe('TransactionsService', () => {
 
       await expect(
         service.update(1046, userId, { amount: '10.00' }),
-      ).rejects.toThrow(/\/operations\/1037/);
+      ).rejects.toThrow(/operação nº 1037/);
     });
   });
 
@@ -1051,7 +1053,7 @@ describe('TransactionsService', () => {
           competenceDate: '2026-08-01',
           dueDate: '2026-08-10',
         }),
-      ).rejects.toThrow(/card-purchase/);
+      ).rejects.toThrow(/registre como compra no cartão/i);
     });
 
     it('transferência PARA o cartão é permitida — é o pagamento da fatura', async () => {

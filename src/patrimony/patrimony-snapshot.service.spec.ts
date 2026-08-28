@@ -238,7 +238,11 @@ describe('PatrimonySnapshotService', () => {
       );
 
       expect(result.staleMonthsWarning).toContain('2 mês(es) seguintes');
-      expect(result.staleMonthsWarning).toContain('backfill');
+      // A SAÍDA continua dita, em linguagem de quem usa o app: o aviso
+      // sai numa tela, ao lado de um botão. Citar a rota aqui mandaria
+      // rodar um POST para quem não tem terminal.
+      expect(result.staleMonthsWarning).toContain('Reconstrua a série');
+      expect(result.staleMonthsWarning).not.toMatch(/POST |\/patrimony/);
     });
 
     it('RECALCULA o custo quando o ledger daquele mês mudou', async () => {
@@ -346,7 +350,8 @@ describe('PatrimonySnapshotService', () => {
 
       expect(warning).toContain('2 mês(es)');
       expect(warning).toContain('2026-03');
-      expect(warning).toContain('backfill');
+      expect(warning).toContain('Reconstrua a série');
+      expect(warning).not.toMatch(/POST |\/patrimony/);
     });
 
     it('usa um operador INCLUSIVO no limite, e não o exclusivo', async () => {

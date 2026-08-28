@@ -224,7 +224,7 @@ export class FixedIncomeService {
       `A série do CDI está publicada até ${coveredThrough}, e o resgate ` +
         `precisa dela até ${through}. Registrar agora gravaria um valor ` +
         `menor que o devido, em definitivo. Aguarde a publicação (costuma ` +
-        `sair no dia útil seguinte) ou use simulate-redemption, que aceita ` +
+        `sair no dia útil seguinte) ou simule o resgate, que aceita ` +
         `cobertura parcial e declara até onde foi.`,
     );
   }

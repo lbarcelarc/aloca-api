@@ -134,7 +134,7 @@ export class CaptureSnapshotResult {
 
   @ApiPropertyOptional({
     example:
-      'O ledger deste mês mudou, então os 2 meses seguintes que já têm snapshot também estão desatualizados. Rode POST /patrimony/snapshots/backfill para regravar a série inteira.',
+      'O ledger deste mês mudou, então os 2 meses seguintes que já têm snapshot também estão desatualizados. Reconstrua a série de patrimônio para regravar todos os meses de uma vez.',
     description:
       'Presente quando o recálculo deixou meses POSTERIORES obsoletos: uma ' +
       'operação retroativa entra na base de custo de todos os meses ' +
