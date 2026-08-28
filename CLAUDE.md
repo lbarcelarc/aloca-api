@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-703 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+722 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -55,11 +55,11 @@ só da regra de fechamento, quase todos de propriedade; 509 antes da edição de
 operação, que trouxe 35; 544 antes do CDI indexado, que trouxe 117 — 66 deles só do
 produtório, quase todos de propriedade; e 661 antes dos testes de isolamento por
 usuário, que trouxeram 8 unitários; e 669 antes da correção da corrida do relatório
-anual, que trouxe 3; 672 antes da cotação de ação, que trouxe 26; e 698 antes da varredura de texto de
-usuário, que trouxe 5), **mais 17 testes de
+anual, que trouxe 3; 672 antes da cotação de ação, que trouxe 26; 698 antes da varredura de texto de
+usuário, que trouxe 5; e 703 antes da suspeita de evento corporativo, que trouxe 19), **mais 17 testes de
 constraint de banco, 62 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-703 passando e 82 skipped (17 de constraint, 62 de isolamento e 3 do relatório anual com
+722 passando e 82 skipped (17 de constraint, 62 de isolamento e 3 do relatório anual com
 a apuração fria). Ver "Testes de constraint" logo abaixo.
 
 ### Isolamento por usuário (`src/common/testing/tenant-isolation.spec.ts`)
@@ -1204,24 +1204,54 @@ FK de `operationId`), e o fluxo por HTTP com **cotação real do provedor**: PET
 mercado e ZZZZ99 a custo, total 4.770,00, classe AÇÃO `MISTA`, e as 82 suítes gated
 passando.
 
-### PENDÊNCIA COM DESENHO PRONTO: divergência entre preço médio e cotação
+### Suspeita de evento corporativo (28/08/2026)
 
-O import da B3 **não traz evento corporativo**, e isso é aviso obrigatório desde o Bloco
-3d. Um desdobramento 1:2 não importado deixa a quantidade pela metade e o preço médio no
-dobro — e agora que existe cotação, isso é **detectável**: `avgPrice / marketPrice ≈ 2`.
+A importação da B3 **não traz evento corporativo**, e isso é aviso obrigatório desde o
+Bloco 3d. Um desdobramento 1:2 não lançado deixa a quantidade pela metade e o preço médio
+no dobro — em silêncio, com aparência de correto. Com a cotação, isso virou detectável:
+`avgPrice / marketPrice` fica perto de um inteiro exatamente quando o ledger está uma
+proporção inteira defasado.
 
-**O desenho aprovado, para quando for feito:**
+**Sem migration**: é comparação derivada na leitura, entre dois valores que já existiam.
 
-- **tolerância de ±2%**, não mais;
-- **só razões INTEIRAS** (2, 3, 4, 5, 10);
-- **o texto é PERGUNTA, nunca afirmação**: "a diferença é compatível com um desdobramento
-  1:2 não importado — confira", e não "há um desdobramento faltando".
+- **Tolerância de ±2%**, e ela é o que decide a taxa de falso positivo — que é o risco
+  central. Com ±10% a suspeita apareceria em qualquer queda perto da metade e o aviso
+  viraria ruído que se aprende a ignorar.
+- **Só razões inteiras** (2, 3, 4, 5, 10), que cobrem quase todo desdobramento da B3.
+- **O texto é PERGUNTA**: diz com o que a diferença é COMPATÍVEL, oferece a explicação
+  alternativa ("também pode ser apenas queda do papel: os dois casos dão o mesmo número")
+  e manda CONFERIR. Nunca "falta um desdobramento" — sendo indistinguíveis pelo número, o
+  diagnóstico estaria errado metade das vezes.
 
-**Por que não entrou no bloco B:** o falso positivo é real — uma ação que caiu 50% de
-verdade produz exatamente a mesma razão. Misturar a heurística no bloco que INTRODUZ preço
-tornaria impossível distinguir um alarme falso de um defeito de precificação. A favor dela
-há um argumento específico deste app: como o import não traz evento corporativo, a
-probabilidade a priori de estar faltando um é alta aqui.
+**O GRUPAMENTO FICOU DE FORA, e a razão não é a matemática — é a assimetria do falso
+positivo.** O sentido inverso é simétrico (`marketPrice / avgPrice ≈ 2` seria um
+grupamento 2:1 não importado), mas:
+
+- `avgPrice / marketPrice = 2` significa que o papel caiu 50%;
+- `marketPrice / avgPrice = 2` significa que o papel **DOBROU**.
+
+Posição que dobrou é o caso comum de quem investe bem. Ligar o sentido inverso poria "confira
+se falta um grupamento" justamente na melhor posição da carteira, repetidamente. Grupamento
+não importado segue passando batido, e isso é escolha declarada: errar pouco em vez de
+errar no lugar mais visível.
+
+**OS DOIS SILÊNCIOS, os dois deliberados:**
+
+- **Sem cotação, `null`.** Não há o que comparar, e a linha já sai marcada como valorizada
+  a custo com a razão declarada. Inventar suspeita a partir de um lado só seria pior que
+  nada.
+- **Perto de inteira mas fora da tolerância, `null` — não "quase".** 1,9 não é 2, e um
+  aviso de "quase compatível" espalharia dúvida sem oferecer conclusão nenhuma.
+
+Verificado por mutação: afrouxar a tolerância para ±10% derruba um teste, aceitar o
+sentido inverso derruba outro, e transformar a frase em afirmação derruba dois. Medido
+contra Postgres 16 com cotação real do provedor: PETR4 comprada ao dobro do preço levanta
+a pergunta (1:2), VALE3 a 1,90x fica em silêncio, papel sem cotação fica em silêncio e a
+linha sai a custo.
+
+**Erro de medição corrigido no caminho**: a primeira sonda montava o custo da VALE3 a
+partir do preço da PETR4, então a razão real era 1,05 e o silêncio acontecia por motivo
+errado. Cada papel passou a usar o preço DELE.
 
 ## CDI indexado — market-data, bloco A (26/08/2026)
 

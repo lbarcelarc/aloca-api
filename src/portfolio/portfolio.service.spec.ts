@@ -293,4 +293,51 @@ describe('PortfolioService', () => {
       expect(quotes.getQuotes).toHaveBeenCalledTimes(1);
     });
   });
+  describe('suspeita de evento corporativo na linha', () => {
+    const cotacaoDe = (preco: string) =>
+      new Map([
+        [
+          'PETR4',
+          {
+            ticker: 'PETR4',
+            price: new Decimal(preco),
+            quotedAt: new Date('2026-08-27T20:05:53.000Z'),
+            source: 'YAHOO_CHART',
+          },
+        ],
+      ]);
+
+    it('preço médio no DOBRO da cotação levanta a pergunta na linha', () => {
+      quotes.getQuotes.mockResolvedValue(cotacaoDe('5.00'));
+
+      return service.listPositions(userId).then((posicoes) => {
+        // A posição da fixture é 100 cotas a 10,00. Com a cotação em
+        // 5,00 a razão é 2 — a assinatura de um 1:2 não importado.
+        expect(posicoes[0].corporateEventHint?.compatibleSplit).toBe('1:2');
+        expect(posicoes[0].corporateEventHint?.question).toContain(
+          'compatível com',
+        );
+      });
+    });
+
+    it('SEM cotação a suspeita é null — não há o que comparar', () => {
+      quotes.getQuotes.mockResolvedValue(new Map());
+
+      return service.listPositions(userId).then((posicoes) => {
+        expect(posicoes[0].corporateEventHint).toBeNull();
+        // E a linha continua lá, valorizada a custo.
+        expect(posicoes[0].valuation).toBe(PositionValuation.COST);
+      });
+    });
+
+    it('cotação normal não levanta suspeita nenhuma', () => {
+      // TESTE PELO NEGATIVO: se qualquer preço acusasse, o aviso viraria
+      // ruído que se aprende a ignorar.
+      quotes.getQuotes.mockResolvedValue(cotacaoDe('11.50'));
+
+      return service.listPositions(userId).then((posicoes) => {
+        expect(posicoes[0].corporateEventHint).toBeNull();
+      });
+    });
+  });
 });

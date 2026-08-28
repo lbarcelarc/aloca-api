@@ -6,6 +6,10 @@ import { Operation } from '../operations/entities/operation.entity';
 import { Asset } from '../assets/entities/asset.entity';
 import { QuoteService } from '../market-data/quote.service';
 import {
+  CorporateEventHint,
+  corporateEventHint,
+} from './utils/corporate-event-hint.util';
+import {
   MONEY_SCALE,
   PRICE_SCALE,
   ResponseScale,
@@ -64,6 +68,16 @@ export class PortfolioPosition extends Position {
   /** Preenchido só em `COST`: a razão de não haver preço, em texto. */
   valuationReason: string | null;
 
+  /**
+   * Suspeita de evento corporativo não importado, ou `null` — que é o
+   * caso normal e o único caso quando não há cotação.
+   *
+   * É uma PERGUNTA, nunca um diagnóstico: a mesma razão sai de um
+   * desdobramento não lançado e de uma queda de verdade, e o número não
+   * distingue os dois. Ver `corporateEventHint`.
+   */
+  corporateEventHint: CorporateEventHint | null;
+
   constructor(
     asset: Asset,
     custodian: Custodian,
@@ -73,6 +87,13 @@ export class PortfolioPosition extends Position {
     super(position.quantity, position.avgPrice, position.totalCost);
     this.asset = asset;
     this.custodian = custodian;
+
+    // A suspeita depende dos DOIS lados: sem cotação ela é null, e a
+    // linha já diz que está valorizada a custo.
+    this.corporateEventHint = corporateEventHint(
+      position.avgPrice,
+      quote?.price ?? null,
+    );
 
     if (quote) {
       this.marketPrice = quote.price;

@@ -42,6 +42,7 @@ function position(partial: Partial<PortfolioPosition>): PortfolioPosition {
     priceAsOf: null,
     valuation: PositionValuation.COST,
     valuationReason: 'fixture sem cotação',
+    corporateEventHint: null,
     asset: asset({}),
     custodian: { id: 1031, name: 'XP' } as Custodian,
     quantity: dec('0'),
