@@ -23,6 +23,8 @@ import { QuoteService } from '../market-data/quote.service';
 import { Asset } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
 
+import { SnapshotValuation } from './entities/patrimony-snapshot.entity';
+
 const dec = (v: string) => new Decimal(v);
 
 function asset(partial: Partial<Asset>): Asset {
@@ -394,6 +396,144 @@ describe('PatrimonyService', () => {
       // Um rótulo único no total não conseguiria dizer isto.
       expect(linha.valuation).toBe('MISTA');
       expect(linha.value).toBe('1800.00');
+    });
+  });
+
+  /**
+   * A composição COM DATA DE CORTE é a que vai para a linha do snapshot.
+   * Sem estes contadores, uma linha MARKET de AÇÃO com metade das posições
+   * cotadas é indistinguível de uma inteiramente cotada.
+   */
+  describe('composição datada, que alimenta o snapshot', () => {
+    const op = (over: Partial<Operation> = {}) =>
+      ({
+        id: 1,
+        assetId: 1,
+        custodianId: 1,
+        type: 'BUY',
+        quantity: dec('100'),
+        unitPrice: dec('10.00'),
+        fees: dec('0'),
+        totalAmount: dec('1000.00'),
+        operationDate: '2026-01-05',
+        ...over,
+      }) as unknown as Operation;
+
+    const quote = (price: string, quotedAt: string) => ({
+      ticker: 'PETR4',
+      price: dec(price),
+      quotedAt: new Date(quotedAt),
+      source: 'YAHOO_CHART',
+    });
+
+    it('COST: tudo é COST, inclusive a renda fixa, e não há data de preço', async () => {
+      operationsRepo.createQueryBuilder.mockReturnValue(
+        stubQueryBuilder([op()]),
+      );
+      assetsRepo.find.mockResolvedValue([
+        asset({ id: 1, ticker: 'PETR4', class: AssetClass.ACAO }),
+      ]);
+      fixedIncomeRepo.createQueryBuilder.mockReturnValue(
+        stubQueryBuilder([{ principal: dec('500.00') }]),
+      );
+
+      const { byClass, oldestPriceAsOf } = await service.getCostCompositionAt(
+        userId,
+        '2026-07-31',
+      );
+
+      // Renda fixa entra pelo PRINCIPAL, e principal é aporte, não modelo.
+      expect(byClass[AssetClass.RENDA_FIXA].valuation).toBe(
+        SnapshotValuation.COST,
+      );
+      expect(byClass[AssetClass.ACAO].valuation).toBe(SnapshotValuation.COST);
+      // Nenhum preço entrou, então não há data de preço a declarar.
+      expect(oldestPriceAsOf).toBeNull();
+    });
+
+    it('MARKET: conta cotadas e a custo, e a classe fica MISTA', async () => {
+      operationsRepo.createQueryBuilder.mockReturnValue(
+        stubQueryBuilder([
+          op({ assetId: 1, custodianId: 1 }),
+          op({ id: 2, assetId: 2, custodianId: 1 }),
+        ]),
+      );
+      assetsRepo.find.mockResolvedValue([
+        asset({ id: 1, ticker: 'PETR4', class: AssetClass.ACAO }),
+        asset({ id: 2, ticker: 'ZZZZ99', class: AssetClass.ACAO }),
+      ]);
+      quotes.getQuotes.mockResolvedValue(
+        new Map([['PETR4', quote('13.00', '2026-09-14T20:00:00.000Z')]]),
+      );
+
+      const { byClass } = await service.getMarketCompositionAt(
+        userId,
+        '2026-07-31',
+      );
+
+      expect(byClass[AssetClass.ACAO]).toMatchObject({
+        valuation: SnapshotValuation.MISTA,
+        pricedPositions: 1,
+        positionsAtCost: 1,
+      });
+      // 100 × 13 a mercado + 1000 a custo. Preço ausente nunca vira zero.
+      expect(byClass[AssetClass.ACAO].value.toFixed(2)).toBe('2300.00');
+    });
+
+    it('MARKET: oldestPriceAsOf é a cotação MAIS VELHA', async () => {
+      operationsRepo.createQueryBuilder.mockReturnValue(
+        stubQueryBuilder([
+          op({ assetId: 1, custodianId: 1 }),
+          op({ id: 2, assetId: 2, custodianId: 2 }),
+        ]),
+      );
+      assetsRepo.find.mockResolvedValue([
+        asset({ id: 1, ticker: 'PETR4', class: AssetClass.ACAO }),
+        asset({ id: 2, ticker: 'VALE3', class: AssetClass.ACAO }),
+      ]);
+      quotes.getQuotes.mockResolvedValue(
+        new Map([
+          ['PETR4', quote('13.00', '2026-09-14T20:00:00.000Z')],
+          ['VALE3', quote('20.00', '2026-08-03T20:00:00.000Z')],
+        ]),
+      );
+
+      const { oldestPriceAsOf } = await service.getMarketCompositionAt(
+        userId,
+        '2026-07-31',
+      );
+
+      // A mais NOVA diria que o número é fresco quando metade dele não é.
+      expect(oldestPriceAsOf).toBe('2026-08-03');
+    });
+
+    it('MARKET: indexada sem série cai no principal e conta como CUSTO, não MODEL', async () => {
+      fixedIncomeRepo.createQueryBuilder.mockReturnValue(
+        stubQueryBuilder([
+          {
+            principal: dec('10000.00'),
+            paperType: 'CDB',
+            applicationDate: '2026-01-02',
+            rateMode: FixedIncomeRateMode.INDEXED,
+            indexPercentage: dec('115'),
+          },
+        ]),
+      );
+      cdiSeries.window.mockRejectedValue(new Error('BCB fora do ar'));
+
+      const { byClass } = await service.getMarketCompositionAt(
+        userId,
+        '2026-07-31',
+      );
+
+      // Contar como MODEL faria a classe passar por apurada, e o
+      // rendimento que falta sumiria sem nada acusando.
+      expect(byClass[AssetClass.RENDA_FIXA]).toMatchObject({
+        valuation: SnapshotValuation.COST,
+        pricedPositions: 0,
+        positionsAtCost: 1,
+      });
+      expect(byClass[AssetClass.RENDA_FIXA].value.toFixed(2)).toBe('10000.00');
     });
   });
 });

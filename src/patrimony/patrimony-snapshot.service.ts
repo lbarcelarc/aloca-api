@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Between, MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
@@ -10,6 +11,7 @@ import { AssetClass } from '../assets/entities/asset.entity';
 import {
   PatrimonyBasis,
   PatrimonySnapshot,
+  SnapshotValuation,
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
 import {
@@ -18,7 +20,9 @@ import {
   CaptureSnapshotResult,
   FindSnapshotsQueryDto,
   PatrimonySnapshotPoint,
+  RemoveSnapshotResult,
   SnapshotClassValue,
+  SnapshotComposition,
 } from './dto/snapshot.dto';
 import {
   firstDayOf,
@@ -189,6 +193,84 @@ export class PatrimonySnapshotService {
     );
   }
 
+  /**
+   * Remove o ponto de um mês de uma série.
+   *
+   * ---
+   * POR QUE ESTA ROTA PRECISA EXISTIR
+   *
+   * O 409 de `captureMonth` manda "apague a linha antes de capturar de
+   * novo" desde que MARKET virou imutável — e não havia como apagar linha
+   * nenhuma. Era instrução impossível: um ponto MARKET gravado errado (mês
+   * capturado com preço de duas semanas depois, ledger que ainda não tinha
+   * a operação retroativa) ficava permanente, e a série carregava o número
+   * errado para sempre com o gráfico desenhando normalmente.
+   *
+   * A imutabilidade de MARKET é sobre REGRAVAR — pôr a foto de hoje no
+   * lugar do histórico, em silêncio. Não é sobre ser impossível descartar
+   * um ponto sabidamente errado. Um ponto errado é pior que ponto nenhum:
+   * ponto nenhum aparece como série mais curta, que é honesto.
+   *
+   * ---
+   * REMOVER MARKET COSTUMA SER PERDA DEFINITIVA, E A RESPOSTA DIZ ISSO
+   *
+   * COST se reconstrói do ledger. MARKET só é recapturável enquanto o mês
+   * for o que acabou de fechar; passado isso, não há backfill e o preço
+   * daquele fechamento não volta. A rota NÃO recusa por causa disso — quem
+   * pede a remoção já sabe que o número está errado —, mas a consequência
+   * sai escrita no payload em vez de ficar implícita.
+   */
+  async remove(
+    userId: number,
+    month: string,
+    basis: PatrimonyBasis = PatrimonyBasis.COST,
+    now = new Date(),
+  ): Promise<RemoveSnapshotResult> {
+    const referenceMonth = firstDayOf(month);
+
+    const rows = await this.snapshots.find({
+      where: { userId, referenceMonth, basis },
+      order: { assetClass: 'ASC' },
+    });
+
+    // 404, e não 204 idempotente: quem apaga um ponto está corrigindo um
+    // número errado que viu na tela, e "não havia nada aqui" quase sempre
+    // significa mês ou base trocados. Responder "pronto, removido" sobre
+    // um mês que nunca teve linha deixaria o ponto errado no lugar, com
+    // quem pediu convencido de que já resolveu.
+    if (rows.length === 0) {
+      throw new NotFoundException(
+        `Não há snapshot ${basis} de ${referenceMonth.slice(0, 7)} para ` +
+          'remover. Confira o mês e a base da série que você quis apagar.',
+      );
+    }
+
+    const removed = this.toPoint(referenceMonth, basis, rows);
+    const recapturable =
+      basis === PatrimonyBasis.COST || referenceMonth === previousMonthOf(now);
+
+    // Escrita pela entity carregada, nunca `delete({ ... })` por critério.
+    await this.snapshots.remove(rows);
+
+    return {
+      removed,
+      rowsRemoved: rows.length,
+      recapturable,
+      consequence: recapturable
+        ? basis === PatrimonyBasis.COST
+          ? 'Este ponto é reconstruível: ele é função do ledger, e ' +
+            'reconstruir a série de patrimônio o traz de volta com o valor ' +
+            'que o ledger disser hoje.'
+          : 'Este ponto ainda pode ser capturado de novo, porque é o mês ' +
+            'que acabou de fechar. Depois que o mês seguinte fechar, ele ' +
+            'deixa de ser recuperável.'
+        : 'Este ponto NÃO pode ser recapturado: a série a mercado só é ' +
+          'capturável no mês que acabou de fechar, porque o sistema conhece ' +
+          'apenas o preço de hoje. O valor removido está nesta resposta, e ' +
+          'é o único registro dele que resta.',
+    };
+  }
+
   private async captureMonth(
     userId: number,
     month: string,
@@ -229,10 +311,14 @@ export class PatrimonySnapshotService {
     );
 
     const rows = ALL_CLASSES.map((assetClass) => {
-      const value = composition[assetClass];
+      const entry = composition.byClass[assetClass];
       const found = existing.find((row) => row.assetClass === assetClass);
       if (found) {
-        found.value = value;
+        found.value = entry.value;
+        found.valuation = entry.valuation;
+        found.pricedPositions = entry.pricedPositions;
+        found.positionsAtCost = entry.positionsAtCost;
+        found.priceAsOf = composition.oldestPriceAsOf;
         found.capturedAt = now;
         return found;
       }
@@ -241,7 +327,11 @@ export class PatrimonySnapshotService {
         referenceMonth: month,
         basis,
         assetClass,
-        value,
+        value: entry.value,
+        valuation: entry.valuation,
+        pricedPositions: entry.pricedPositions,
+        positionsAtCost: entry.positionsAtCost,
+        priceAsOf: composition.oldestPriceAsOf,
         capturedAt: now,
       });
     });
@@ -344,7 +434,6 @@ export class PatrimonySnapshotService {
     point.referenceMonth = month;
     point.basis = basis;
     point.answers = BASIS_LABELS[basis].answers;
-    point.doesNotAnswer = BASIS_LABELS[basis].doesNotAnswer;
     point.cutoffDate = lastDayOf(month);
     point.total = rows.reduce(
       (acc, row) => acc.plus(row.value),
@@ -354,10 +443,91 @@ export class PatrimonySnapshotService {
       const entry = new SnapshotClassValue();
       entry.assetClass = row.assetClass;
       entry.value = row.value;
+      entry.valuation = row.valuation ?? SnapshotValuation.COST;
+      entry.pricedPositions = row.pricedPositions ?? 0;
+      entry.positionsAtCost = row.positionsAtCost ?? 0;
       return entry;
     });
+    point.composition = this.compositionOf(rows);
+    // DERIVADO da linha, não constante: um ponto inteiramente cotado e um
+    // com metade a custo diziam exatamente a mesma frase, e a segunda era
+    // falsa por omissão.
+    point.doesNotAnswer = this.doesNotAnswerFor(basis, point.composition);
     point.capturedAt = rows[0]?.capturedAt;
     return point;
+  }
+
+  /** A composição do ponto, somada das linhas por classe. */
+  private compositionOf(rows: PatrimonySnapshot[]): SnapshotComposition {
+    const composition = new SnapshotComposition();
+    composition.pricedPositions = rows.reduce(
+      (acc, row) => acc + (row.pricedPositions ?? 0),
+      0,
+    );
+    composition.positionsAtCost = rows.reduce(
+      (acc, row) => acc + (row.positionsAtCost ?? 0),
+      0,
+    );
+
+    const dates = rows
+      .map((row) => row.priceAsOf)
+      .filter((date): date is string => Boolean(date))
+      .map((date) => this.toIsoDate(date));
+    composition.priceAsOf = dates.length === 0 ? null : dates.sort()[0];
+
+    const labels = new Set(
+      rows
+        .filter((row) => !row.value.isZero())
+        .map((row) => row.valuation ?? SnapshotValuation.COST),
+    );
+    // Classe zerada NÃO entra no rótulo do ponto: uma carteira só de ações
+    // cotadas tem três linhas em zero marcadas COST, e deixá-las contar
+    // faria todo ponto sair MISTA — o rótulo perderia o sentido justamente
+    // no caso limpo.
+    composition.valuation =
+      labels.size === 0
+        ? SnapshotValuation.COST
+        : labels.size === 1
+          ? [...labels][0]
+          : SnapshotValuation.MISTA;
+
+    return composition;
+  }
+
+  /**
+   * A frase do que o ponto NÃO responde, montada do que de fato entrou
+   * nele.
+   *
+   * Era constante de `BASIS_LABELS`, e a constante mentia por omissão: um
+   * ponto MARKET com metade das posições a custo dizia a mesma coisa que
+   * um inteiramente cotado. O rótulo viaja com o dado justamente para não
+   * precisar ser inferido — e um rótulo que não muda quando o dado muda
+   * não está viajando com nada.
+   */
+  private doesNotAnswerFor(
+    basis: PatrimonyBasis,
+    composition: SnapshotComposition,
+  ): string {
+    if (basis === PatrimonyBasis.COST) {
+      return BASIS_LABELS[basis].doesNotAnswer;
+    }
+
+    const parts = [BASIS_LABELS[basis].doesNotAnswer];
+
+    if (composition.positionsAtCost > 0) {
+      parts.push(
+        `${composition.positionsAtCost} posição(ões) sem cotação entrou(aram) ` +
+          'pelo CUSTO, então esta parte do total não é preço de mercado',
+      );
+    }
+    if (composition.priceAsOf) {
+      parts.push(
+        `o preço mais antigo usado é de ${composition.priceAsOf}, que pode ` +
+          'não ser o do fechamento do mês',
+      );
+    }
+
+    return parts.join('; ') + '.';
   }
 
   /**

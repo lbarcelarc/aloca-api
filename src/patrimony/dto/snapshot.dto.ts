@@ -6,7 +6,10 @@ import {
   MONEY_SCALE,
   ResponseScale,
 } from '../../common/serialization/response-scale.decorator';
-import { PatrimonyBasis } from '../entities/patrimony-snapshot.entity';
+import {
+  PatrimonyBasis,
+  SnapshotValuation,
+} from '../entities/patrimony-snapshot.entity';
 
 const MONTH_REGEX = /^\d{4}-\d{2}(-\d{2})?$/;
 
@@ -58,6 +61,62 @@ export class SnapshotClassValue {
   @ApiProperty({ example: '15400.00' })
   @ResponseScale(MONEY_SCALE)
   value: Decimal;
+
+  @ApiProperty({
+    enum: SnapshotValuation,
+    example: SnapshotValuation.MISTA,
+    description:
+      'Como ESTA classe foi valorizada. MISTA quando parte das posições ' +
+      'tem cotação e parte entrou a custo — o caso que um rótulo único no ' +
+      'total não consegue expressar.',
+  })
+  valuation: SnapshotValuation;
+
+  @ApiProperty({ example: 3, description: 'Posições que entraram a preço.' })
+  pricedPositions: number;
+
+  @ApiProperty({ example: 1, description: 'Posições que entraram a custo.' })
+  positionsAtCost: number;
+}
+
+/**
+ * DE QUE O TOTAL É FEITO, viajando no payload.
+ *
+ * Mesmo padrão do `answers`, e pela mesma razão: o total a mercado NUNCA é
+ * só "a mercado". Renda fixa entra a modelo, e acao sem cotacao entra a
+ * custo. Isso nao e defeito a esconder — e o que o numero significa.
+ *
+ * A série era o único lugar do projeto que apresentava total de patrimônio
+ * SEM isto: o caminho vivo já declarava a composição, e o ponto gravado,
+ * que é justamente o que fica, não declarava.
+ */
+export class SnapshotComposition {
+  @ApiProperty({
+    enum: SnapshotValuation,
+    description:
+      'O rótulo do ponto inteiro. Classe ZERADA não conta: uma carteira só ' +
+      'de ações cotadas tem três linhas em zero, e deixá-las contar faria ' +
+      'todo ponto sair MISTA.',
+  })
+  valuation: SnapshotValuation;
+
+  @ApiProperty({ example: 3 })
+  pricedPositions: number;
+
+  @ApiProperty({ example: 1 })
+  positionsAtCost: number;
+
+  @ApiProperty({
+    example: '2026-09-14',
+    nullable: true,
+    description:
+      'De que data é o preço usado — a cotação mais VELHA, não a mais nova ' +
+      '(a mais nova diria que o número é fresco quando metade dele não é). ' +
+      'NÃO é a data de corte: capturar julho em 14 de setembro aplica o ' +
+      'preço de 14/09 à quantidade de 31/07. Nulo em COST, que não usa ' +
+      'preço, e nas linhas gravadas antes deste campo existir.',
+  })
+  priceAsOf: string | null;
 }
 
 /**
@@ -84,8 +143,12 @@ export class PatrimonySnapshotPoint {
 
   @ApiProperty({
     example:
-      'Quanto meu patrimônio rendeu — isso exige preço de mercado (basis MARKET), que o sistema ainda não tem',
-    description: 'A pergunta que este número NÃO responde.',
+      'Quanto eu aportei (para isso, a série a custo, basis COST) e nada antes do primeiro fechamento capturado: não há backfill de MARKET; 1 posição(ões) sem cotação entrou(aram) pelo CUSTO, então esta parte do total não é preço de mercado.',
+    description:
+      'A pergunta que este número NÃO responde. DERIVADA do ponto, não ' +
+      'constante: um ponto inteiramente cotado e um com metade a custo ' +
+      'diziam a mesma frase, e a segunda era falsa por omissão. Texto ' +
+      'para RENDERIZAR — nunca casar com regex.',
   })
   doesNotAnswer: string;
 
@@ -98,6 +161,9 @@ export class PatrimonySnapshotPoint {
 
   @ApiProperty({ type: [SnapshotClassValue] })
   byClass: SnapshotClassValue[];
+
+  @ApiProperty({ type: SnapshotComposition })
+  composition: SnapshotComposition;
 
   @ApiProperty({
     example: '2026-08-01T03:00:00.000Z',
@@ -158,4 +224,66 @@ export class BackfillResult {
 
   @ApiProperty({ type: [PatrimonySnapshotPoint] })
   snapshots: PatrimonySnapshotPoint[];
+}
+
+export class RemoveSnapshotParamsDto {
+  @ApiProperty({
+    example: '2026-07',
+    description: 'Mês de referência do ponto a remover (YYYY-MM).',
+  })
+  @Matches(MONTH_REGEX, { message: 'month deve ser YYYY-MM' })
+  month: string;
+}
+
+export class RemoveSnapshotQueryDto {
+  @ApiPropertyOptional({
+    enum: PatrimonyBasis,
+    default: PatrimonyBasis.COST,
+    description:
+      'Qual série remover. O default é COST porque remover COST é ' +
+      'reversível — o ledger reconstrói o ponto. Remover MARKET exige ' +
+      'nomear a base, porque na maior parte dos casos é PERDA DEFINITIVA: ' +
+      'o preço daquele fechamento não é recuperável.',
+  })
+  @IsOptional()
+  @IsEnum(PatrimonyBasis)
+  basis?: PatrimonyBasis;
+}
+
+/**
+ * O que foi removido, e se dá para ter de volta.
+ *
+ * O ponto removido SAI NA RESPOSTA em vez de a rota responder 204 vazio, e
+ * a razão é a mesma que torna esta rota necessária: para MARKET, esta
+ * resposta é o ÚNICO registro que vai sobrar do número apagado. Um 204
+ * levaria embora um valor irreproduzível sem deixar rastro nenhum, nem
+ * para conferir se o mês certo foi apagado.
+ */
+export class RemoveSnapshotResult {
+  @ApiProperty({
+    type: PatrimonySnapshotPoint,
+    description: 'O ponto como ele estava antes de ser removido.',
+  })
+  removed: PatrimonySnapshotPoint;
+
+  @ApiProperty({ example: 4, description: 'Linhas apagadas (uma por classe).' })
+  rowsRemoved: number;
+
+  @ApiProperty({
+    example: false,
+    description:
+      'Se este ponto pode ser gerado de novo. COST sempre pode (é função ' +
+      'do ledger); MARKET só quando o mês é o que acabou de fechar.',
+  })
+  recapturable: boolean;
+
+  @ApiProperty({
+    example:
+      'Este ponto não pode ser recapturado: a série a mercado só é capturável no mês que acabou de fechar, porque o sistema conhece apenas o preço de hoje.',
+    description:
+      'A consequência da remoção, escrita por extenso. Viaja no payload ' +
+      'pela mesma razão que `answers`: a tela não pode ter que inferir se ' +
+      'o usuário acabou de perder um número para sempre.',
+  })
+  consequence: string;
 }

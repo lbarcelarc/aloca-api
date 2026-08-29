@@ -2,7 +2,10 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 
 import Decimal from 'decimal.js';
-import { PatrimonySnapshotService } from './patrimony-snapshot.service';
+import {
+  BASIS_LABELS,
+  PatrimonySnapshotService,
+} from './patrimony-snapshot.service';
 import {
   PatrimonyBasis,
   PatrimonySnapshot,
@@ -10,12 +13,18 @@ import {
 import { PatrimonyService } from './patrimony.service';
 import { FindOperator } from 'typeorm';
 import { AssetClass } from '../assets/entities/asset.entity';
+import { SnapshotValuation } from './entities/patrimony-snapshot.entity';
 
 const AGOSTO = new Date('2026-08-23T12:00:00.000Z');
 
 describe('PatrimonySnapshotService', () => {
   let service: PatrimonySnapshotService;
-  let repo: { find: jest.Mock; create: jest.Mock; save: jest.Mock };
+  let repo: {
+    find: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+    remove: jest.Mock;
+  };
   let patrimony: {
     getCostCompositionAt: jest.Mock;
     getMarketCompositionAt: jest.Mock;
@@ -24,11 +33,37 @@ describe('PatrimonySnapshotService', () => {
 
   const userId = 1047;
 
-  const composition = (acao: string, rendaFixa = '0') => ({
-    [AssetClass.ACAO]: new Decimal(acao),
-    [AssetClass.BDR]: new Decimal(0),
-    [AssetClass.CRIPTO]: new Decimal(0),
-    [AssetClass.RENDA_FIXA]: new Decimal(rendaFixa),
+  /** Uma classe do retorno de composição, com os contadores. */
+  const klass = (
+    value: string,
+    valuation = SnapshotValuation.COST,
+    priced = 0,
+    atCost = 0,
+  ) => ({
+    value: new Decimal(value),
+    valuation,
+    pricedPositions: priced,
+    positionsAtCost: atCost,
+  });
+
+  const composition = (
+    acao: string,
+    rendaFixa = '0',
+    extra: Partial<{
+      acaoClass: ReturnType<typeof klass>;
+      rendaFixaClass: ReturnType<typeof klass>;
+      oldestPriceAsOf: string | null;
+    }> = {},
+  ) => ({
+    byClass: {
+      [AssetClass.ACAO]:
+        extra.acaoClass ?? klass(acao, SnapshotValuation.COST, 0, 1),
+      [AssetClass.BDR]: klass('0'),
+      [AssetClass.CRIPTO]: klass('0'),
+      [AssetClass.RENDA_FIXA]:
+        extra.rendaFixaClass ?? klass(rendaFixa, SnapshotValuation.COST, 0, 0),
+    },
+    oldestPriceAsOf: extra.oldestPriceAsOf ?? null,
   });
 
   beforeEach(async () => {
@@ -36,6 +71,7 @@ describe('PatrimonySnapshotService', () => {
       find: jest.fn().mockResolvedValue([]),
       create: jest.fn((data: unknown) => data),
       save: jest.fn((rows: unknown) => Promise.resolve(rows)),
+      remove: jest.fn((rows: unknown) => Promise.resolve(rows)),
     };
     patrimony = {
       getCostCompositionAt: jest.fn().mockResolvedValue(composition('1000')),
@@ -371,6 +407,318 @@ describe('PatrimonySnapshotService', () => {
       await expect(
         service.ledgerChangeWarning(1047, '2026-03-01'),
       ).resolves.toBeUndefined();
+    });
+  });
+
+  /**
+   * O 409 de MARKET manda "apague a linha antes de capturar de novo", e
+   * até esta rota existir não havia como apagar linha nenhuma — texto de
+   * usuário prescrevendo ação impossível. Um ponto MARKET errado era
+   * permanente.
+   */
+  describe('remove', () => {
+    const linhas = (mes: string, basis: PatrimonyBasis, acao: string) =>
+      [
+        { assetClass: AssetClass.ACAO, value: new Decimal(acao) },
+        { assetClass: AssetClass.BDR, value: new Decimal(0) },
+        { assetClass: AssetClass.CRIPTO, value: new Decimal(0) },
+        { assetClass: AssetClass.RENDA_FIXA, value: new Decimal('500') },
+      ].map((row) => ({
+        ...row,
+        userId,
+        basis,
+        referenceMonth: mes,
+        capturedAt: AGOSTO,
+      }));
+
+    it('devolve o ponto removido — para MARKET é o único registro que resta', async () => {
+      repo.find.mockResolvedValue(
+        linhas('2026-07-01', PatrimonyBasis.MARKET, '1300'),
+      );
+
+      const result = await service.remove(
+        userId,
+        '2026-07',
+        PatrimonyBasis.MARKET,
+        AGOSTO,
+      );
+
+      // 1300 de ação + 500 de renda fixa. Se a resposta fosse 204, este
+      // número sumiria sem deixar rastro nenhum, e ele é irreproduzível.
+      expect(result.removed.total.toString()).toBe('1800');
+      expect(result.removed.referenceMonth).toBe('2026-07-01');
+      expect(result.removed.basis).toBe(PatrimonyBasis.MARKET);
+      expect(result.rowsRemoved).toBe(4);
+    });
+
+    it('apaga pela entity carregada, nunca por critério', async () => {
+      const rows = linhas('2026-07-01', PatrimonyBasis.COST, '1000');
+      repo.find.mockResolvedValue(rows);
+
+      await service.remove(userId, '2026-07', PatrimonyBasis.COST, AGOSTO);
+
+      // `delete({ id })` por critério não passa pelos hooks de entidade do
+      // TypeORM — é a convenção da casa, e ela já esteve furada em dois
+      // services.
+      expect(repo.remove).toHaveBeenCalledWith(rows);
+    });
+
+    it('filtra por userId e basis, e normaliza YYYY-MM para o primeiro dia', async () => {
+      repo.find.mockResolvedValue(
+        linhas('2026-07-01', PatrimonyBasis.MARKET, '1300'),
+      );
+
+      await service.remove(userId, '2026-07', PatrimonyBasis.MARKET, AGOSTO);
+
+      expect(repo.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            userId,
+            referenceMonth: '2026-07-01',
+            basis: PatrimonyBasis.MARKET,
+          },
+        }),
+      );
+    });
+
+    it('404 quando não há ponto, em vez de 204 idempotente', async () => {
+      repo.find.mockResolvedValue([]);
+
+      // "Pronto, removido" sobre um mês que nunca teve linha deixaria o
+      // ponto errado no lugar com quem pediu achando que resolveu.
+      await expect(
+        service.remove(userId, '2026-07', PatrimonyBasis.MARKET, AGOSTO),
+      ).rejects.toThrow(/Não há snapshot MARKET de 2026-07/);
+      expect(repo.remove).not.toHaveBeenCalled();
+    });
+
+    it('COST é sempre recapturável: é função do ledger', async () => {
+      repo.find.mockResolvedValue(
+        linhas('2025-02-01', PatrimonyBasis.COST, '1000'),
+      );
+
+      const result = await service.remove(
+        userId,
+        '2025-02',
+        PatrimonyBasis.COST,
+        AGOSTO,
+      );
+
+      expect(result.recapturable).toBe(true);
+      expect(result.consequence).toMatch(/reconstruível/);
+    });
+
+    it('MARKET do mês recém-fechado ainda é recapturável', async () => {
+      repo.find.mockResolvedValue(
+        linhas('2026-07-01', PatrimonyBasis.MARKET, '1300'),
+      );
+
+      const result = await service.remove(
+        userId,
+        '2026-07',
+        PatrimonyBasis.MARKET,
+        AGOSTO,
+      );
+
+      expect(result.recapturable).toBe(true);
+    });
+
+    it('MARKET de mês antigo é PERDA DEFINITIVA, e a resposta diz', async () => {
+      repo.find.mockResolvedValue(
+        linhas('2026-05-01', PatrimonyBasis.MARKET, '1300'),
+      );
+
+      const result = await service.remove(
+        userId,
+        '2026-05',
+        PatrimonyBasis.MARKET,
+        AGOSTO,
+      );
+
+      // Não recusa — quem pede já sabe que o número está errado. Mas a
+      // consequência não pode ficar implícita.
+      expect(result.recapturable).toBe(false);
+      expect(result.consequence).toMatch(/NÃO pode ser recapturado/);
+      expect(repo.remove).toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * (a) e (c): a linha gravada precisa dizer DE QUE o número é feito e de
+   * QUE DATA é o preço. Sem isso a série era o único lugar do projeto que
+   * apresentava total de patrimônio sem a composição junto.
+   */
+  describe('composição e procedência do ponto', () => {
+    const marketComposition = (
+      priced: number,
+      atCost: number,
+      oldest: string | null = '2026-09-14',
+    ) =>
+      composition('1300', '500', {
+        acaoClass: klass('1300', SnapshotValuation.MISTA, priced, atCost),
+        rendaFixaClass: klass('500', SnapshotValuation.MODEL, 1, 0),
+        oldestPriceAsOf: oldest,
+      });
+
+    it('grava valuation, contadores e priceAsOf na linha', async () => {
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        marketComposition(3, 1),
+      );
+
+      await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      const saved = repo.save.mock.calls as Record<string, unknown>[][][];
+      const acao = saved[0][0].find(
+        (row) => row.assetClass === AssetClass.ACAO,
+      )!;
+      expect(acao).toMatchObject({
+        valuation: SnapshotValuation.MISTA,
+        pricedPositions: 3,
+        positionsAtCost: 1,
+        priceAsOf: '2026-09-14',
+      });
+    });
+
+    it('o ponto soma os contadores das classes', async () => {
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        marketComposition(3, 1),
+      );
+
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      // 3 cotadas de ação + 1 aplicação a modelo; 1 posição a custo.
+      expect(result.snapshot.composition).toMatchObject({
+        pricedPositions: 4,
+        positionsAtCost: 1,
+        priceAsOf: '2026-09-14',
+      });
+    });
+
+    it('classe ZERADA não empurra o ponto para MISTA', async () => {
+      // Carteira só de ações cotadas: BDR, CRIPTO e RENDA_FIXA são linhas
+      // com 0 marcadas COST. Se elas contassem, TODO ponto sairia MISTA e
+      // o rótulo perderia o sentido justamente no caso limpo.
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        composition('1300', '0', {
+          acaoClass: klass('1300', SnapshotValuation.MARKET, 2, 0),
+          rendaFixaClass: klass('0'),
+          oldestPriceAsOf: '2026-09-14',
+        }),
+      );
+
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      expect(result.snapshot.composition.valuation).toBe(
+        SnapshotValuation.MARKET,
+      );
+    });
+
+    it('classes com valorizações diferentes fazem o ponto MISTA', async () => {
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        marketComposition(3, 1),
+      );
+
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      expect(result.snapshot.composition.valuation).toBe(
+        SnapshotValuation.MISTA,
+      );
+    });
+
+    it('priceAsOf do ponto é a data mais VELHA entre as linhas', async () => {
+      repo.find.mockResolvedValue([]);
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        marketComposition(2, 0, '2026-08-03'),
+      );
+      await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      const calls = repo.save.mock.calls[0] as { priceAsOf: string }[][];
+      const rows = calls[0];
+      // A mais nova diria que o número é fresco quando metade dele não é.
+      expect(new Set(rows.map((r) => r.priceAsOf))).toEqual(
+        new Set(['2026-08-03']),
+      );
+    });
+  });
+
+  /**
+   * A constante MENTIA POR OMISSÃO: um ponto MARKET com metade das
+   * posições a custo dizia exatamente a mesma frase que um inteiramente
+   * cotado. Rótulo que não muda quando o dado muda não está viajando com
+   * o dado.
+   */
+  describe('doesNotAnswer derivado do ponto', () => {
+    it('nomeia as posições que entraram a custo', async () => {
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        composition('1300', '0', {
+          acaoClass: klass('1300', SnapshotValuation.MISTA, 3, 2),
+          rendaFixaClass: klass('0'),
+          oldestPriceAsOf: '2026-09-14',
+        }),
+      );
+
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      expect(result.snapshot.doesNotAnswer).toMatch(
+        /2 posição\(ões\) sem cotação/,
+      );
+      expect(result.snapshot.doesNotAnswer).toMatch(/2026-09-14/);
+    });
+
+    it('ponto inteiramente cotado NÃO fala em custo', async () => {
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        composition('1300', '0', {
+          acaoClass: klass('1300', SnapshotValuation.MARKET, 3, 0),
+          rendaFixaClass: klass('0'),
+          oldestPriceAsOf: '2026-09-14',
+        }),
+      );
+
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      // É este par de testes que prova que a frase é DERIVADA: se ela
+      // fosse constante, os dois casos diriam a mesma coisa.
+      expect(result.snapshot.doesNotAnswer).not.toMatch(/sem cotação/);
+    });
+
+    it('COST segue com a frase constante — em COST tudo é COST', async () => {
+      const result = await service.capture(
+        userId,
+        { month: '2026-07' },
+        AGOSTO,
+      );
+
+      expect(result.snapshot.doesNotAnswer).toBe(
+        BASIS_LABELS[PatrimonyBasis.COST].doesNotAnswer,
+      );
     });
   });
 });

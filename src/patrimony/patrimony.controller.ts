@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  Param,
   HttpCode,
   HttpStatus,
   Post,
@@ -25,6 +27,9 @@ import {
   CaptureSnapshotResult,
   FindSnapshotsQueryDto,
   PatrimonySnapshotPoint,
+  RemoveSnapshotParamsDto,
+  RemoveSnapshotQueryDto,
+  RemoveSnapshotResult,
 } from './dto/snapshot.dto';
 
 @ApiTags('patrimony')
@@ -83,5 +88,31 @@ export class PatrimonyController {
     @Query() query: FindSnapshotsQueryDto,
   ) {
     return this.snapshots.findSeries(user.userId, query);
+  }
+
+  /**
+   * A rota que faltava para o 409 de MARKET fazer sentido: ele manda
+   * apagar a linha, e até aqui não havia como apagar linha nenhuma.
+   */
+  @Delete(':month')
+  @ApiOperation({
+    summary: 'Remove o ponto de um mês de uma série',
+    description:
+      'Existe porque um ponto MARKET gravado errado era PERMANENTE: a série a mercado é imutável para não trocar histórico pela foto de hoje, e sem remoção o número errado ficava para sempre. Um ponto errado é pior que ponto nenhum — série mais curta é honesta, número errado não. ' +
+      'O default é basis COST, que é reversível (o ledger reconstrói); remover MARKET exige nomear a base, porque fora do mês recém-fechado é perda definitiva. ' +
+      'A resposta devolve o ponto removido: para MARKET, ela é o único registro que resta do número apagado.',
+  })
+  @ApiOkResponse({ type: RemoveSnapshotResult })
+  @ApiResponse({
+    status: 404,
+    description:
+      'Não há ponto para esse mês nessa base — quase sempre mês ou basis trocados.',
+  })
+  removeSnapshot(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param() params: RemoveSnapshotParamsDto,
+    @Query() query: RemoveSnapshotQueryDto,
+  ) {
+    return this.snapshots.remove(user.userId, params.month, query.basis);
   }
 }

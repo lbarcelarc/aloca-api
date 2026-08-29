@@ -20,7 +20,10 @@ import { PortfolioService } from '../portfolio/portfolio.service';
 import { Operation } from '../operations/entities/operation.entity';
 import { Asset } from '../assets/entities/asset.entity';
 import { calculatePosition } from '../operations/utils/position-calculator.util';
-import { PatrimonyBasis } from './entities/patrimony-snapshot.entity';
+import {
+  PatrimonyBasis,
+  SnapshotValuation,
+} from './entities/patrimony-snapshot.entity';
 import { PositionValuation } from '../portfolio/portfolio.service';
 import {
   MONEY_SCALE,
@@ -28,6 +31,61 @@ import {
 } from '../common/serialization/response-scale.decorator';
 
 export type CompositionAtDate = Record<AssetClass, Decimal>;
+
+/** Uma classe do snapshot: o valor E de que ele é feito. */
+export interface ClassComposition {
+  value: Decimal;
+  valuation: SnapshotValuation;
+  /** Posições/aplicações valorizadas a preço (ou a modelo, na renda fixa). */
+  pricedPositions: number;
+  /** Posições/aplicações que caíram a custo/principal por falta de preço ou série. */
+  positionsAtCost: number;
+}
+
+/**
+ * Composição com DATA DE CORTE, por classe, mais a idade do preço.
+ *
+ * Substitui o `Record<AssetClass, Decimal>` que ia para o snapshot. O valor
+ * sozinho não bastava: a linha gravada precisava dizer de que ele é feito,
+ * senão a série era o único lugar do projeto que mostra total de patrimônio
+ * sem a composição junto.
+ */
+export interface DatedComposition {
+  byClass: Record<AssetClass, ClassComposition>;
+  /**
+   * A cotação mais VELHA usada. A mais nova diria que o número é fresco
+   * quando metade dele não é — mesma escolha do `oldestPriceAsOf` do total.
+   */
+  oldestPriceAsOf: string | null;
+}
+
+/** Classe sem posição nenhuma: zero, e os contadores dizem que não há o que valorizar. */
+function emptyClass(): ClassComposition {
+  return {
+    value: new Decimal(0),
+    valuation: SnapshotValuation.COST,
+    pricedPositions: 0,
+    positionsAtCost: 0,
+  };
+}
+
+/**
+ * O rótulo da classe a partir do que de fato entrou nela.
+ *
+ * `MISTA` não é caso de borda: basta um papel sem cotação. Classe vazia
+ * fica no default — o valor é zero e os dois contadores em zero dizem que
+ * não havia o que valorizar.
+ */
+function labelFor(
+  priced: number,
+  atCost: number,
+  pricedLabel: SnapshotValuation,
+): SnapshotValuation {
+  if (priced > 0 && atCost > 0) return SnapshotValuation.MISTA;
+  if (priced > 0) return pricedLabel;
+  if (atCost > 0) return SnapshotValuation.COST;
+  return SnapshotValuation.COST;
+}
 
 /** Total a mercado-modelo da renda fixa, com o aviso de cobertura junto. */
 export interface FixedIncomeValuation {
@@ -137,12 +195,12 @@ export class PatrimonyService {
   async getCostCompositionAt(
     userId: number,
     date: string,
-  ): Promise<CompositionAtDate> {
-    const composition = {
-      [AssetClass.ACAO]: new Decimal(0),
-      [AssetClass.BDR]: new Decimal(0),
-      [AssetClass.CRIPTO]: new Decimal(0),
-      [AssetClass.RENDA_FIXA]: new Decimal(0),
+  ): Promise<DatedComposition> {
+    const byClass: Record<AssetClass, ClassComposition> = {
+      [AssetClass.ACAO]: emptyClass(),
+      [AssetClass.BDR]: emptyClass(),
+      [AssetClass.CRIPTO]: emptyClass(),
+      [AssetClass.RENDA_FIXA]: emptyClass(),
     };
 
     const [operations, assets, applications] = await Promise.all([
@@ -187,18 +245,28 @@ export class PatrimonyService {
       const assetClass = classByAsset.get(assetId);
       if (!assetClass) continue;
       const position = calculatePosition(ops);
-      composition[assetClass] = composition[assetClass].plus(
+      byClass[assetClass].value = byClass[assetClass].value.plus(
         position.totalCost,
       );
+      byClass[assetClass].positionsAtCost += 1;
     }
 
     for (const application of applications) {
-      composition[AssetClass.RENDA_FIXA] = composition[
-        AssetClass.RENDA_FIXA
-      ].plus(application.principal);
+      const rf = byClass[AssetClass.RENDA_FIXA];
+      rf.value = rf.value.plus(application.principal);
+      rf.positionsAtCost += 1;
     }
 
-    return composition;
+    // Em COST tudo é COST, INCLUSIVE a renda fixa: ela entra pelo
+    // principal, e principal é o que foi aportado. Não é MODEL — MODEL é
+    // juros compostos, que é rendimento e não aporte.
+    for (const entry of Object.values(byClass)) {
+      entry.valuation = SnapshotValuation.COST;
+    }
+
+    // Nenhum preço entrou nesta base, então não há data de preço a
+    // declarar. Nulo aqui é ausência real, não omissão.
+    return { byClass, oldestPriceAsOf: null };
   }
 
   /**
@@ -226,13 +294,14 @@ export class PatrimonyService {
   async getMarketCompositionAt(
     userId: number,
     date: string,
-  ): Promise<CompositionAtDate> {
-    const composition = {
-      [AssetClass.ACAO]: new Decimal(0),
-      [AssetClass.BDR]: new Decimal(0),
-      [AssetClass.CRIPTO]: new Decimal(0),
-      [AssetClass.RENDA_FIXA]: new Decimal(0),
+  ): Promise<DatedComposition> {
+    const byClass: Record<AssetClass, ClassComposition> = {
+      [AssetClass.ACAO]: emptyClass(),
+      [AssetClass.BDR]: emptyClass(),
+      [AssetClass.CRIPTO]: emptyClass(),
+      [AssetClass.RENDA_FIXA]: emptyClass(),
     };
+    let oldestPriceAsOf: string | null = null;
 
     const [operations, assets, applications] = await Promise.all([
       this.operations
@@ -267,32 +336,74 @@ export class PatrimonyService {
       if (!asset) continue;
       const position = calculatePosition(ops);
       const quote = quotes.get(asset.ticker.toUpperCase());
-      const value = quote
-        ? position.quantity.times(quote.price)
-        : position.totalCost;
-      composition[asset.class] = composition[asset.class].plus(value);
+      const entry = byClass[asset.class];
+
+      if (quote) {
+        entry.value = entry.value.plus(position.quantity.times(quote.price));
+        entry.pricedPositions += 1;
+        // A MAIS VELHA, não a mais nova: a mais nova diria que o número é
+        // fresco quando metade dele não é.
+        const quotedOn = quote.quotedAt.toISOString().slice(0, 10);
+        if (!oldestPriceAsOf || quotedOn < oldestPriceAsOf) {
+          oldestPriceAsOf = quotedOn;
+        }
+      } else {
+        // Preço ausente NUNCA vira zero e NUNCA some com a linha: a
+        // posição é fato do ledger. Entra a custo, e o contador é o que
+        // faz a classe sair como MISTA em vez de passar por cotada.
+        entry.value = entry.value.plus(position.totalCost);
+        entry.positionsAtCost += 1;
+      }
     }
 
     // Renda fixa a MODELO na data do corte: reproduzível, ao contrário do
     // preço de ação. Aplicação em RESOLVED usa a taxa contratada; a
     // indexada precisa da série, e sem ela cai no principal.
     const specs = await this.resolveYields(applications, date);
+    const rf = byClass[AssetClass.RENDA_FIXA];
     applications.forEach((app, index) => {
       const spec = specs[index];
-      const value = spec
-        ? calculateRedemption({
+      if (spec) {
+        rf.value = rf.value.plus(
+          calculateRedemption({
             paperType: app.paperType,
             principal: app.principal,
             applicationDate: app.applicationDate,
             redemptionDate: date,
             yieldSpec: spec,
-          }).grossValue
-        : app.principal;
-      composition[AssetClass.RENDA_FIXA] =
-        composition[AssetClass.RENDA_FIXA].plus(value);
+          }).grossValue,
+        );
+        rf.pricedPositions += 1;
+      } else {
+        // Indexada sem série cai no PRINCIPAL — que é custo, não modelo.
+        // Contar como MODEL faria a classe passar por apurada, e o
+        // rendimento que falta sumiria sem nada acusando.
+        rf.value = rf.value.plus(app.principal);
+        rf.positionsAtCost += 1;
+      }
     });
 
-    return composition;
+    for (const assetClass of [
+      AssetClass.ACAO,
+      AssetClass.BDR,
+      AssetClass.CRIPTO,
+    ]) {
+      const entry = byClass[assetClass];
+      entry.valuation = labelFor(
+        entry.pricedPositions,
+        entry.positionsAtCost,
+        SnapshotValuation.MARKET,
+      );
+    }
+    // Renda fixa nunca é MARKET: não há preço de mercado para ela, e
+    // marcação a mercado de prefixado é curva de juros, projeto próprio.
+    rf.valuation = labelFor(
+      rf.pricedPositions,
+      rf.positionsAtCost,
+      SnapshotValuation.MODEL,
+    );
+
+    return { byClass, oldestPriceAsOf };
   }
 
   /** Data da primeira movimentação do usuário, ou null se não houver. */

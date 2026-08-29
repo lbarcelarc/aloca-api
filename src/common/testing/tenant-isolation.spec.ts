@@ -229,6 +229,19 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
     );
     owned.importBatch = batch[0].id;
 
+    // Snapshot semeado DIRETO no banco, como o lote de importação: gerar
+    // um ponto pela rota exigiria movimentação num mês já fechado, e o que
+    // se testa aqui é a remoção, não a captura. As quatro classes, porque
+    // é assim que a linha nasce.
+    await dataSource.query(
+      `INSERT INTO patrimony_snapshots ("userId", "referenceMonth", basis, "assetClass", value, "capturedAt")
+       SELECT id, DATE '2026-06-01', 'COST'::patrimony_snapshots_basis_enum,
+              c::patrimony_snapshots_assetclass_enum, '100.00', now()
+       FROM users, unnest(ARRAY['ACAO','BDR','CRIPTO','RENDA_FIXA']) AS c
+       WHERE email = $1`,
+      [ownerEmail],
+    );
+
     const application = await post('/fixed-income/applications', {
       custodianId: owned.custodian,
       paperType: 'CDB',
@@ -386,6 +399,14 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
       path: '/imports/{importBatch}',
       destructive: true,
     },
+    // O intruso pedindo o mesmo mês recebe 404 porque não tem ponto
+    // nenhum — e o dono removendo em seguida é o que prova que a linha
+    // dele SOBREVIVEU à tentativa do intruso.
+    {
+      method: 'delete',
+      path: '/patrimony/snapshots/2026-06',
+      destructive: true,
+    },
   ];
 
   const call = (route: RouteCase, token: string) => {
@@ -484,7 +505,36 @@ function canonicalRoute(route: string): string {
   return `${method} ${canonical(path)}`;
 }
 
-/** Varre os controllers e devolve "MÉTODO /caminho" de toda rota com parâmetro de id. */
+/**
+ * Rotas com parâmetro cuja isolação NÃO se prova com a forma deste
+ * arquivo, e que por isso ficam de fora da tabela — nomeadas uma a uma,
+ * nunca por padrão de nome.
+ *
+ * `/tax/assessments/:year` e `/tax/assessments/:year/:month` não carregam
+ * id de recurso: o intruso que pede 2026 recebe A APURAÇÃO DELE, vazia.
+ * Não existe "recurso alheio a alcançar", então exigir 404 afirmaria a
+ * coisa errada — o correto ali é exigir CORPO VAZIO, que é outro teste.
+ * Ficam registradas aqui para que a ausência seja decisão visível, e não
+ * o silêncio de que este arquivo existe para sair.
+ */
+const NAO_COBERTAS_POR_OUTRA_FORMA = new Set([
+  'GET /tax/assessments/:param',
+  'GET /tax/assessments/:param/:param',
+]);
+
+/**
+ * Varre os controllers e devolve "MÉTODO /caminho" de toda rota COM
+ * PARÂMETRO — qualquer parâmetro, não uma lista de nomes conhecidos.
+ *
+ * Era `:(id|assetId|custodianId)`, e a lista de nomes é o próprio ponto
+ * cego: rota nova com parâmetro de nome novo nascia invisível para o
+ * meta-teste, que é exatamente o estado que ele existe para impedir.
+ * Custou `DELETE /patrimony/snapshots/:month` e as duas de `:year` do
+ * tax, encontradas só ao acrescentar a primeira delas.
+ *
+ * Agora qualquer parâmetro conta, e o que não entra na tabela precisa
+ * estar em `NAO_COBERTAS_POR_OUTRA_FORMA` com a razão escrita.
+ */
 function declaredResourceRoutes(): string[] {
   const routes: string[] = [];
 
@@ -498,8 +548,10 @@ function declaredResourceRoutes(): string[] {
       /@(Get|Post|Patch|Delete|Put)\('([^']*)'\)/g,
     )) {
       const [, method, path] = match;
-      if (!/:(id|assetId|custodianId)\b/.test(path)) continue;
-      routes.push(`${method.toUpperCase()} /${prefix}/${path}`);
+      if (!/:\w/.test(path)) continue;
+      const route = `${method.toUpperCase()} /${prefix}/${path}`;
+      if (NAO_COBERTAS_POR_OUTRA_FORMA.has(canonicalRoute(route))) continue;
+      routes.push(route);
     }
   }
 
