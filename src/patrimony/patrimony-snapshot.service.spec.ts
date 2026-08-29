@@ -13,7 +13,10 @@ import {
 import { PatrimonyService } from './patrimony.service';
 import { FindOperator } from 'typeorm';
 import { AssetClass } from '../assets/entities/asset.entity';
-import { SnapshotValuation } from './entities/patrimony-snapshot.entity';
+import {
+  SnapshotPriceSource,
+  SnapshotValuation,
+} from './entities/patrimony-snapshot.entity';
 
 const AGOSTO = new Date('2026-08-23T12:00:00.000Z');
 
@@ -581,6 +584,40 @@ describe('PatrimonySnapshotService', () => {
         positionsAtCost: 1,
         priceAsOf: '2026-09-14',
       });
+    });
+
+    it('a linha MARKET declara a procedência CAPTURE; a COST vai sem nenhuma', async () => {
+      // Este caminho é a captura a preço corrente, e continua sendo. A
+      // reconstrução a partir da série histórica é outro caminho, e sem a
+      // procedência gravada não há como distinguir um ponto do outro
+      // depois — que é o que torna a regra de regravação aplicável.
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        marketComposition(3, 1),
+      );
+      await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      const mercado = repo.save.mock.calls as Record<string, unknown>[][][];
+      for (const row of mercado[0][0]) {
+        expect(row.priceSource).toBe(SnapshotPriceSource.CAPTURE);
+      }
+
+      repo.save.mockClear();
+      await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.COST },
+        AGOSTO,
+      );
+
+      const custo = repo.save.mock.calls as Record<string, unknown>[][][];
+      for (const row of custo[0][0]) {
+        // COST não tem preço nenhum, e alegar fonte de preço seria estado
+        // sem significado. O CHECK do banco recusa os dois sentidos.
+        expect(row.priceSource).toBeNull();
+      }
     });
 
     it('o ponto soma os contadores das classes', async () => {

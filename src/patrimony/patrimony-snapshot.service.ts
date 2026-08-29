@@ -10,6 +10,7 @@ import Decimal from 'decimal.js';
 import { AssetClass } from '../assets/entities/asset.entity';
 import {
   PatrimonyBasis,
+  SnapshotPriceSource,
   PatrimonySnapshot,
   SnapshotValuation,
 } from './entities/patrimony-snapshot.entity';
@@ -310,6 +311,12 @@ export class PatrimonySnapshotService {
       new Decimal(0),
     );
 
+    // Este caminho é a CAPTURA a preço corrente, e continua sendo — a
+    // reconstrução a partir da série histórica é outro caminho, e a linha
+    // precisa dizer qual dos dois a escreveu. Ver `SnapshotPriceSource`.
+    const priceSource =
+      basis === PatrimonyBasis.MARKET ? SnapshotPriceSource.CAPTURE : null;
+
     const rows = ALL_CLASSES.map((assetClass) => {
       const entry = composition.byClass[assetClass];
       const found = existing.find((row) => row.assetClass === assetClass);
@@ -319,6 +326,7 @@ export class PatrimonySnapshotService {
         found.pricedPositions = entry.pricedPositions;
         found.positionsAtCost = entry.positionsAtCost;
         found.priceAsOf = composition.oldestPriceAsOf;
+        found.priceSource = priceSource;
         found.capturedAt = now;
         return found;
       }
@@ -332,6 +340,7 @@ export class PatrimonySnapshotService {
         pricedPositions: entry.pricedPositions,
         positionsAtCost: entry.positionsAtCost,
         priceAsOf: composition.oldestPriceAsOf,
+        priceSource,
         capturedAt: now,
       });
     });

@@ -1,4 +1,8 @@
-import { QuoteProviderClient, parseQuote } from './quote-provider.client';
+import {
+  QuoteProviderClient,
+  parseDailyCloses,
+  parseQuote,
+} from './quote-provider.client';
 
 const META = (over: Record<string, unknown> = {}) => ({
   chart: {
@@ -107,5 +111,148 @@ describe('QuoteProviderClient', () => {
       });
 
     await expect(c.fetchQuote('PETR4')).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+/**
+ * Recorte do payload REAL do provedor para WEGE3 (medido em 29/08/2026,
+ * `period1=1618963200&period2=1620518400&events=split`), com os pregões
+ * em volta do desdobramento 2:1 de 28/04/2021. Os fechamentos são os que
+ * vieram — já ajustados, que é o fato que o parse precisa preservar.
+ */
+const SERIE = (over: Record<string, unknown> = {}) => ({
+  chart: {
+    result: [
+      {
+        meta: {
+          symbol: 'WEGE3.SA',
+          currency: 'BRL',
+          gmtoffset: -10800,
+          exchangeTimezoneName: 'America/Sao_Paulo',
+        },
+        timestamp: [1619528400, 1619614800, 1619701200],
+        events: {
+          splits: {
+            '1619614800': {
+              date: 1619614800,
+              numerator: 2.0,
+              denominator: 1.0,
+              splitRatio: '2:1',
+            },
+          },
+        },
+        indicators: {
+          quote: [{ close: [37.0099983215332, 36.5, 35.4900016784668] }],
+        },
+        ...over,
+      },
+    ],
+  },
+});
+
+describe('parseDailyCloses', () => {
+  it('lê fechamento e data no fuso do PREGÃO', () => {
+    const serie = parseDailyCloses('WEGE3', SERIE());
+
+    expect(serie.currency).toBe('BRL');
+    expect(serie.closes.map((c) => c.date)).toEqual([
+      '2021-04-27',
+      '2021-04-28',
+      '2021-04-29',
+    ]);
+    expect(serie.closes[0].close.toFixed(2)).toBe('37.01');
+  });
+
+  it('LÊ `events.splits` do provedor, invertendo para a notação da B3', () => {
+    // O provedor DECLARA o evento. Não é inferido do degrau no preço —
+    // papel que caiu 50% num dia produziria o mesmo degrau, e a série
+    // deste fixture nem tem degrau, porque já vem ajustada.
+    const [split] = parseDailyCloses('WEGE3', SERIE()).splits;
+
+    expect(split).toEqual({
+      date: '2021-04-28',
+      // Yahoo publica `2:1` (ações que passo a ter); a B3 e o `Operation`
+      // escrevem `1:2`. Inverter aqui é o que impede desdobramento virar
+      // grupamento no consumidor.
+      from: 1,
+      to: 2,
+      label: '2:1',
+    });
+  });
+
+  it('papel sem evento no período vem com lista vazia, não com erro', () => {
+    const serie = parseDailyCloses('PETR4', SERIE({ events: {} }));
+    expect(serie.splits).toEqual([]);
+  });
+
+  it('OMITE o dia sem fechamento, sem repetir, zerar ou tirar média', () => {
+    const comBuraco = SERIE({
+      indicators: { quote: [{ close: [37.0099983215332, null, 35.49] }] },
+    });
+    const serie = parseDailyCloses('WEGE3', comBuraco);
+
+    expect(serie.closes.map((c) => c.date)).toEqual([
+      '2021-04-27',
+      '2021-04-29',
+    ]);
+  });
+
+  it('RECUSA série que não veio em BRL', () => {
+    expect(() =>
+      parseDailyCloses('AAPL', SERIE({ meta: { currency: 'USD' } })),
+    ).toThrow(/não em BRL/);
+  });
+
+  it('estoura sem `gmtoffset` em vez de adotar -10800', () => {
+    // Adotar o deslocamento por conta própria acertaria hoje e erraria
+    // calado num horário de verão futuro — com o pregão caindo no MÊS
+    // errado, que é onde o fechamento de mês quebra.
+    expect(() =>
+      parseDailyCloses(
+        'WEGE3',
+        SERIE({ meta: { currency: 'BRL', gmtoffset: undefined } }),
+      ),
+    ).toThrow(/gmtoffset/);
+  });
+
+  it('estoura em arrays de tamanhos diferentes — são posicionais', () => {
+    expect(() =>
+      parseDailyCloses(
+        'WEGE3',
+        SERIE({ indicators: { quote: [{ close: [1, 2] }] } }),
+      ),
+    ).toThrow(/3 datas e 2 fechamentos/);
+  });
+
+  it('estoura em fechamento zero, negativo ou não numérico', () => {
+    expect(() =>
+      parseDailyCloses(
+        'WEGE3',
+        SERIE({ indicators: { quote: [{ close: [0, 1, 2] }] } }),
+      ),
+    ).toThrow(/fechamento inválido/);
+  });
+
+  it('estoura em série fora de ordem, em vez de reordenar em silêncio', () => {
+    expect(() =>
+      parseDailyCloses(
+        'WEGE3',
+        SERIE({ timestamp: [1619701200, 1619614800, 1619528400] }),
+      ),
+    ).toThrow(/fora de ordem/);
+  });
+
+  it('período sem pregão nenhum é série vazia, não erro', () => {
+    const vazio = SERIE({
+      timestamp: undefined,
+      indicators: undefined,
+      events: undefined,
+    });
+    delete (vazio.chart.result[0] as Record<string, unknown>).timestamp;
+    delete (vazio.chart.result[0] as Record<string, unknown>).indicators;
+
+    const serie = parseDailyCloses('WEGE3', vazio);
+    expect(serie.closes).toEqual([]);
+    expect(serie.splits).toEqual([]);
   });
 });

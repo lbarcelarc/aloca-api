@@ -27,7 +27,15 @@ import { DecimalTransformer } from '../../common/database/transformers/decimal.t
 export enum PatrimonyBasis {
   /** Custo de aquisição. Renda fixa entra pelo PRINCIPAL aplicado. */
   COST = 'COST',
-  /** Preço de mercado. Ainda impossível: não há cotação no sistema. */
+  /**
+   * Preço de mercado.
+   *
+   * Deixou de ser só CAPTURÁVEL em 29/08/2026, com a série histórica de
+   * fechamentos: o preço de uma data passada passou a ser obtível, e com
+   * ele o ponto de um mês antigo é RECONSTRUÍVEL. Quem diz de onde veio o
+   * preço de cada linha é `priceSource` — ver lá a assimetria de
+   * imutabilidade, que é o que essa mudança traz junto.
+   */
   MARKET = 'MARKET',
 }
 
@@ -56,6 +64,39 @@ export enum SnapshotValuation {
 }
 
 /**
+ * DE ONDE veio o preço da linha — e é o que decide se ela pode ser
+ * regravada.
+ *
+ * A série MARKET nasceu (bloco B da cotação) podendo usar só o preço de
+ * HOJE, e daí vinham três regras: só o mês recém-fechado, imutável, e
+ * backfill recusado. Com a série histórica de fechamentos, o preço de uma
+ * data passada passou a ser obtível, e as três perderam a base ao mesmo
+ * tempo — não por afrouxamento, mas porque a razão delas era a fonte, não
+ * o conceito.
+ *
+ * O que fica no lugar é uma assimetria, e ela precisa estar GRAVADA na
+ * linha para ser aplicável:
+ *
+ * - **`CAPTURE`** é o preço corrente do dia da captura aplicado à
+ *   quantidade do corte. É o que existia, e é o mais fraco dos dois:
+ *   capturar julho em 14/09 usa o preço de 14/09 (é o que `priceAsOf`
+ *   denuncia).
+ * - **`HISTORICAL_SERIES`** é o fechamento do próprio corte, do provedor.
+ *   Estritamente melhor, e REPRODUTÍVEL.
+ *
+ * Daí a regra: reconstruir PODE regravar (inclusive por cima de uma
+ * captura — é troca de número pior por número melhor, com a procedência
+ * dizendo o que aconteceu); capturar a preço de hoje NÃO regrava nada.
+ * O que continua recusado não é "regravar", é regravar com a foto errada.
+ */
+export enum SnapshotPriceSource {
+  /** Preço corrente do dia em que a linha foi escrita. */
+  CAPTURE = 'CAPTURE',
+  /** Fechamento histórico do próprio corte. Reprodutível. */
+  HISTORICAL_SERIES = 'HISTORICAL_SERIES',
+}
+
+/**
  * Foto do patrimônio no fechamento de um mês, por classe de ativo.
  *
  * O app inteiro mostra o estado de AGORA; a pergunta que se faz todo mês
@@ -79,6 +120,15 @@ export enum SnapshotValuation {
 @Check(
   'chk_patrimony_snapshot_valuation',
   `"valuation" IN ('MARKET', 'COST', 'MODEL', 'MISTA')`,
+)
+// A procedência do preço existe em MARKET e SÓ nela: linha COST não tem
+// preço nenhum, e deixar o campo livre nas duas pontas permitiria uma
+// linha COST alegando fonte de preço e uma MARKET sem dizer de onde veio —
+// que é exatamente o estado em que a regra de regravação não é aplicável.
+@Check(
+  'chk_patrimony_snapshot_price_source',
+  `("basis" = 'MARKET' AND "priceSource" IS NOT NULL) OR ` +
+    `("basis" = 'COST' AND "priceSource" IS NULL)`,
 )
 @Index(
   'uq_patrimony_snapshot',
@@ -151,6 +201,20 @@ export class PatrimonySnapshot {
    */
   @Column({ type: 'date', nullable: true })
   priceAsOf: string | null;
+
+  /**
+   * De ONDE veio o preço. Ver `SnapshotPriceSource`.
+   *
+   * Nulo em COST, obrigatório em MARKET — o CHECK
+   * `chk_patrimony_snapshot_price_source` garante os dois sentidos, em vez
+   * de deixar a convenção depender de quem escrever a próxima gravação.
+   *
+   * `varchar` com CHECK e não `enum` de Postgres, pela mesma razão do
+   * `valuation`: valor novo em enum existente não pode ser usado na mesma
+   * transação que o cria.
+   */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  priceSource: SnapshotPriceSource | null;
 
   /**
    * QUANDO a linha foi gravada — diferente do mês a que se refere, e a
