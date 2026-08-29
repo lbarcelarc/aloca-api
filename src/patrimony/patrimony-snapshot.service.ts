@@ -16,6 +16,10 @@ import {
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
 import {
+  PriceHistory,
+  PriceHistoryGap,
+} from '../market-data/price-history.service';
+import {
   BackfillResult,
   CaptureSnapshotDto,
   CaptureSnapshotResult,
@@ -49,15 +53,16 @@ export const BASIS_LABELS: Record<
     answers: 'Quanto eu aportei ao longo do tempo',
     doesNotAnswer:
       'Quanto meu patrimônio rendeu — isso exige preço de mercado (basis ' +
-      'MARKET), que só existe a partir do primeiro fechamento capturado',
+      'MARKET)',
   },
   [PatrimonyBasis.MARKET]: {
     answers:
       'Quanto meu patrimônio valia no fechamento do mês — ações a preço de ' +
       'mercado, renda fixa a modelo',
     doesNotAnswer:
-      'Quanto eu aportei (para isso, a série a custo, basis COST) e nada ' +
-      'antes do primeiro fechamento capturado: não há backfill de MARKET',
+      'Quanto eu aportei (para isso, a série a custo, basis COST). A série ' +
+      'a mercado é reconstruída do fechamento de cada mês, então ela ' +
+      'depende do provedor de preço ter o histórico daquele papel',
   },
 };
 
@@ -100,7 +105,6 @@ export class PatrimonySnapshotService {
     const basis = dto.basis ?? PatrimonyBasis.COST;
 
     const month = dto.month ? firstDayOf(dto.month) : previousMonthOf(now);
-    this.assertBasisAllowed(basis, month, now, 'capture');
     if (!isClosedMonth(month, now)) {
       throw new BadRequestException(
         `O mês ${month.slice(0, 7)} ainda não fechou. Snapshot de mês em ` +
@@ -109,7 +113,57 @@ export class PatrimonySnapshotService {
       );
     }
 
-    return this.captureMonth(userId, month, basis, now);
+    const history = await this.loadHistoryForMarket(userId, basis, now);
+    return this.captureMonth(userId, month, basis, now, history);
+  }
+
+  /**
+   * Baixa o histórico de preço e RECUSA antes de escrever qualquer linha,
+   * se o ledger estiver defasado de um evento corporativo.
+   *
+   * ---
+   * A RECUSA DERRUBA A SÉRIE INTEIRA, NÃO O TICKER
+   *
+   * Não é rigor, é aritmética: cada ponto da série é a SOMA de todos os
+   * papéis, então um ticker defasado corrompe TODOS os pontos, não só a
+   * linha dele. Recusar apenas o papel produziria uma série completa e
+   * errada — pior que série ausente, porque desenha normalmente e ninguém
+   * tem como desconfiar do número.
+   *
+   * A mensagem NOMEIA ticker, data e razão de cada evento faltando: sem
+   * isso a recusa não teria saída, porque o usuário não tem como descobrir
+   * sozinho qual desdobramento de qual papel está faltando. Mesmo cuidado
+   * da recusa de edição de operação, que nomeia a venda sem lastro.
+   *
+   * Grupamento entra aqui, ao contrário da suspeita por razão de preço: lá
+   * a existência do evento é INFERIDA (e um papel que dobrou dá o mesmo
+   * número), aqui o provedor DECLARA o evento.
+   */
+  private async loadHistoryForMarket(
+    userId: number,
+    basis: PatrimonyBasis,
+    now: Date,
+  ): Promise<PriceHistory | undefined> {
+    if (basis !== PatrimonyBasis.MARKET) return undefined;
+
+    const { history, unregisteredSplits } =
+      await this.patrimony.loadMarketHistory(userId, now);
+
+    if (unregisteredSplits.length > 0) {
+      const lista = unregisteredSplits
+        .map((s) => `${s.ticker} em ${s.date} (${s.ratio})`)
+        .join('; ');
+      throw new ConflictException(
+        `A série a mercado não foi gravada: ${unregisteredSplits.length} ` +
+          'evento(s) corporativo(s) que a bolsa registrou não estão ' +
+          `lançados na sua carteira — ${lista}. Cada ponto da série é a ` +
+          'soma de todos os papéis, então um papel defasado erraria TODOS ' +
+          'os pontos, e não só a linha dele. Lance os eventos e reconstrua ' +
+          'a série depois.',
+      );
+    }
+
+    return history;
   }
 
   /**
@@ -130,7 +184,10 @@ export class PatrimonySnapshotService {
     basis: PatrimonyBasis = PatrimonyBasis.COST,
     now = new Date(),
   ): Promise<BackfillResult> {
-    this.assertBasisAllowed(basis, previousMonthOf(now), now, 'backfill');
+    // Uma vez para a série inteira: o histórico dos papéis não muda de mês
+    // para mês, e baixá-lo por mês seria uma consulta por (papel × mês)
+    // contra um provedor não oficial.
+    const history = await this.loadHistoryForMarket(userId, basis, now);
 
     const first = await this.patrimony.getFirstMovementDate(userId);
     const lastClosed = previousMonthOf(now);
@@ -148,12 +205,23 @@ export class PatrimonySnapshotService {
     const months = monthsBetween(first, lastClosed);
     const results: CaptureSnapshotResult[] = [];
     for (const month of months) {
-      results.push(await this.captureMonth(userId, month, basis, now));
+      results.push(await this.captureMonth(userId, month, basis, now, history));
+    }
+
+    // Deduplicado por (papel, razão): um papel deslistado aparece em TODOS
+    // os meses, e repetir a mesma lacuna cinquenta vezes esconderia as
+    // outras em vez de informar.
+    const gaps = new Map<string, PriceHistoryGap>();
+    for (const result of results) {
+      for (const gap of result.historyGaps ?? []) {
+        gaps.set(`${gap.ticker}|${gap.reason}`, gap);
+      }
     }
 
     return {
       monthsCaptured: results.length,
       monthsRecalculated: results.filter((r) => r.recalculated).length,
+      ...(gaps.size > 0 ? { historyGaps: [...gaps.values()] } : {}),
       from: months[0],
       to: months[months.length - 1],
       snapshots: results.map((r) => r.snapshot),
@@ -213,19 +281,23 @@ export class PatrimonySnapshotService {
    * ponto nenhum aparece como série mais curta, que é honesto.
    *
    * ---
-   * REMOVER MARKET COSTUMA SER PERDA DEFINITIVA, E A RESPOSTA DIZ ISSO
+   * REMOVER DEIXOU DE SER PERDA DEFINITIVA — E A DIFERENÇA É DE QUEM SE
+   * DEPENDE
    *
-   * COST se reconstrói do ledger. MARKET só é recapturável enquanto o mês
-   * for o que acabou de fechar; passado isso, não há backfill e o preço
-   * daquele fechamento não volta. A rota NÃO recusa por causa disso — quem
-   * pede a remoção já sabe que o número está errado —, mas a consequência
-   * sai escrita no payload em vez de ficar implícita.
+   * Enquanto MARKET só era capturável, apagar um ponto de mês antigo
+   * levava embora um número que não voltava. Com o fechamento histórico,
+   * as duas séries se reconstroem: COST a partir do ledger, que é banco
+   * próprio; MARKET a partir do provedor, que é endpoint não oficial e
+   * pode não ter mais aquele papel.
+   *
+   * A consequência continua saindo escrita no payload, e continua sendo
+   * diferente para cada base — o que mudou não é "dá ou não dá", é DE QUEM
+   * cada uma depende para voltar.
    */
   async remove(
     userId: number,
     month: string,
     basis: PatrimonyBasis = PatrimonyBasis.COST,
-    now = new Date(),
   ): Promise<RemoveSnapshotResult> {
     const referenceMonth = firstDayOf(month);
 
@@ -247,8 +319,9 @@ export class PatrimonySnapshotService {
     }
 
     const removed = this.toPoint(referenceMonth, basis, rows);
-    const recapturable =
-      basis === PatrimonyBasis.COST || referenceMonth === previousMonthOf(now);
+    // As duas séries voltam. A diferença é de quem cada uma depende, e é
+    // isso que a frase abaixo separa.
+    const recapturable = true;
 
     // Escrita pela entity carregada, nunca `delete({ ... })` por critério.
     await this.snapshots.remove(rows);
@@ -257,18 +330,18 @@ export class PatrimonySnapshotService {
       removed,
       rowsRemoved: rows.length,
       recapturable,
-      consequence: recapturable
-        ? basis === PatrimonyBasis.COST
+      consequence:
+        basis === PatrimonyBasis.COST
           ? 'Este ponto é reconstruível: ele é função do ledger, e ' +
             'reconstruir a série de patrimônio o traz de volta com o valor ' +
             'que o ledger disser hoje.'
-          : 'Este ponto ainda pode ser capturado de novo, porque é o mês ' +
-            'que acabou de fechar. Depois que o mês seguinte fechar, ele ' +
-            'deixa de ser recuperável.'
-        : 'Este ponto NÃO pode ser recapturado: a série a mercado só é ' +
-          'capturável no mês que acabou de fechar, porque o sistema conhece ' +
-          'apenas o preço de hoje. O valor removido está nesta resposta, e ' +
-          'é o único registro dele que resta.',
+          : 'Este ponto é reconstruível a partir do fechamento daquele ' +
+            'mês, e reconstruir a série o traz de volta. A ressalva é a ' +
+            'fonte: o preço vem de um provedor externo, que pode não ter ' +
+            'mais o histórico daquele papel (deslistagem, troca de ' +
+            'ticker). Se isso acontecer, a posição volta pelo custo, e o ' +
+            'valor removido nesta resposta é o único registro do número ' +
+            'que havia.',
     };
   }
 
@@ -277,6 +350,7 @@ export class PatrimonySnapshotService {
     month: string,
     basis: PatrimonyBasis,
     now: Date,
+    history?: PriceHistory,
   ): Promise<CaptureSnapshotResult> {
     const cutoff = lastDayOf(month);
     // A composição segue o BASIS. Usar a de custo para uma linha marcada
@@ -284,38 +358,41 @@ export class PatrimonySnapshotService {
     // rótulo é a única coisa que separa as duas séries depois.
     const composition =
       basis === PatrimonyBasis.MARKET
-        ? await this.patrimony.getMarketCompositionAt(userId, cutoff)
+        ? await this.patrimony.getMarketCompositionAt(userId, cutoff, history)
         : await this.patrimony.getCostCompositionAt(userId, cutoff);
 
     const existing = await this.snapshots.find({
       where: { userId, referenceMonth: month, basis },
     });
 
-    // MARKET é IMUTÁVEL, e a assimetria com COST é a decisão registrada no
-    // Bloco 3e. Em COST o valor é RECALCULADO porque o passado muda
-    // (importação retroativa, evento corporativo lançado depois) e um
-    // ponto congelado passaria a discordar do próprio sistema. Em MARKET
-    // não há o que recalcular: o preço daquele fechamento não é
-    // reproduzível, e regravar com o preço de hoje apagaria o número que
-    // valia na data e poria outro no lugar, sem nada acusando.
-    if (basis === PatrimonyBasis.MARKET && existing.length > 0) {
-      throw new ConflictException(
-        `O snapshot MARKET de ${month.slice(0, 7)} já foi capturado e é ` +
-          'imutável: o preço daquele fechamento não é reproduzível, e ' +
-          'regravar com o preço de hoje trocaria o histórico por uma foto ' +
-          'de agora. Para corrigir, apague a linha antes de capturar de novo.',
-      );
-    }
+    // ---
+    // RECONSTRUÍDO VENCE CAPTURADO, E NUNCA EM SILÊNCIO
+    //
+    // MARKET era imutável porque o único preço acessível era o de HOJE:
+    // regravar trocava o histórico por uma foto de agora. Com o
+    // fechamento histórico, regravar é o OPOSTO disso — aplica o preço da
+    // própria data de corte, e o valor só muda quando havia motivo (o
+    // ledger foi corrigido, um evento corporativo entrou, ou a linha
+    // antiga era uma captura a preço de hoje).
+    //
+    // Então a assimetria muda de lugar: não é COST recalcula e MARKET
+    // congela, é reconstrução regrava e captura não. Como nada mais
+    // escreve CAPTURE, o que sobra é a regra de COST — regravar avisando,
+    // com `recalculated` e `previousTotal`, no mesmo formato.
     const previousTotal = existing.reduce(
       (acc, row) => acc.plus(row.value),
       new Decimal(0),
     );
 
-    // Este caminho é a CAPTURA a preço corrente, e continua sendo — a
-    // reconstrução a partir da série histórica é outro caminho, e a linha
-    // precisa dizer qual dos dois a escreveu. Ver `SnapshotPriceSource`.
+    // Toda linha MARKET nova nasce RECONSTRUÍDA: o preço vem do
+    // fechamento do próprio corte. `CAPTURE` sobrevive só nas linhas
+    // gravadas antes desta mudança — nada mais o escreve, e é isso que
+    // torna "reconstruído vence capturado" uma regra sobre o passado, não
+    // uma escolha a cada gravação.
     const priceSource =
-      basis === PatrimonyBasis.MARKET ? SnapshotPriceSource.CAPTURE : null;
+      basis === PatrimonyBasis.MARKET
+        ? SnapshotPriceSource.HISTORICAL_SERIES
+        : null;
 
     const rows = ALL_CLASSES.map((assetClass) => {
       const entry = composition.byClass[assetClass];
@@ -359,6 +436,10 @@ export class PatrimonySnapshotService {
       snapshot: this.toPoint(month, basis, saved),
       created,
       recalculated,
+      // O papel que não pôde ser precificado NESTE mês sai na resposta com
+      // a razão. Ele já está dentro do total, a custo, e sem esta lista o
+      // ponto pareceria inteiramente a mercado.
+      ...(composition.gaps.length > 0 ? { historyGaps: composition.gaps } : {}),
       ...(recalculated ? { previousTotal } : {}),
       ...(recalculated
         ? await this.staleMonthsWarning(userId, month, basis)
@@ -424,12 +505,16 @@ export class PatrimonySnapshotService {
     );
     if (months.size === 0) return {};
 
+    // A frase NÃO afirma mais a causa. Em COST ela era sempre "o ledger
+    // mudou"; com a reconstrução a mercado, o valor também muda quando o
+    // ponto antigo era uma captura a preço de outro dia — e aí dizer "a
+    // operação retroativa" seria diagnóstico errado com cara de certeza.
     return {
       staleMonthsWarning:
-        `O ledger de ${month.slice(0, 7)} mudou, então os ${months.size} ` +
-        'mês(es) seguintes que já têm snapshot também estão ' +
-        'desatualizados: a operação retroativa entra na base de custo ' +
-        'deles também. Reconstrua a série de patrimônio para regravar ' +
+        `O valor de ${month.slice(0, 7)} mudou, então os ${months.size} ` +
+        'mês(es) seguintes que já têm snapshot podem estar desatualizados ' +
+        'pelo mesmo motivo — o que muda um mês costuma valer para os ' +
+        'posteriores. Reconstrua a série de patrimônio para regravar ' +
         'todos os meses de uma vez.',
     };
   }
@@ -462,6 +547,10 @@ export class PatrimonySnapshotService {
     // com metade a custo diziam exatamente a mesma frase, e a segunda era
     // falsa por omissão.
     point.doesNotAnswer = this.doesNotAnswerFor(basis, point.composition);
+    // A procedência do preço viaja com o ponto: um ponto reconstruído do
+    // fechamento do mês e um capturado com o preço de outro dia são dois
+    // números diferentes, e a tela não tem como saber qual está vendo.
+    point.priceSource = rows[0]?.priceSource ?? null;
     point.capturedAt = rows[0]?.capturedAt;
     return point;
   }
@@ -559,33 +648,6 @@ export class PatrimonySnapshotService {
    * outra curta não é defeito: é a diferença entre o que dá para
    * reconstruir e o que só dá para capturar.
    */
-  private assertBasisAllowed(
-    basis: PatrimonyBasis,
-    month: string,
-    now: Date,
-    context: 'capture' | 'backfill',
-  ): void {
-    if (basis !== PatrimonyBasis.MARKET) return;
-
-    if (context === 'backfill') {
-      throw new BadRequestException(
-        'Não existe backfill de MARKET, e não é limitação temporária: o ' +
-          'sistema só conhece o preço de HOJE, e usá-lo para meses passados ' +
-          'inventaria histórico. A série a mercado começa no primeiro ' +
-          'fechamento capturado e vai crescendo — por um tempo ela será mais ' +
-          'curta que a série a custo, que é reconstruível do ledger.',
-      );
-    }
-
-    if (month !== previousMonthOf(now)) {
-      throw new BadRequestException(
-        `Snapshot MARKET só pode ser gravado para ${previousMonthOf(now).slice(0, 7)}, ` +
-          `o mês que acabou de fechar — foi pedido ${month.slice(0, 7)}. O ` +
-          'preço disponível é o de hoje, e aplicá-lo a um mês mais antigo ' +
-          'gravaria um número que nunca existiu naquela data.',
-      );
-    }
-  }
 
   /** A coluna é `date`; conforme o driver, volta string ou Date. */
   private toIsoDate(value: string | Date): string {

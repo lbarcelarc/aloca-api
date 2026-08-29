@@ -11,6 +11,11 @@ import {
   PatrimonySnapshot,
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
+import {
+  PriceHistory,
+  PriceHistoryGap,
+  PriceHistoryGapReason,
+} from '../market-data/price-history.service';
 import { FindOperator } from 'typeorm';
 import { AssetClass } from '../assets/entities/asset.entity';
 import {
@@ -32,6 +37,7 @@ describe('PatrimonySnapshotService', () => {
     getCostCompositionAt: jest.Mock;
     getMarketCompositionAt: jest.Mock;
     getFirstMovementDate: jest.Mock;
+    loadMarketHistory: jest.Mock;
   };
 
   const userId = 1047;
@@ -56,6 +62,7 @@ describe('PatrimonySnapshotService', () => {
       acaoClass: ReturnType<typeof klass>;
       rendaFixaClass: ReturnType<typeof klass>;
       oldestPriceAsOf: string | null;
+      gaps: PriceHistoryGap[];
     }> = {},
   ) => ({
     byClass: {
@@ -67,6 +74,7 @@ describe('PatrimonySnapshotService', () => {
         extra.rendaFixaClass ?? klass(rendaFixa, SnapshotValuation.COST, 0, 0),
     },
     oldestPriceAsOf: extra.oldestPriceAsOf ?? null,
+    gaps: extra.gaps ?? [],
   });
 
   beforeEach(async () => {
@@ -80,6 +88,10 @@ describe('PatrimonySnapshotService', () => {
       getCostCompositionAt: jest.fn().mockResolvedValue(composition('1000')),
       getMarketCompositionAt: jest.fn().mockResolvedValue(composition('1300')),
       getFirstMovementDate: jest.fn().mockResolvedValue(null),
+      loadMarketHistory: jest.fn().mockResolvedValue({
+        history: new PriceHistory(new Map(), []),
+        unregisteredSplits: [],
+      }),
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -156,8 +168,8 @@ describe('PatrimonySnapshotService', () => {
     });
   });
 
-  describe('basis MARKET', () => {
-    it('grava o mês recém-fechado, e usa a composição A MERCADO', async () => {
+  describe('basis MARKET reconstruído', () => {
+    it('usa a composição A MERCADO com o histórico baixado, não a de custo', async () => {
       const result = await service.capture(
         userId,
         { month: '2026-07', basis: PatrimonyBasis.MARKET },
@@ -169,40 +181,70 @@ describe('PatrimonySnapshotService', () => {
       expect(patrimony.getMarketCompositionAt).toHaveBeenCalledWith(
         userId,
         '2026-07-31',
+        expect.any(PriceHistory),
       );
       expect(patrimony.getCostCompositionAt).not.toHaveBeenCalled();
       expect(result.snapshot.basis).toBe(PatrimonyBasis.MARKET);
     });
 
-    it('recusa mês mais antigo que o recém-fechado', async () => {
-      // O preço disponível é o de HOJE; aplicá-lo a março gravaria um
-      // número que nunca existiu naquela data.
-      await expect(
-        service.capture(
-          userId,
-          { month: '2026-03', basis: PatrimonyBasis.MARKET },
-          AGOSTO,
-        ),
-      ).rejects.toThrow(/só pode ser gravado para 2026-07/);
+    it('ACEITA mês antigo: o preço vem do fechamento dele, não de hoje', async () => {
+      // A recusa antiga existia porque o único preço acessível era o de
+      // HOJE. Com o fechamento histórico, março é reconstruído com o preço
+      // de março — a razão da recusa deixou de valer.
+      const result = await service.capture(
+        userId,
+        { month: '2026-03', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      expect(patrimony.getMarketCompositionAt).toHaveBeenCalledWith(
+        userId,
+        '2026-03-31',
+        expect.any(PriceHistory),
+      );
+      expect(result.snapshot.referenceMonth).toBe('2026-03-01');
     });
 
-    it('recusa backfill de MARKET, e diz que não é limitação temporária', async () => {
+    it('ACEITA backfill, e baixa o histórico UMA vez para a série inteira', async () => {
+      patrimony.getFirstMovementDate.mockResolvedValue('2026-05-10');
+
+      const result = await service.backfill(
+        userId,
+        PatrimonyBasis.MARKET,
+        AGOSTO,
+      );
+
+      expect(result.monthsCaptured).toBe(3); // 05, 06 e 07
+      // Uma consulta por (papel × mês) contra um provedor não oficial é a
+      // forma mais rápida de ser bloqueado.
+      expect(patrimony.loadMarketHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('RECUSA a série inteira quando falta evento corporativo, nomeando ticker, data e razão', async () => {
+      patrimony.loadMarketHistory.mockResolvedValue({
+        history: new PriceHistory(new Map(), []),
+        unregisteredSplits: [
+          { ticker: 'WEGE3', date: '2021-04-28', ratio: '1:2' },
+        ],
+      });
+      patrimony.getFirstMovementDate.mockResolvedValue('2026-05-10');
+
       await expect(
         service.backfill(userId, PatrimonyBasis.MARKET, AGOSTO),
-      ).rejects.toThrow(/Não existe backfill de MARKET/);
+      ).rejects.toThrow(/WEGE3 em 2021-04-28 \(1:2\)/);
+
+      // Cada ponto é a soma de todos os papéis: um ticker defasado erra
+      // TODOS os pontos. Recusar só o papel daria série completa e errada.
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
-    it('é IMUTÁVEL: capturar de novo o mesmo mês é 409', async () => {
-      // Assimetria deliberada com COST, que recalcula porque o passado
-      // muda. Aqui não há o que recalcular: o preço daquele fechamento não
-      // é reproduzível, e regravar poria a foto de hoje no lugar dele.
-      repo.find.mockResolvedValue([
-        {
-          assetClass: AssetClass.ACAO,
-          value: new Decimal('1300'),
-          capturedAt: AGOSTO,
-        },
-      ]);
+    it('a recusa acontece ANTES de escrever, mesmo capturando um mês só', async () => {
+      patrimony.loadMarketHistory.mockResolvedValue({
+        history: new PriceHistory(new Map(), []),
+        unregisteredSplits: [
+          { ticker: 'MGLU3', date: '2024-05-27', ratio: '10:1' },
+        ],
+      });
 
       await expect(
         service.capture(
@@ -210,19 +252,96 @@ describe('PatrimonySnapshotService', () => {
           { month: '2026-07', basis: PatrimonyBasis.MARKET },
           AGOSTO,
         ),
-      ).rejects.toThrow(/imutável/);
+      ).rejects.toThrow(/MGLU3 em 2024-05-27 \(10:1\)/);
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
-    it('o rótulo diz que não há nada antes do primeiro fechamento', async () => {
+    it('grupamento também recusa — aqui o provedor DECLARA o evento', async () => {
+      // Na suspeita por razão de preço o grupamento ficou de fora por
+      // falso positivo (papel que dobrou dá o mesmo número). Aqui não há
+      // inferência nenhuma.
+      patrimony.loadMarketHistory.mockResolvedValue({
+        history: new PriceHistory(new Map(), []),
+        unregisteredSplits: [
+          { ticker: 'MGLU3', date: '2024-05-27', ratio: '10:1' },
+        ],
+      });
+
+      await expect(
+        service.capture(
+          userId,
+          { month: '2026-07', basis: PatrimonyBasis.MARKET },
+          AGOSTO,
+        ),
+      ).rejects.toThrow(/evento\(s\) corporativo\(s\)/);
+    });
+
+    it('RECONSTRUÍDO VENCE CAPTURADO, com previousTotal, nunca em silêncio', async () => {
+      // O ponto gravado antes era uma captura a preço de OUTRO dia; o
+      // novo é o fechamento do próprio mês. Regravar é trocar número pior
+      // por melhor — mas o valor mudou, e a resposta precisa dizer.
+      repo.find.mockResolvedValue([
+        {
+          assetClass: AssetClass.ACAO,
+          value: new Decimal('1000'),
+          priceSource: SnapshotPriceSource.CAPTURE,
+          capturedAt: AGOSTO,
+        },
+      ]);
+
       const result = await service.capture(
         userId,
         { month: '2026-07', basis: PatrimonyBasis.MARKET },
         AGOSTO,
       );
 
-      // A série MARKET nasce vazia e por meses será mais curta que a
-      // COST. Isso é esperado, e precisa estar dito no ponto.
-      expect(result.snapshot.doesNotAnswer).toMatch(/não há backfill/);
+      expect(result.created).toBe(false);
+      expect(result.recalculated).toBe(true);
+      expect(result.previousTotal?.toFixed(2)).toBe('1000.00');
+      expect(result.snapshot.priceSource).toBe(
+        SnapshotPriceSource.HISTORICAL_SERIES,
+      );
+    });
+
+    it('o papel sem preço no mês sai no payload, com a razão', async () => {
+      // Histórico oportunista: papel deslistado ou com ticker trocado some
+      // do preço e a posição entra a CUSTO. Sem esta lista, o ponto
+      // pareceria inteiramente a mercado.
+      patrimony.getMarketCompositionAt.mockResolvedValue(
+        composition('1300', '500', {
+          gaps: [
+            {
+              ticker: 'XPTO3',
+              reason: PriceHistoryGapReason.NOT_LISTED_YET,
+              note: 'XPTO3 ainda não era negociado em 2026-07-31.',
+            },
+          ],
+        }),
+      );
+
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      expect(result.historyGaps).toEqual([
+        expect.objectContaining({
+          ticker: 'XPTO3',
+          reason: PriceHistoryGapReason.NOT_LISTED_YET,
+        }),
+      ]);
+    });
+
+    it('o rótulo do ponto não promete mais preço de mercado sem provedor', async () => {
+      const result = await service.capture(
+        userId,
+        { month: '2026-07', basis: PatrimonyBasis.MARKET },
+        AGOSTO,
+      );
+
+      expect(result.snapshot.doesNotAnswer).not.toMatch(/não há backfill/);
+      expect(result.snapshot.doesNotAnswer).toMatch(/reconstruída/);
     });
   });
 
@@ -443,7 +562,6 @@ describe('PatrimonySnapshotService', () => {
         userId,
         '2026-07',
         PatrimonyBasis.MARKET,
-        AGOSTO,
       );
 
       // 1300 de ação + 500 de renda fixa. Se a resposta fosse 204, este
@@ -504,7 +622,6 @@ describe('PatrimonySnapshotService', () => {
         userId,
         '2025-02',
         PatrimonyBasis.COST,
-        AGOSTO,
       );
 
       expect(result.recapturable).toBe(true);
@@ -520,13 +637,12 @@ describe('PatrimonySnapshotService', () => {
         userId,
         '2026-07',
         PatrimonyBasis.MARKET,
-        AGOSTO,
       );
 
       expect(result.recapturable).toBe(true);
     });
 
-    it('MARKET de mês antigo é PERDA DEFINITIVA, e a resposta diz', async () => {
+    it('MARKET de mês antigo volta pelo fechamento histórico, e a resposta diz de quem isso depende', async () => {
       repo.find.mockResolvedValue(
         linhas('2026-05-01', PatrimonyBasis.MARKET, '1300'),
       );
@@ -535,13 +651,15 @@ describe('PatrimonySnapshotService', () => {
         userId,
         '2026-05',
         PatrimonyBasis.MARKET,
-        AGOSTO,
       );
 
-      // Não recusa — quem pede já sabe que o número está errado. Mas a
-      // consequência não pode ficar implícita.
-      expect(result.recapturable).toBe(false);
-      expect(result.consequence).toMatch(/NÃO pode ser recapturado/);
+      // Deixou de ser perda definitiva quando o preço de uma data passada
+      // passou a ser obtível. O que não pode ficar implícito é a
+      // DEPENDÊNCIA: COST volta do banco próprio, MARKET volta de um
+      // provedor externo que pode não ter mais o papel.
+      expect(result.recapturable).toBe(true);
+      expect(result.consequence).toMatch(/provedor externo/);
+      expect(result.consequence).toMatch(/deslistagem, troca de ticker/);
       expect(repo.remove).toHaveBeenCalled();
     });
   });
@@ -586,11 +704,13 @@ describe('PatrimonySnapshotService', () => {
       });
     });
 
-    it('a linha MARKET declara a procedência CAPTURE; a COST vai sem nenhuma', async () => {
-      // Este caminho é a captura a preço corrente, e continua sendo. A
-      // reconstrução a partir da série histórica é outro caminho, e sem a
-      // procedência gravada não há como distinguir um ponto do outro
-      // depois — que é o que torna a regra de regravação aplicável.
+    it('a linha MARKET declara HISTORICAL_SERIES; a COST vai sem nenhuma', async () => {
+      // Toda linha MARKET nova nasce reconstruída — o preço vem do
+      // fechamento do próprio corte. `CAPTURE` sobrevive só nas linhas
+      // gravadas antes disso, e é o que torna "reconstruído vence
+      // capturado" uma regra sobre o passado, não uma escolha por
+      // gravação. Sem a procedência na linha, os dois seriam
+      // indistinguíveis depois.
       patrimony.getMarketCompositionAt.mockResolvedValue(
         marketComposition(3, 1),
       );
@@ -602,7 +722,7 @@ describe('PatrimonySnapshotService', () => {
 
       const mercado = repo.save.mock.calls as Record<string, unknown>[][][];
       for (const row of mercado[0][0]) {
-        expect(row.priceSource).toBe(SnapshotPriceSource.CAPTURE);
+        expect(row.priceSource).toBe(SnapshotPriceSource.HISTORICAL_SERIES);
       }
 
       repo.save.mockClear();

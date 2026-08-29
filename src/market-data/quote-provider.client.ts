@@ -269,6 +269,21 @@ export interface ProviderSplit {
 export interface DailyCloseSeries {
   ticker: string;
   currency: string;
+  /**
+   * Primeiro pregão que o provedor conhece deste papel — e é o que separa
+   * "o papel não existia nessa data" de "não temos histórico dessa data".
+   *
+   * As duas ausências produzem a MESMA lista vazia de fechamentos e pedem
+   * respostas opostas: antes do IPO não há preço a buscar, e a posição
+   * daquele mês tem que cair a custo com essa razão; depois dele, a
+   * ausência é do provedor (deslistagem, troca de ticker) e a razão é
+   * outra. Sem este campo, um ponto anterior ao IPO sairia com a razão
+   * errada — informação pior que nenhuma, porque parece diagnóstico.
+   *
+   * `null` quando o provedor não declara. A distinção some junto, e a
+   * razão devolvida passa a ser a genérica.
+   */
+  firstTradeDate: string | null;
   /** Em ordem cronológica. Dia sem fechamento é OMITIDO, nunca zerado. */
   closes: DailyClose[];
   splits: ProviderSplit[];
@@ -311,7 +326,10 @@ export function parseDailyCloses(
       chart?: {
         result?:
           | {
-              meta?: ChartMeta & { gmtoffset?: unknown };
+              meta?: ChartMeta & {
+                gmtoffset?: unknown;
+                firstTradeDate?: unknown;
+              };
               timestamp?: unknown;
               events?: { splits?: unknown };
               indicators?: { quote?: { close?: unknown }[] };
@@ -342,6 +360,12 @@ export function parseDailyCloses(
     );
   }
 
+  const firstTrade = result.meta.firstTradeDate;
+  const firstTradeDate =
+    typeof firstTrade === 'number' && Number.isFinite(firstTrade)
+      ? toExchangeDate(firstTrade, gmtOffset)
+      : null;
+
   const timestamps = result.timestamp;
   const closesRaw = result.indicators?.quote?.[0]?.close;
 
@@ -351,6 +375,7 @@ export function parseDailyCloses(
     return {
       ticker,
       currency,
+      firstTradeDate,
       closes: [],
       splits: parseSplits(result.events?.splits, gmtOffset),
     };
@@ -407,6 +432,7 @@ export function parseDailyCloses(
   return {
     ticker,
     currency,
+    firstTradeDate,
     closes,
     splits: parseSplits(result.events?.splits, gmtOffset),
   };

@@ -14,6 +14,13 @@ import {
 } from '../fixed-income/utils/redemption-calculator.util';
 import { CdiSeriesService } from '../market-data/cdi-series.service';
 import { QuoteService } from '../market-data/quote.service';
+import {
+  PriceHistory,
+  PriceHistoryGap,
+  PriceHistoryService,
+} from '../market-data/price-history.service';
+import { unregisteredSplits } from '../market-data/utils/split-match.util';
+import { OperationType } from '../operations/entities/operation.entity';
 import { compoundFactor } from '../market-data/utils/compound-factor.util';
 import { addDays } from '../market-data/utils/date-window.util';
 import { PortfolioService } from '../portfolio/portfolio.service';
@@ -53,10 +60,40 @@ export interface ClassComposition {
 export interface DatedComposition {
   byClass: Record<AssetClass, ClassComposition>;
   /**
+   * Os papéis que não puderam ser precificados NESTE corte, com a razão.
+   *
+   * Vazio no caminho de cotação corrente (lá a ausência de preço já sai
+   * como posição a custo no contador). Preenchido na reconstrução, onde a
+   * razão distingue "não existia ainda" de "sumiu do provedor" — e a
+   * segunda é a que pede providência.
+   */
+  gaps: PriceHistoryGap[];
+  /**
    * A cotação mais VELHA usada. A mais nova diria que o número é fresco
    * quando metade dele não é — mesma escolha do `oldestPriceAsOf` do total.
    */
   oldestPriceAsOf: string | null;
+}
+
+/**
+ * Um desdobramento que o provedor declara e o ledger NÃO tem lançado.
+ *
+ * Não é suspeita: o provedor DECLARA o evento, e o ledger ou tem o
+ * lançamento ou não tem. Grupamento entra igual — ao contrário da
+ * heurística de preço, aqui não há inferência que possa gerar falso
+ * positivo na melhor posição da carteira.
+ */
+export interface UnregisteredSplit {
+  ticker: string;
+  date: string;
+  /** Na notação da B3: `1:2` é desdobramento, `10:1` é grupamento. */
+  ratio: string;
+}
+
+/** O histórico baixado e o que ele revelou sobre o ledger. */
+export interface MarketHistory {
+  history: PriceHistory;
+  unregisteredSplits: UnregisteredSplit[];
 }
 
 /** Classe sem posição nenhuma: zero, e os contadores dizem que não há o que valorizar. */
@@ -169,6 +206,7 @@ export class PatrimonyService {
     private readonly portfolioService: PortfolioService,
     private readonly cdiSeries: CdiSeriesService,
     private readonly quotes: QuoteService,
+    private readonly priceHistory: PriceHistoryService,
   ) {}
 
   /**
@@ -266,7 +304,8 @@ export class PatrimonyService {
 
     // Nenhum preço entrou nesta base, então não há data de preço a
     // declarar. Nulo aqui é ausência real, não omissão.
-    return { byClass, oldestPriceAsOf: null };
+    // Nem preço nem lacuna: COST não consulta provedor nenhum.
+    return { byClass, oldestPriceAsOf: null, gaps: [] };
   }
 
   /**
@@ -291,9 +330,18 @@ export class PatrimonyService {
    * Papel sem cotação entra A CUSTO, como em toda parte deste módulo —
    * nunca zero, nunca fora da soma.
    */
+  /**
+   * Composição a MERCADO na data de corte.
+   *
+   * Com `history`, o preço de cada papel é o FECHAMENTO do corte (a
+   * reconstrução); sem ele, é a cotação de HOJE (a captura). São dois
+   * números diferentes para o mesmo mês, e é por isso que a linha gravada
+   * declara qual dos dois a produziu — ver `SnapshotPriceSource`.
+   */
   async getMarketCompositionAt(
     userId: number,
     date: string,
+    history?: PriceHistory,
   ): Promise<DatedComposition> {
     const byClass: Record<AssetClass, ClassComposition> = {
       [AssetClass.ACAO]: emptyClass(),
@@ -302,6 +350,8 @@ export class PatrimonyService {
       [AssetClass.RENDA_FIXA]: emptyClass(),
     };
     let oldestPriceAsOf: string | null = null;
+    const gaps: PriceHistoryGap[] = [];
+    const seenGaps = new Set<string>();
 
     const [operations, assets, applications] = await Promise.all([
       this.operations
@@ -321,7 +371,12 @@ export class PatrimonyService {
     ]);
 
     const assetById = new Map(assets.map((a) => [a.id, a]));
-    const quotes = await this.quotes.getQuotes(assets.map((a) => a.ticker));
+    // Na reconstrução o preço vem do histórico já baixado; a cotação de
+    // hoje não é consultada, porque aplicá-la a um mês passado é
+    // exatamente o que a série reconstruída existe para não fazer.
+    const quotes = history
+      ? new Map<string, { price: Decimal; quotedAt: Date }>()
+      : await this.quotes.getQuotes(assets.map((a) => a.ticker));
 
     const byPair = new Map<string, { assetId: number; ops: Operation[] }>();
     for (const op of operations) {
@@ -335,17 +390,19 @@ export class PatrimonyService {
       const asset = assetById.get(assetId);
       if (!asset) continue;
       const position = calculatePosition(ops);
-      const quote = quotes.get(asset.ticker.toUpperCase());
       const entry = byClass[asset.class];
 
-      if (quote) {
-        entry.value = entry.value.plus(position.quantity.times(quote.price));
+      const priced = history
+        ? this.historicalPrice(history, asset.ticker, date, gaps, seenGaps)
+        : this.currentPrice(quotes, asset.ticker);
+
+      if (priced) {
+        entry.value = entry.value.plus(position.quantity.times(priced.price));
         entry.pricedPositions += 1;
         // A MAIS VELHA, não a mais nova: a mais nova diria que o número é
         // fresco quando metade dele não é.
-        const quotedOn = quote.quotedAt.toISOString().slice(0, 10);
-        if (!oldestPriceAsOf || quotedOn < oldestPriceAsOf) {
-          oldestPriceAsOf = quotedOn;
+        if (!oldestPriceAsOf || priced.priceAsOf < oldestPriceAsOf) {
+          oldestPriceAsOf = priced.priceAsOf;
         }
       } else {
         // Preço ausente NUNCA vira zero e NUNCA some com a linha: a
@@ -403,7 +460,144 @@ export class PatrimonyService {
       SnapshotValuation.MODEL,
     );
 
-    return { byClass, oldestPriceAsOf };
+    return { byClass, oldestPriceAsOf, gaps };
+  }
+
+  /**
+   * O preço do corte, e a lacuna registrada UMA vez por papel.
+   *
+   * O mesmo papel pode ter posição em três corretoras, e repetir a mesma
+   * lacuna três vezes faria a resposta sugerir três problemas onde há um.
+   */
+  private historicalPrice(
+    history: PriceHistory,
+    ticker: string,
+    date: string,
+    gaps: PriceHistoryGap[],
+    seen: Set<string>,
+  ): { price: Decimal; priceAsOf: string } | null {
+    const lookup = history.priceAt(ticker, date);
+    if (lookup.found) {
+      return { price: lookup.price, priceAsOf: lookup.priceAsOf };
+    }
+    if (!seen.has(lookup.ticker)) {
+      seen.add(lookup.ticker);
+      gaps.push({
+        ticker: lookup.ticker,
+        reason: lookup.reason,
+        note: lookup.note,
+      });
+    }
+    return null;
+  }
+
+  private currentPrice(
+    quotes: Map<string, { price: Decimal; quotedAt: Date }>,
+    ticker: string,
+  ): { price: Decimal; priceAsOf: string } | null {
+    const quote = quotes.get(ticker.toUpperCase());
+    if (!quote) return null;
+    return {
+      price: quote.price,
+      priceAsOf: quote.quotedAt.toISOString().slice(0, 10),
+    };
+  }
+
+  /**
+   * Baixa o histórico de preço dos papéis da carteira e confere os
+   * desdobramentos contra o que o ledger tem lançado.
+   *
+   * Roda UMA vez por reconstrução, não uma por mês: o backfill percorre
+   * dezenas de meses sobre os mesmos papéis, e o provedor é não oficial e
+   * de graça.
+   *
+   * ---
+   * O RECORTE POR PAPEL É A DATA DA PRIMEIRA OPERAÇÃO DELE
+   *
+   * Split anterior à primeira compra não é lacuna do ledger — não havia
+   * posição para desdobrar. Passá-lo adiante viraria recusa FALSA travando
+   * um backfill legítimo, e o usuário não teria o que lançar para
+   * destravar. É a responsabilidade que o docblock de `unregisteredSplits`
+   * atribui a quem chama, e este é o "quem chama".
+   *
+   * ---
+   * SÓ AÇÃO E BDR
+   *
+   * Cripto fica fora porque a cotação viria em dólar e não há câmbio neste
+   * código — a regra está em "Não fazer". Renda fixa não tem ticker. Pedir
+   * histórico delas geraria lacuna para papel que nunca teve preço a
+   * buscar, e lacuna que não pede providência é ruído.
+   */
+  async loadMarketHistory(
+    userId: number,
+    through: Date,
+  ): Promise<MarketHistory> {
+    const [operations, assets] = await Promise.all([
+      this.operations.find({ where: { userId } }),
+      this.assets.find({ where: { userId } }),
+    ]);
+
+    const quotable = new Map(
+      assets
+        .filter(
+          (a) => a.class === AssetClass.ACAO || a.class === AssetClass.BDR,
+        )
+        .map((a) => [a.id, a]),
+    );
+
+    const firstDate = new Map<number, string>();
+    const registered = new Map<
+      number,
+      { date: string; from: number; to: number }[]
+    >();
+
+    for (const op of operations) {
+      if (!quotable.has(op.assetId)) continue;
+
+      const current = firstDate.get(op.assetId);
+      if (!current || op.operationDate < current) {
+        firstDate.set(op.assetId, op.operationDate);
+      }
+
+      const isSplit =
+        op.type === OperationType.SPLIT ||
+        op.type === OperationType.REVERSE_SPLIT;
+      if (isSplit && op.splitRatioFrom && op.splitRatioTo) {
+        registered.set(op.assetId, [
+          ...(registered.get(op.assetId) ?? []),
+          {
+            date: op.operationDate,
+            from: op.splitRatioFrom,
+            to: op.splitRatioTo,
+          },
+        ]);
+      }
+    }
+
+    const requests = [...firstDate.entries()].map(([assetId, since]) => ({
+      ticker: quotable.get(assetId)!.ticker,
+      since,
+    }));
+
+    const history = await this.priceHistory.load(requests, through);
+
+    const missingSplits: UnregisteredSplit[] = [];
+    for (const [assetId, since] of firstDate.entries()) {
+      const asset = quotable.get(assetId)!;
+      const faltando = unregisteredSplits(
+        history.splitsSince(asset.ticker, since),
+        registered.get(assetId) ?? [],
+      );
+      for (const split of faltando) {
+        missingSplits.push({
+          ticker: asset.ticker.toUpperCase(),
+          date: split.date,
+          ratio: `${split.from}:${split.to}`,
+        });
+      }
+    }
+
+    return { history, unregisteredSplits: missingSplits };
   }
 
   /** Data da primeira movimentação do usuário, ou null se não houver. */

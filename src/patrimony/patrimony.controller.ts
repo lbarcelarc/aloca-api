@@ -22,6 +22,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { PatrimonySnapshotService } from './patrimony-snapshot.service';
 import {
+  BackfillDto,
   BackfillResult,
   CaptureSnapshotDto,
   CaptureSnapshotResult,
@@ -55,7 +56,7 @@ export class PatrimonyController {
   @ApiResponse({
     status: 400,
     description:
-      'Mês ainda em aberto, ou basis MARKET (não há cotação no sistema).',
+      'Mês ainda em aberto — snapshot de mês que ainda muda não seria ponto estável.',
   })
   capture(
     @CurrentUser() user: AuthenticatedUser,
@@ -69,11 +70,16 @@ export class PatrimonyController {
   @ApiOperation({
     summary: 'Reconstrói a série inteira desde a primeira movimentação',
     description:
-      'A série a CUSTO é reconstruível: o ledger tem todas as datas, e o patrimônio a custo numa data passada é função dele. Serve para ter a série completa logo depois de importar um histórico, e para recompor meses em que o disparo mensal falhou. O que NÃO é reconstruível é a série a mercado — daí a existência do campo basis desde a primeira linha.',
+      'A série a CUSTO é reconstruível do ledger, que tem todas as datas. A série a MERCADO passou a ser reconstruível também, do fechamento histórico de cada mês — antes só era capturável, e é essa mudança que fez o disparo mensal virar conveniência em vez de integridade nas duas séries. Serve para ter a série completa logo depois de importar um histórico, e para recompor meses em que o disparo falhou.',
   })
   @ApiOkResponse({ type: BackfillResult })
-  backfill(@CurrentUser() user: AuthenticatedUser) {
-    return this.snapshots.backfill(user.userId);
+  @ApiResponse({
+    status: 409,
+    description:
+      'basis MARKET com evento corporativo que a bolsa registrou e o ledger não tem. A recusa é da série INTEIRA, nomeando ticker, data e razão: cada ponto é a soma de todos os papéis, então um papel defasado erraria todos os pontos.',
+  })
+  backfill(@CurrentUser() user: AuthenticatedUser, @Body() dto: BackfillDto) {
+    return this.snapshots.backfill(user.userId, dto.basis);
   }
 
   @Get()

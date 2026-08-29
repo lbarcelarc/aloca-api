@@ -128,6 +128,7 @@ const SERIE = (over: Record<string, unknown> = {}) => ({
           symbol: 'WEGE3.SA',
           currency: 'BRL',
           gmtoffset: -10800,
+          firstTradeDate: 946900800,
           exchangeTimezoneName: 'America/Sao_Paulo',
         },
         timestamp: [1619528400, 1619614800, 1619701200],
@@ -178,6 +179,23 @@ describe('parseDailyCloses', () => {
       to: 2,
       label: '2:1',
     });
+  });
+
+  it('lê `firstTradeDate` — é o que separa pré-IPO de sem histórico', () => {
+    // As duas ausências dão a mesma lista vazia de fechamentos e pedem
+    // razões opostas. Sem a data, a razão devolvida seria a errada em
+    // metade dos casos, com cara de diagnóstico.
+    expect(parseDailyCloses('WEGE3', SERIE()).firstTradeDate).toBe(
+      '2000-01-03',
+    );
+  });
+
+  it('provedor sem `firstTradeDate` devolve null, sem estourar', () => {
+    const semData = parseDailyCloses(
+      'WEGE3',
+      SERIE({ meta: { currency: 'BRL', gmtoffset: -10800 } }),
+    );
+    expect(semData.firstTradeDate).toBeNull();
   });
 
   it('papel sem evento no período vem com lista vazia, não com erro', () => {

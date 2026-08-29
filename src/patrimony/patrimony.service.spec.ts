@@ -3,7 +3,10 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import Decimal from 'decimal.js';
 import { PatrimonyService } from './patrimony.service';
 import { AssetClass } from '../assets/entities/asset.entity';
-import { Operation } from '../operations/entities/operation.entity';
+import {
+  Operation,
+  OperationType,
+} from '../operations/entities/operation.entity';
 import {
   FixedIncomeApplication,
   FixedIncomeIndexType,
@@ -20,6 +23,11 @@ import {
   PositionValuation,
 } from '../portfolio/portfolio.service';
 import { QuoteService } from '../market-data/quote.service';
+import {
+  PriceHistory,
+  PriceHistoryService,
+} from '../market-data/price-history.service';
+import { ProviderSplit } from '../market-data/quote-provider.client';
 import { Asset } from '../assets/entities/asset.entity';
 import { Custodian } from '../custodians/entities/custodian.entity';
 
@@ -79,6 +87,7 @@ describe('PatrimonyService', () => {
   });
 
   const userId = 1047;
+  let priceHistory: { load: jest.Mock };
 
   beforeEach(async () => {
     fixedIncomeRepo = {
@@ -94,6 +103,9 @@ describe('PatrimonyService', () => {
     assetsRepo = { find: jest.fn().mockResolvedValue([]) };
     portfolioService = { listPositions: jest.fn().mockResolvedValue([]) };
     quotes = { getQuotes: jest.fn().mockResolvedValue(new Map()) };
+    priceHistory = {
+      load: jest.fn().mockResolvedValue(new PriceHistory(new Map(), [])),
+    };
     cdiSeries = {
       window: jest.fn().mockResolvedValue({
         rates: cdiFixture('2025-01-01', 400),
@@ -122,6 +134,7 @@ describe('PatrimonyService', () => {
         { provide: PortfolioService, useValue: portfolioService },
         { provide: CdiSeriesService, useValue: cdiSeries },
         { provide: QuoteService, useValue: quotes },
+        { provide: PriceHistoryService, useValue: priceHistory },
       ],
     }).compile();
 
@@ -535,5 +548,147 @@ describe('PatrimonyService', () => {
       });
       expect(byClass[AssetClass.RENDA_FIXA].value.toFixed(2)).toBe('10000.00');
     });
+  });
+});
+
+describe('PatrimonyService.loadMarketHistory', () => {
+  const userId = 1047;
+  let service: PatrimonyService;
+  let operationsRepo: { find: jest.Mock };
+  let assetsRepo: { find: jest.Mock };
+  let priceHistory: { load: jest.Mock };
+
+  const acao = asset({ id: 1, ticker: 'WEGE3', class: AssetClass.ACAO });
+  const cripto = asset({ id: 2, ticker: 'BTC', class: AssetClass.CRIPTO });
+
+  const op = (partial: Partial<Operation>): Operation =>
+    ({
+      userId,
+      assetId: acao.id,
+      custodianId: 9,
+      type: OperationType.BUY,
+      operationDate: '2020-05-04',
+      ...partial,
+    }) as Operation;
+
+  const wege = (splits: ProviderSplit[]) =>
+    new PriceHistory(
+      new Map([
+        [
+          'WEGE3',
+          {
+            ticker: 'WEGE3',
+            currency: 'BRL',
+            firstTradeDate: '2000-01-03',
+            closes: [],
+            splits,
+          },
+        ],
+      ]),
+      [],
+    );
+
+  const split = (date: string): ProviderSplit => ({
+    date,
+    from: 1,
+    to: 2,
+    label: '2:1',
+  });
+
+  beforeEach(async () => {
+    operationsRepo = { find: jest.fn().mockResolvedValue([op({})]) };
+    assetsRepo = { find: jest.fn().mockResolvedValue([acao, cripto]) };
+    priceHistory = { load: jest.fn().mockResolvedValue(wege([])) };
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        PatrimonyService,
+        {
+          provide: getRepositoryToken(FixedIncomeApplication),
+          useValue: { find: jest.fn(), findOne: jest.fn() },
+        },
+        { provide: getRepositoryToken(Operation), useValue: operationsRepo },
+        { provide: getRepositoryToken(Asset), useValue: assetsRepo },
+        { provide: PortfolioService, useValue: { listPositions: jest.fn() } },
+        { provide: CdiSeriesService, useValue: { window: jest.fn() } },
+        { provide: QuoteService, useValue: { getQuotes: jest.fn() } },
+        { provide: PriceHistoryService, useValue: priceHistory },
+      ],
+    }).compile();
+
+    service = moduleRef.get(PatrimonyService);
+  });
+
+  it('pede o histórico desde a PRIMEIRA operação do papel', async () => {
+    operationsRepo.find.mockResolvedValue([
+      op({ operationDate: '2022-03-10' }),
+      op({ operationDate: '2020-05-04' }),
+    ]);
+
+    await service.loadMarketHistory(userId, new Date('2026-08-29T00:00:00Z'));
+
+    expect(priceHistory.load).toHaveBeenCalledWith(
+      [{ ticker: 'WEGE3', since: '2020-05-04' }],
+      new Date('2026-08-29T00:00:00Z'),
+    );
+  });
+
+  it('NÃO pede histórico de cripto — a cotação viria em dólar', async () => {
+    operationsRepo.find.mockResolvedValue([op({}), op({ assetId: cripto.id })]);
+
+    await service.loadMarketHistory(userId, new Date('2026-08-29T00:00:00Z'));
+
+    const [requests] = priceHistory.load.mock.calls[0] as [
+      { ticker: string }[],
+    ];
+    expect(requests.map((r) => r.ticker)).toEqual(['WEGE3']);
+  });
+
+  it('acusa o split que o provedor declara e o ledger não tem', async () => {
+    priceHistory.load.mockResolvedValue(wege([split('2021-04-28')]));
+
+    const { unregisteredSplits } = await service.loadMarketHistory(
+      userId,
+      new Date('2026-08-29T00:00:00Z'),
+    );
+
+    expect(unregisteredSplits).toEqual([
+      { ticker: 'WEGE3', date: '2021-04-28', ratio: '1:2' },
+    ]);
+  });
+
+  it('não acusa o que ESTÁ lançado, mesmo com 3 dias de diferença', async () => {
+    // A data do provedor é o pregão EX; a do ledger costuma ser a da
+    // deliberação. A janela de ±5 dias existe para isso.
+    operationsRepo.find.mockResolvedValue([
+      op({}),
+      op({
+        type: OperationType.SPLIT,
+        operationDate: '2021-04-25',
+        splitRatioFrom: 1,
+        splitRatioTo: 2,
+      }),
+    ]);
+    priceHistory.load.mockResolvedValue(wege([split('2021-04-28')]));
+
+    const { unregisteredSplits } = await service.loadMarketHistory(
+      userId,
+      new Date('2026-08-29T00:00:00Z'),
+    );
+
+    expect(unregisteredSplits).toEqual([]);
+  });
+
+  it('IGNORA split anterior à primeira compra — não havia posição para desdobrar', async () => {
+    // Sem este corte, um papel comprado depois do desdobramento travaria
+    // o backfill inteiro sem que houvesse nada a lançar.
+    priceHistory.load.mockResolvedValue(wege([split('2018-04-25')]));
+
+    const { unregisteredSplits } = await service.loadMarketHistory(
+      userId,
+      new Date('2026-08-29T00:00:00Z'),
+    );
+
+    expect(unregisteredSplits).toEqual([]);
   });
 });

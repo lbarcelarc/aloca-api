@@ -7,6 +7,7 @@ import { BcbSgsClient } from './bcb-sgs.client';
 import { CdiSeriesService } from './cdi-series.service';
 import { QuoteProviderClient } from './quote-provider.client';
 import { QuoteService } from './quote.service';
+import { PriceHistoryService } from './price-history.service';
 
 /**
  * Dados de mercado: a série do CDI (Banco Central) e a cotação de ação
@@ -31,7 +32,8 @@ import { QuoteService } from './quote.service';
     CdiSeriesService,
     QuoteProviderClient,
     QuoteService,
+    PriceHistoryService,
   ],
-  exports: [CdiSeriesService, QuoteService],
+  exports: [CdiSeriesService, QuoteService, PriceHistoryService],
 })
 export class MarketDataModule {}

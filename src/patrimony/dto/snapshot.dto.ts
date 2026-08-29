@@ -8,8 +8,10 @@ import {
 } from '../../common/serialization/response-scale.decorator';
 import {
   PatrimonyBasis,
+  SnapshotPriceSource,
   SnapshotValuation,
 } from '../entities/patrimony-snapshot.entity';
+import { PriceHistoryGap } from '../../market-data/price-history.service';
 
 const MONTH_REGEX = /^\d{4}-\d{2}(-\d{2})?$/;
 
@@ -31,6 +33,25 @@ export class CaptureSnapshotDto {
     description:
       'MARKET é recusado enquanto não houver cotação no sistema — o campo ' +
       'existe desde já para que a série nunca misture as duas naturezas.',
+  })
+  @IsOptional()
+  @IsEnum(PatrimonyBasis)
+  basis?: PatrimonyBasis;
+}
+
+/**
+ * O `basis` do backfill, e ele é OPCIONAL com default COST de propósito:
+ * a rota existia sem corpo nenhum, e um campo novo obrigatório quebraria o
+ * `aloca-web` no ar — a regra que vale desde o Bloco 3c.
+ */
+export class BackfillDto {
+  @ApiPropertyOptional({
+    enum: PatrimonyBasis,
+    default: PatrimonyBasis.COST,
+    description:
+      'COST reconstrói do ledger. MARKET reconstrói do FECHAMENTO de cada ' +
+      'mês, buscado no provedor de preço — e é recusado com 409 quando o ' +
+      'ledger está defasado de um evento corporativo que a bolsa registrou.',
   })
   @IsOptional()
   @IsEnum(PatrimonyBasis)
@@ -166,12 +187,58 @@ export class PatrimonySnapshotPoint {
   composition: SnapshotComposition;
 
   @ApiProperty({
+    enum: SnapshotPriceSource,
+    nullable: true,
+    example: SnapshotPriceSource.HISTORICAL_SERIES,
+    description:
+      'De ONDE veio o preço. HISTORICAL_SERIES é o fechamento do próprio ' +
+      'mês (reconstrução); CAPTURE é o preço corrente do dia em que a ' +
+      'linha foi escrita, e só existe em pontos gravados antes de a ' +
+      'reconstrução existir. Nulo em COST, que não usa preço. Um ponto ' +
+      'CAPTURE ao lado de pontos HISTORICAL_SERIES não é comparável com ' +
+      'eles com o mesmo rigor — é essa a informação.',
+  })
+  priceSource: SnapshotPriceSource | null;
+
+  @ApiProperty({
     example: '2026-08-01T03:00:00.000Z',
     description:
       'Quando a linha foi gravada. Distante do mês de referência = veio ' +
       'de backfill, não do fechamento.',
   })
   capturedAt: Date;
+}
+
+/**
+ * Um papel que não pôde ser precificado, com a razão.
+ *
+ * O HISTÓRICO É OPORTUNISTA: papel deslistado, ticker trocado ou provedor
+ * fora do ar somem do preço, e a posição entra pelo CUSTO — nunca em zero,
+ * nunca sumindo da soma. Sem esta lista, o ponto pareceria inteiramente a
+ * mercado, que é o silêncio que este projeto recusa desde o Bloco 3.
+ *
+ * As razões não são intercambiáveis: `NOT_LISTED_YET` (o papel não existia
+ * naquele mês) não pede providência nenhuma, enquanto `NO_HISTORY` e
+ * `UNKNOWN_TICKER` pedem conferir o cadastro do ticker, e
+ * `PROVIDER_UNAVAILABLE` só pede tentar de novo.
+ */
+export class SnapshotHistoryGap implements PriceHistoryGap {
+  @ApiProperty({ example: 'WEGE3' })
+  ticker: string;
+
+  @ApiProperty({
+    example: 'NOT_LISTED_YET',
+    description:
+      'NOT_LISTED_YET | NO_HISTORY | UNKNOWN_TICKER | PROVIDER_UNAVAILABLE',
+  })
+  reason: PriceHistoryGap['reason'];
+
+  @ApiProperty({
+    example:
+      'WEGE3 ainda não era negociado em 2019-03-31 — a primeira negociação conhecida é 2021-06-15. A posição deste mês entra pelo custo, e não há o que corrigir.',
+    description: 'Frase pronta para a tela. Nunca casar com regex.',
+  })
+  note: string;
 }
 
 export class CaptureSnapshotResult {
@@ -199,6 +266,14 @@ export class CaptureSnapshotResult {
   previousTotal?: Decimal;
 
   @ApiPropertyOptional({
+    type: [SnapshotHistoryGap],
+    description:
+      'Papéis que entraram a CUSTO neste ponto por falta de preço na data, ' +
+      'com a razão de cada um. Ausente quando todos foram precificados.',
+  })
+  historyGaps?: SnapshotHistoryGap[];
+
+  @ApiPropertyOptional({
     example:
       'O ledger deste mês mudou, então os 2 meses seguintes que já têm snapshot também estão desatualizados. Reconstrua a série de patrimônio para regravar todos os meses de uma vez.',
     description:
@@ -224,6 +299,15 @@ export class BackfillResult {
 
   @ApiProperty({ type: [PatrimonySnapshotPoint] })
   snapshots: PatrimonySnapshotPoint[];
+
+  @ApiPropertyOptional({
+    type: [SnapshotHistoryGap],
+    description:
+      'Papéis sem preço em algum mês da série, deduplicados por papel e ' +
+      'razão — um papel deslistado aparece em todos os meses, e repetir a ' +
+      'lacuna esconderia as outras.',
+  })
+  historyGaps?: SnapshotHistoryGap[];
 }
 
 export class RemoveSnapshotParamsDto {
@@ -240,10 +324,10 @@ export class RemoveSnapshotQueryDto {
     enum: PatrimonyBasis,
     default: PatrimonyBasis.COST,
     description:
-      'Qual série remover. O default é COST porque remover COST é ' +
-      'reversível — o ledger reconstrói o ponto. Remover MARKET exige ' +
-      'nomear a base, porque na maior parte dos casos é PERDA DEFINITIVA: ' +
-      'o preço daquele fechamento não é recuperável.',
+      'Qual série remover. O default é COST porque é a série mais pedida ' +
+      'e a mais barata de refazer (só o ledger). Remover MARKET exige ' +
+      'nomear a base: ela também se reconstrói, mas depende de o provedor ' +
+      'externo ainda ter o histórico daquele papel.',
   })
   @IsOptional()
   @IsEnum(PatrimonyBasis)
@@ -254,10 +338,10 @@ export class RemoveSnapshotQueryDto {
  * O que foi removido, e se dá para ter de volta.
  *
  * O ponto removido SAI NA RESPOSTA em vez de a rota responder 204 vazio, e
- * a razão é a mesma que torna esta rota necessária: para MARKET, esta
- * resposta é o ÚNICO registro que vai sobrar do número apagado. Um 204
- * levaria embora um valor irreproduzível sem deixar rastro nenhum, nem
- * para conferir se o mês certo foi apagado.
+ * a razão sobreviveu à reconstrução: MARKET volta do provedor, e o
+ * provedor pode não ter mais o papel. Nesse caso esta resposta é o ÚNICO
+ * registro do número apagado — um 204 o levaria embora sem deixar nem como
+ * conferir se o mês certo foi removido.
  */
 export class RemoveSnapshotResult {
   @ApiProperty({
@@ -270,16 +354,18 @@ export class RemoveSnapshotResult {
   rowsRemoved: number;
 
   @ApiProperty({
-    example: false,
+    example: true,
     description:
-      'Se este ponto pode ser gerado de novo. COST sempre pode (é função ' +
-      'do ledger); MARKET só quando o mês é o que acabou de fechar.',
+      'Se este ponto pode ser gerado de novo. Hoje as duas séries podem: ' +
+      'COST do ledger, MARKET do fechamento histórico. O que difere é a ' +
+      'DEPENDÊNCIA, e ela está escrita em `consequence` — MARKET depende ' +
+      'de um provedor externo que pode não ter mais o papel.',
   })
   recapturable: boolean;
 
   @ApiProperty({
     example:
-      'Este ponto não pode ser recapturado: a série a mercado só é capturável no mês que acabou de fechar, porque o sistema conhece apenas o preço de hoje.',
+      'Este ponto é reconstruível a partir do fechamento daquele mês. A ressalva é a fonte: o preço vem de um provedor externo, que pode não ter mais o histórico daquele papel.',
     description:
       'A consequência da remoção, escrita por extenso. Viaja no payload ' +
       'pela mesma razão que `answers`: a tela não pode ter que inferir se ' +

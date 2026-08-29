@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-765 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+787 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -62,7 +62,7 @@ usuário, que trouxe 5; 703 antes da suspeita de evento corporativo, que trouxe 
 **mais 17 testes de
 constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-765 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
+787 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — o 83º apareceu com a composição do ponto da série; este registro dizia
 722/82 e estava 19 testes atrasado, medido em 29/08/2026 antes de qualquer mudança nova). Ver "Testes de constraint" logo abaixo.
 
@@ -1375,54 +1375,92 @@ provedor produz série silenciosamente ERRADA em todo ponto anterior a um desdob
 sempre para menos. Por isso a detecção de split não é feature vizinha desta: é
 pré-requisito dela.
 
-#### O que ESTÁ no código e o que está só DECIDIDO
+#### A reconstrução, implementada em 29/08/2026
 
-**No código (29/08/2026):** o parsing (`fetchDailyCloses`, `split-match.util.ts`) e a
-coluna `patrimony_snapshots.priceSource`, com o CHECK que a amarra. **Decidido e ainda
-NÃO implementado:** a reconstrução em si e a recusa descrita abaixo. Esta distinção está
-aqui de propósito — registro que descreve garantia inexistente faz quem lê parar de
-verificar, que é o defeito que a linha do filtro por `userId` já custou uma vez.
+**Sem migration nova**: o esquema já tinha o que faltava (`priceSource`, do Phase12). Tudo
+abaixo é leitura, cálculo e payload.
 
-- **A procedência é gravada na linha** (`CAPTURE` | `HISTORICAL_SERIES`), e é ela que
-  torna a assimetria APLICÁVEL: sem o campo, um ponto de julho escrito com o preço de
-  14/09 é indistinguível de um escrito com o fechamento de 31/07. `priceAsOf` diz a DATA
-  do preço; não diz se aquela data é o corte por construção ou por acaso. A regra que
-  ela sustenta: **reconstruir pode regravar** (inclusive por cima de uma captura — é
-  trocar número pior por número melhor, com a procedência dizendo o que houve);
-  **capturar a preço de hoje não regrava nada.**
-- **A lacuna de split RECUSA O BACKFILL INTEIRO, não o ticker** — 409 nomeando ticker,
-  data e razão. A razão é aritmética e não é rigor: cada ponto da série é a SOMA de
-  todos os papéis, então um ticker defasado corrompe TODOS os pontos, não só a linha
-  dele. Recusar só o papel produziria série completa e errada, que é o pior desfecho
-  possível — pior que série ausente, porque desenha normalmente.
-- **O GRUPAMENTO entra na recusa**, ao contrário da suspeita por razão de preço. Lá ele
-  ficou fora por falso positivo (papel que dobrou dá o mesmo número, e o aviso cairia na
-  melhor posição da carteira); aqui não há inferência nenhuma — o provedor DECLARA o
-  evento. Medido: MGLU3 declara `1:10` em 27/05/2024.
-- **A bonificação continua fora**, e a ausência dela no provedor não prova nada:
-  `events.splits` não a traz, e ela também mexe no preço médio.
-- **O recorte por período é de quem chama**, e é o ponto em que essa recusa vira armadilha:
-  split anterior à primeira compra não é lacuna do ledger — não havia posição para
-  desdobrar —, e passá-lo adiante viraria recusa FALSA travando um backfill legítimo, sem
-  nada que o usuário pudesse lançar para destravar. `unregisteredSplits` compara as duas
-  listas que recebe e nada mais; cortar pela data da primeira operação do par é
-  responsabilidade do consumidor, e está escrito no docblock dele.
+- **`getMarketCompositionAt(userId, date, history?)`.** Com histórico, o preço de cada
+  papel é o FECHAMENTO do corte; sem ele, é a cotação de hoje. São dois números
+  diferentes para o mesmo mês, e é por isso que a linha declara qual dos dois a
+  produziu.
+- **`PriceHistoryService` baixa UMA série por papel, do primeiro negócio até HOJE.** Até
+  hoje, não até o corte: um desdobramento POSTERIOR ao corte também ajusta os fechamentos
+  anteriores a ele, e buscar só até o corte esconderia justamente o split que precisa ser
+  desfeito. E uma vez por reconstrução, não uma por mês — o backfill percorre dezenas de
+  meses sobre os mesmos papéis, e uma consulta por (papel × mês) contra um provedor não
+  oficial é a forma mais rápida de ser bloqueado.
+- **O preço do corte é o do ÚLTIMO PREGÃO ATÉ ELE**, não o do dia exato: 31 de julho pode
+  ser sábado, e exigir a data exata faria o mês cair a custo por causa do calendário.
+  `priceAsOf` diz qual pregão foi usado, então a aproximação nunca é silenciosa.
+- **Toda linha MARKET nova nasce `HISTORICAL_SERIES`.** `CAPTURE` sobrevive só no que foi
+  gravado antes disso — nada mais o escreve. É o que faz "reconstruído vence capturado"
+  ser regra sobre o passado, e não uma escolha a cada gravação.
+- **Reconstruir REGRAVA, com `recalculated` e `previousTotal`, no formato que COST já
+  usava.** A assimetria mudou de lugar: não é mais "COST recalcula, MARKET congela", é
+  "reconstrução regrava, captura a preço de hoje não". O que era proibido continua
+  proibido — pôr a foto de hoje no lugar do histórico.
+- **`staleMonthsWarning` deixou de afirmar a causa.** Dizia "o ledger deste mês mudou";
+  com a reconstrução o valor também muda quando o ponto antigo era captura, e o
+  diagnóstico estaria errado. Agora diz que o VALOR mudou.
+- **Remover MARKET deixou de ser perda definitiva**, e o payload mudou junto: `recapturable`
+  é `true` nas duas séries, e a `consequence` passou a separar DE QUEM cada uma depende —
+  COST volta do ledger (banco próprio), MARKET volta do provedor, que pode não ter mais o
+  papel.
+- **`POST /patrimony/snapshots/backfill` passou a aceitar `basis` no corpo**, opcional com
+  default COST: a rota não tinha corpo nenhum, e campo novo obrigatório em rota existente
+  quebraria o `aloca-web` no ar.
+- **Cripto fica fora da busca de histórico** (a cotação viria em dólar, e não há câmbio) e
+  renda fixa não tem ticker. Pedir histórico delas geraria lacuna para papel que nunca teve
+  preço a buscar, e lacuna que não pede providência é ruído.
 
-**Migration `Phase12SnapshotPriceSource1787370000000`, aditiva**, com `varchar` + CHECK em
-vez de enum de Postgres (a armadilha do Bloco 4a). **COM backfill, ao contrário do
-Phase11, e a diferença é o que separa fato de palpite**: até ela existia UM só caminho de
-gravação de MARKET, então `CAPTURE` nas linhas existentes é demonstrável — enquanto um
-`priceAsOf` retroativo teria sido inventado. O CHECK amarra os dois sentidos (MARKET exige
-procedência, COST exige a ausência dela).
+**As três lacunas NÃO são intercambiáveis, e é o que o item do pré-IPO existe para
+garantir:** `NOT_LISTED_YET` (o papel não era negociado naquele mês) não pede providência
+nenhuma; `NO_HISTORY` e `UNKNOWN_TICKER` pedem conferir o ticker; `PROVIDER_UNAVAILABLE` só
+pede tentar de novo. As duas primeiras produzem a MESMA lista vazia de fechamentos —
+`firstTradeDate` é o que as separa, e sem ele a razão devolvida estaria errada em metade
+dos casos, com cara de diagnóstico. O texto do pré-IPO diz também que, se o papel trocou de
+ticker, o histórico anterior está sob o ticker antigo — porque é aí que o "papel novo" do
+provedor costuma ser papel velho do usuário.
 
-Medido contra Postgres 16 em container, em 29/08/2026: **up / down / up** com linha legada
-dentro, o backfill marcando a linha MARKET antiga como `CAPTURE` e deixando a COST nula, o
-CHECK recusando os dois estados sem significado e aceitando os dois válidos, e
-`migration:generate` sem nenhuma diferença nova (só o desvio já conhecido da FK de
-`operationId`). **O `down` não é inócuo, e isso está medido**: nenhuma linha se perde, mas
-a procedência sim, e o `up` seguinte devolve TODA linha MARKET como `CAPTURE` — inclusive
-as que eram reconstrução. Depois do down a informação não existe em lugar nenhum, e a
-saída é reconstruir de novo.
+**O histórico é OPORTUNISTA, e nada é persistido.** Papel deslistado, ticker trocado ou
+provedor fora do ar somem do preço, a posição entra pelo CUSTO e a lacuna sai no payload
+(`historyGaps`), deduplicada por papel e razão — um papel deslistado aparece em todos os
+meses, e repetir a lacuna cinquenta vezes esconderia as outras. **A tabela de fechamentos
+diários foi recusada por ora**: sem ela, o pior caso é uma reconstrução mais pobre num dia
+ruim, e reconstruir de novo conserta; com ela, o pior caso é uma tabela crescendo todo dia
+para todo papel no free tier. Se o histórico do provedor encurtar de verdade, a decisão se
+inverte — e aí é migration.
+
+##### Medido contra Postgres 16 e o provedor real (29/08/2026)
+
+App compilada, `NODE_ENV=production`, banco em container, por HTTP. Carteira: WEGE3
+comprada em 02/2021 (antes do desdobramento 2:1 de 28/04/2021), ASAI3 comprada em 11/2020
+(a primeira negociação do papel é 01/03/2021) e ZZZZ99, que não existe.
+
+- **A recusa nomeou os dois eventos** — `WEGE3 em 2021-04-28 (1:2); ASAI3 em 2021-08-12
+  (1:5)` — e **zero linha foi gravada**. O 1:5 da ASAI3 não estava no plano: apareceu do
+  dado real, que é o que este tipo de medição serve para trazer.
+- **A janela de ±5 dias, ponta a ponta**: o mesmo desdobramento lançado com 7 dias de
+  defasagem seguiu recusado; corrigido para 3 dias, o backfill passou. Os 69 meses foram
+  gravados.
+- **Os valores batem com uma conta independente feita direto do provedor**: fev/2021
+  10.855,00, mar/2021 11.198,00 e abr/2021 11.096,50. Os três exercitam coisas diferentes —
+  fevereiro usa o fator 2 de um split que só aconteceu em abril; março usa o fator 5 de um
+  split de agosto, cinco meses DEPOIS do corte; abril já está com a quantidade dobrada e
+  fator 1, porque o split é anterior ao corte.
+- **`previousTotal`**: um ponto de 2021-03 forjado como `CAPTURE` (9.999,00, `priceAsOf`
+  de 2026-08-29) foi regravado pela reconstrução para 11.198,00, com `recalculated: true`,
+  `previousTotal: 9999.00` e o `priceAsOf` indo para 2021-03-31 — que é a melhora inteira
+  resumida num campo.
+- **As lacunas saíram nomeadas**: `ASAI3 NOT_LISTED_YET` e `ZZZZ99 UNKNOWN_TICKER`, as
+  duas com a posição dentro do total, a custo.
+- COST inalterado (69 meses, sem `historyGaps`), 787 testes unitários, e as 83 suítes
+  gated (17 de constraint, 63 de isolamento, 3 do anual frio) passando no mesmo banco.
+
+**Verificado por mutação:** trocar `>` por `>=` no fator acumulado derruba 2 testes; tirar
+a distinção de pré-IPO derruba 1; exigir fechamento na data exata do corte derruba 1; e
+fazer um papel que falha derrubar os outros derruba 1.
 
 ## CDI indexado — market-data, bloco A (26/08/2026)
 
@@ -2173,9 +2211,10 @@ Estado do schema em produção (Neon), a CONFERIR com `migration:show` antes de 
 - **Não apresentar total de patrimônio sem a composição junto.** Ele é sempre uma mistura
   (ações a preço, ações sem cotação a custo, renda fixa a modelo); o que não pode é a
   mistura ser silenciosa.
-- **Não gravar snapshot MARKET de mês antigo nem regravar um já capturado A PARTIR DO
-  PREÇO DE HOJE** (a regra segue inteira para essa fonte; o que mudou em 29/08/2026 é que
-  a série HISTÓRICA de fechamentos abre a reconstrução — ver a seção da assimetria). O
+- **Não gravar snapshot MARKET de mês antigo A PARTIR DO PREÇO DE HOJE.** Reconstruir do
+  fechamento daquele mês é o caminho certo e existe desde 29/08/2026; o que continua
+  proibido é usar o preço corrente para trás — para trás ele mente, e por cima de um ponto
+  reconstruído ele apaga o número melhor. O
   preço
   disponível é o de hoje: para trás ele mente, e por cima ele apaga o histórico.
 - Não misturar apuração fiscal entre classes de ativo diferentes.
