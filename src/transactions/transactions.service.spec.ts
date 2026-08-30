@@ -1183,4 +1183,125 @@ describe('TransactionsService', () => {
       );
     });
   });
+
+  /**
+   * NASCER PAGO, EM UMA CHAMADA.
+   *
+   * Registrar o que JÁ aconteceu custava criar e depois `PATCH /:id/pay`,
+   * com uma janela real entre as duas: falhando a segunda, sobra um
+   * lançamento pendente que ninguém pediu. Medido no aloca-web em
+   * 30/08/2026 — era o defeito do pagamento de fatura, que a fatura só
+   * conta PAGA.
+   */
+  describe('nascer pago com paidAt', () => {
+    it('lançamento com paidAt nasce PAID, e a data é a informada', async () => {
+      const [tx] = await service.create(userId, {
+        type: TransactionType.EXPENSE,
+        description: 'Mercado de ontem',
+        categoryId: category.id,
+        accountId: account.id,
+        amount: '150.00',
+        competenceDate: '2026-08-17',
+        dueDate: '2026-08-20',
+        paidAt: '2026-08-20T12:00:00.000Z',
+      });
+
+      expect(tx.status).toBe(TransactionStatus.PAID);
+      expect(tx.paidAt?.toISOString()).toBe('2026-08-20T12:00:00.000Z');
+    });
+
+    it('TESTE PELO NEGATIVO: sem paidAt continua nascendo PENDENTE', async () => {
+      // O agendamento não pode virar pagamento por conveniência do default.
+      const [tx] = await service.create(userId, {
+        type: TransactionType.EXPENSE,
+        description: 'Aluguel do mês que vem',
+        categoryId: category.id,
+        accountId: account.id,
+        amount: '150.00',
+        competenceDate: '2026-09-01',
+        dueDate: '2026-09-05',
+      });
+
+      expect(tx.status).toBe(TransactionStatus.PENDING);
+      expect(tx.paidAt).toBeNull();
+    });
+
+    /**
+     * A RECUSA É A RESPOSTA CERTA, e não uma escolha em silêncio: marcar as
+     * doze parcelas quitaria um ano de dívida futura; marcar só a primeira é
+     * regra que ninguém pediu. As duas leituras são plausíveis, então quem
+     * decide não pode ser a API.
+     */
+    it('TESTE PELO NEGATIVO: paidAt com parcelamento é RECUSADO, não interpretado', async () => {
+      await expect(
+        service.create(userId, {
+          type: TransactionType.EXPENSE,
+          description: 'Notebook em 12x',
+          categoryId: category.id,
+          accountId: account.id,
+          amount: '1200.00',
+          competenceDate: '2026-08-05',
+          dueDate: '2026-08-10',
+          installmentTotal: 12,
+          paidAt: '2026-08-10T12:00:00.000Z',
+        }),
+      ).rejects.toThrow(/parcelado não pode nascer pago/);
+    });
+
+    it('installmentTotal 1 com paidAt passa: não há parcela futura para quitar', async () => {
+      // O limite é o parcelamento de verdade, não a presença do campo.
+      const [tx] = await service.create(userId, {
+        type: TransactionType.EXPENSE,
+        description: 'Compra à vista',
+        categoryId: category.id,
+        accountId: account.id,
+        amount: '150.00',
+        competenceDate: '2026-08-17',
+        dueDate: '2026-08-20',
+        installmentTotal: 1,
+        paidAt: '2026-08-20T12:00:00.000Z',
+      });
+
+      expect(tx.status).toBe(TransactionStatus.PAID);
+    });
+
+    describe('transferência', () => {
+      const destino = { ...account, id: 1007, name: 'Cartão' };
+
+      beforeEach(() => {
+        accountsRepo.findOne
+          .mockResolvedValueOnce(account)
+          .mockResolvedValueOnce(destino);
+      });
+
+      it('nasce PAGA com paidAt — o caso do pagamento de fatura', async () => {
+        const transfer = await service.createTransfer(userId, {
+          description: 'Pagamento da fatura de Setembro de 2026',
+          fromAccountId: account.id,
+          toAccountId: destino.id,
+          amount: '100.00',
+          competenceDate: '2026-09-01',
+          dueDate: '2026-09-11',
+          paidAt: '2026-08-30T12:00:00.000Z',
+        });
+
+        expect(transfer.status).toBe(TransactionStatus.PAID);
+        expect(transfer.paidAt?.toISOString()).toBe('2026-08-30T12:00:00.000Z');
+      });
+
+      it('TESTE PELO NEGATIVO: sem paidAt a transferência segue PENDENTE', async () => {
+        const transfer = await service.createTransfer(userId, {
+          description: 'Reserva agendada',
+          fromAccountId: account.id,
+          toAccountId: destino.id,
+          amount: '100.00',
+          competenceDate: '2026-09-01',
+          dueDate: '2026-09-11',
+        });
+
+        expect(transfer.status).toBe(TransactionStatus.PENDING);
+        expect(transfer.paidAt).toBeNull();
+      });
+    });
+  });
 });

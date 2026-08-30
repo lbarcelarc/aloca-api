@@ -64,6 +64,24 @@ export class TransactionsService {
     private readonly accounts: Repository<Account>,
   ) {}
 
+  /**
+   * O par (status, paidAt) de um lançamento que pode nascer pago.
+   *
+   * Existe como função, e não como duas linhas repetidas em `create` e
+   * `createTransfer`, porque o par tem de andar junto: `PAID` sem `paidAt`
+   * é uma linha que entra no saldo sem dizer quando, e `paidAt` com
+   * `PENDING` é uma data de pagamento que não aconteceu. Escrito duas
+   * vezes, um dos dois lados divergiria na primeira mudança.
+   */
+  private nascimento(paidAt?: string): {
+    status: TransactionStatus;
+    paidAt: Date | null;
+  } {
+    return paidAt
+      ? { status: TransactionStatus.PAID, paidAt: new Date(paidAt) }
+      : { status: TransactionStatus.PENDING, paidAt: null };
+  }
+
   async create(
     userId: number,
     dto: CreateTransactionDto,
@@ -84,6 +102,21 @@ export class TransactionsService {
     this.assertNotCreditCard(account);
 
     const installmentTotal = dto.installmentTotal ?? 1;
+
+    // "JÁ PAGUEI" SOBRE UM PARCELAMENTO NÃO TEM UMA LEITURA SÓ, e por isso
+    // é recusa e não escolha: marcar as doze parcelas quitaria um ano de
+    // dívida futura de uma vez; marcar só a primeira é regra que ninguém
+    // pediu. Escolher uma em silêncio entregaria a metade dos clientes o
+    // oposto do que quis, sem nada na resposta acusando.
+    if (dto.paidAt && installmentTotal > 1) {
+      throw new BadRequestException(
+        'Um lançamento parcelado não pode nascer pago: cada parcela tem o ' +
+          'vencimento dela, e marcar todas de uma vez quitaria as futuras. ' +
+          'Crie o parcelamento e marque como paga a parcela que já foi paga.',
+      );
+    }
+
+    const nascimento = this.nascimento(dto.paidAt);
     const totalAmount = new Decimal(dto.amount);
     const installmentAmounts = splitInstallments(totalAmount, installmentTotal);
 
@@ -98,7 +131,8 @@ export class TransactionsService {
         // O DTO restringe a INCOME/EXPENSE (transferência tem endpoint
         // próprio); os enums são distintos, mas os valores coincidem.
         type: dto.type as unknown as TransactionKind,
-        status: TransactionStatus.PENDING,
+        status: nascimento.status,
+        paidAt: nascimento.paidAt,
         amount: installmentAmounts[i],
         description: dto.description,
         categoryId: category.id,
@@ -283,10 +317,12 @@ export class TransactionsService {
       );
     }
 
+    const nascimento = this.nascimento(dto.paidAt);
     const transfer = this.transactions.create({
       userId,
       type: TransactionKind.TRANSFER,
-      status: TransactionStatus.PENDING,
+      status: nascimento.status,
+      paidAt: nascimento.paidAt,
       amount: new Decimal(dto.amount),
       description: dto.description,
       categoryId: null,

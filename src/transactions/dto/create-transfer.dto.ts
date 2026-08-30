@@ -83,6 +83,25 @@ export class CreateTransferDto {
   @IsDateString()
   dueDate: string;
 
+  /**
+   * Mesma ideia do lançamento: informado, a transferência NASCE PAGA.
+   *
+   * Aqui o caso concreto é o pagamento de fatura. A tela mandava criar e
+   * depois marcar, e a fatura só conta transferência PAGA — entre as duas
+   * chamadas a fatura seguia "aberta" com o pagamento já lançado. Sem
+   * parcelamento neste DTO, não há a ambiguidade que a recusa do
+   * lançamento trata.
+   */
+  @ApiPropertyOptional({
+    example: '2026-08-10T14:30:00.000Z',
+    description:
+      'Quando o dinheiro efetivamente andou. Informado, o lançamento NASCE ' +
+      'PAGO e já entra no saldo; ausente, nasce PENDENTE e o saldo só se ' +
+      'move quando ele for marcado como pago.',
+  })
+  @IsOptional()
+  @IsDateString()
+  paidAt?: string;
   @ApiPropertyOptional({ example: 'TED para a reserva', maxLength: 500 })
   @IsOptional()
   @IsString()
