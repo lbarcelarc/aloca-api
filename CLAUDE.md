@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-788 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+805 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -62,7 +62,7 @@ usuário, que trouxe 5; 703 antes da suspeita de evento corporativo, que trouxe 
 **mais 17 testes de
 constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-788 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
+805 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — o 83º apareceu com a composição do ponto da série; este registro dizia
 722/82 e estava 19 testes atrasado, medido em 29/08/2026 antes de qualquer mudança nova). Ver "Testes de constraint" logo abaixo.
 
@@ -1473,6 +1473,94 @@ comprada em 02/2021 (antes do desdobramento 2:1 de 28/04/2021), ASAI3 comprada e
 a distinção de pré-IPO derruba 1; exigir fechamento na data exata do corte derruba 1; e
 fazer um papel que falha derrubar os outros derruba 1.
 
+#### A decomposição do mês: `G = V_fim − V_início − F` (30/08/2026)
+
+**Sem migration, derivada na leitura, mensal.** A granularidade diária ficou fora: exigiria
+preço de todo dia para todo papel, e o ganho diário não responde nenhuma pergunta que a
+pessoa faça.
+
+A série a mercado sobe por dois motivos que não se parecem em nada — o dono aportou, ou o
+patrimônio rendeu — e a curva mostra os dois somados. `netFlow` é o dinheiro que atravessou
+a fronteira da carteira no mês; o que sobra da variação é ganho.
+
+- **O fluxo é o financeiro EFETIVO**: compra entra com as taxas somadas, venda sai com elas
+  subtraídas — o mesmo número do movimento de caixa do Bloco 3c. **Usar `ΔCUSTO` no lugar
+  estaria errado, e em silêncio**: a venda reduz o custo pelo PREÇO MÉDIO das cotas
+  vendidas, não pelo valor recebido, então num mês com venda lucrativa a diferença
+  apareceria como ganho — ganho que já tinha sido contado quando o papel valorizou.
+- **Uma consulta por fonte para a série INTEIRA**, não uma por mês: 69 pontos × 3 consultas
+  contra o Neon no free tier é a diferença entre a tela abrir e a tela demorar.
+- **Evento corporativo não é fluxo** (muda quantidade, não valor a mercado). **Dividendo e
+  JCP também não** — e é aí que mora o vazamento, abaixo.
+- **Resgate de renda fixa sai pelo valor BRUTO**, que é como a aplicação estava dentro de
+  `V`. Resgate sem valor gravado é IGNORADO, não subtraído como zero: zero faria o ganho do
+  mês absorver o resgate inteiro como prejuízo.
+
+**AS QUATRO RECUSAS, e por que recusar é melhor que estimar.** Número errado com cara de
+rendimento é o pior desfecho possível numa tela de patrimônio — pior que campo vazio, que
+ao menos se percebe. `value` vem `null` com a razão escrita quando:
+
+1. **a composição mudou** (rótulo `valuation` diferente entre os dois meses);
+2. **o contador de posições sem cotação saiu do zero** (ou entrou nele) — é o caso que o
+   rótulo sozinho não pega: a PETR4 a custo em julho e cotada em agosto faz a chegada da
+   COTAÇÃO virar valorização fabricada;
+3. **um mês é CAPTURA e o outro é reconstrução** — os dois preços são de dias diferentes
+   por natureza, e a distância entre eles entraria no ganho;
+4. **o mês anterior falta na série** (ou é o primeiro ponto): a diferença cobriria mais de
+   um mês, e o campo promete o ganho DO mês.
+
+**O limite da checagem de composição está declarado, e não é pequeno**: o ponto guarda
+QUANTAS posições entraram a preço e a custo, não QUAIS. Uma troca — PETR4 sai do custo e
+VALE3 entra — mantém os contadores e passa. O que a checagem pega é a mudança de base
+visível no ponto, que é o caso comum.
+
+**O VAZAMENTO DO PROVENTO SAI NO `doesNotAnswer` DESDE O PRIMEIRO DIA**, inclusive nos
+pontos que TÊM ganho. Provento não é modelado como saída de caixa: na data-ex o preço cai,
+a posição não muda, e `G` sai menor exatamente pelo valor do dividendo. **No Brasil isso é
+quase toda carteira** — sem a frase, a carteira de dividendos pareceria a que menos rende,
+que é a conclusão oposta à verdade. O IR e o IOF retidos num resgate de renda fixa vazam
+do mesmo jeito e entram na mesma frase. Tratá-los como fluxo seria pior: `totalAmount` não
+declara se é bruto ou líquido, e o JCP tem 15% retido — o número seria inventado.
+
+Quando a parte a custo é ESTÁVEL nos dois meses (não há troca de base), o ganho é
+calculado e a ressalva sai junto: essa parte não varia, e o ganho vale só para o resto.
+
+**XIRR ficou de fora, e a recomendação é que continue.** Não é o custo do solver (é
+Newton sobre uma NPV, e o `decimal.js` faz expoente fracionário). São três coisas: os
+mesmos vazamentos o contaminam, e uma PORCENTAGEM esconde o viés pior que um valor
+absoluto — R$ 927,90 se compara com os dividendos recebidos, "8,4% a.a." não; a recusa
+ficaria grosseira, porque uma única troca de base no período derrubaria o número do
+período INTEIRO, e numa série jovem isso é o caso comum; e falta política de convergência
+e de múltiplas trocas de sinal, que nunca pode devolver número plausível em silêncio. O
+passo intermediário barato, se a pergunta apertar, é o ganho ACUMULADO num intervalo —
+soma dos meses calculáveis, recusando o intervalo se algum mês foi recusado. Aditivo, sem
+solver, e com a mesma honestidade de recusa.
+
+##### Medido contra Postgres 16, com cotação real (30/08/2026)
+
+Carteira: PETR4 comprada em 05/2026 (100 @ 30,00 + 9,90), reforço em 07/2026 (50 @ 36,00 +
+5,10), **dividendo de R$ 180,00 lançado em 20/07** e um papel sem cotação comprado em
+06/2026.
+
+- **Julho**: `V_ini` 3.780,00, `V_fim` 6.513,00, `F` 1.805,10, **`G` 927,90** — conferido à
+  mão. **O dividendo NÃO entrou em `F`**, e é exatamente o vazamento: com ele como saída,
+  `G` seria 1.107,90. A diferença é o valor do provento, como a frase diz.
+- **Junho recusado** por troca de base (maio `MARKET`, junho `MISTA`, depois da compra do
+  papel sem cotação), com os dois rótulos na mensagem.
+- **Julho contra junho, ambos `MISTA` com a mesma posição a custo**: ganho calculado, com a
+  ressalva de que essa parte não varia.
+- **Recusa por adjacência** medida apagando o ponto de junho: julho passou a apontar o
+  anterior como 2026-05 e recusou.
+- **Recusa por procedência** medida forçando junho a `CAPTURE`: julho reconstruído contra
+  junho capturado recusou com "não foram apurados do mesmo jeito".
+- **O recorte não tira o ganho do primeiro ponto**: pedindo só julho, o ponto anterior veio
+  do banco (junho) e `G` saiu 927,90 igual.
+
+**Verificado por mutação:** não descontar o fluxo derruba 4 testes; tirar a checagem de
+troca de base derruba 3; tirar a de adjacência derruba 1; tirar o vazamento do provento da
+frase derruba 1; somar as taxas na venda em vez de subtrair derruba 1; e fazer resgate sem
+valor gravado virar zero subtraído derruba 1.
+
 ## CDI indexado — market-data, bloco A (26/08/2026)
 
 Um CDB contratado a "115% do CDI" era cadastrado como 115% AO ANO, porque
@@ -1727,6 +1815,7 @@ recusando cartão sem os dias, conta de caixa com os dias e dia fora da faixa; e
 inteiro por HTTP — compra antes, NO dia e depois do fechamento, 12x caindo em 12
 faturas, pagamento zerando a fatura sem mexer no caixa, estorno caindo na fatura
 seguinte, e a compra pós-mudança usando a regra nova enquanto as antigas não se moveram.
+
 
 ### Pendência declarada: `spent` do orçamento não tem sinal
 

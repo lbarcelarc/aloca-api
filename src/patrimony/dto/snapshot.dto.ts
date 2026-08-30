@@ -141,6 +141,82 @@ export class SnapshotComposition {
 }
 
 /**
+ * A DECOMPOSIÇÃO DO MÊS: `G = V_fim − V_início − F`.
+ *
+ * A série a mercado sobe por dois motivos que não se parecem em nada — o
+ * dono aportou, ou o patrimônio rendeu — e a curva mostra os dois somados.
+ * `netFlow` é o dinheiro que atravessou a fronteira da carteira no mês, e
+ * tirá-lo da variação é o que sobra de GANHO.
+ *
+ * ---
+ * O GANHO É RECUSADO QUANDO A COMPOSIÇÃO MUDOU, E ISSO NÃO É CONSERVADORISMO
+ *
+ * Se em julho a PETR4 entrou a CUSTO e em agosto entrou COTADA, a diferença
+ * entre os dois pontos contém a chegada da cotação — valorização fabricada
+ * pela troca de base, não ganho. O mesmo vale para um mês CAPTURADO ao lado
+ * de um reconstruído: os dois preços são de dias diferentes por natureza.
+ *
+ * Nesses casos `value` vem `null` com a razão escrita. Número errado com
+ * cara de rendimento é o pior desfecho possível numa tela de patrimônio —
+ * pior que campo vazio, que ao menos se percebe.
+ *
+ * ---
+ * O QUE ESTA DECOMPOSIÇÃO NÃO VÊ
+ *
+ * `doesNotAnswer` sai em TODO ponto, inclusive nos que têm ganho: **o
+ * provento não é modelado como saída de caixa**, então na data-ex o preço
+ * cai, a posição não muda e `G` fica menor exatamente pelo valor do
+ * dividendo. No Brasil isso é quase toda carteira, e o silêncio aqui faria
+ * a carteira de dividendos parecer a que menos rende.
+ */
+export class SnapshotMonthlyGain {
+  @ApiProperty({ example: '2026-06-01', nullable: true })
+  previousMonth: string | null;
+
+  @ApiProperty({ example: '10000.00', nullable: true })
+  @ResponseScale(MONEY_SCALE)
+  startValue: Decimal | null;
+
+  @ApiProperty({ example: '11500.00' })
+  @ResponseScale(MONEY_SCALE)
+  endValue: Decimal;
+
+  @ApiProperty({
+    example: '1000.00',
+    description:
+      'Dinheiro que ENTROU na carteira menos o que saiu, no mês. Compra ' +
+      'entra com as taxas somadas; venda sai com elas subtraídas — é o ' +
+      'financeiro efetivo, não a base de custo.',
+  })
+  @ResponseScale(MONEY_SCALE)
+  netFlow: Decimal;
+
+  @ApiProperty({
+    example: '500.00',
+    nullable: true,
+    description: 'O ganho. `null` quando a comparação não é honesta.',
+  })
+  @ResponseScale(MONEY_SCALE)
+  value: Decimal | null;
+
+  @ApiProperty({
+    example: null,
+    nullable: true,
+    description:
+      'Por que o ganho não foi calculado. Frase pronta para a tela; nula ' +
+      'quando `value` existe.',
+  })
+  refusedBecause: string | null;
+
+  @ApiProperty({
+    example:
+      'O ganho não inclui dividendos e JCP: eles não são registrados como saída da carteira, então na data-ex o preço cai, a posição não muda e o ganho sai menor exatamente pelo valor do provento.',
+    description: 'Os vazamentos conhecidos desta conta. Sempre presente.',
+  })
+  doesNotAnswer: string;
+}
+
+/**
  * Um ponto da série.
  *
  * O RÓTULO VIAJA COM O DADO, e não na documentação: `answers` e
@@ -185,6 +261,15 @@ export class PatrimonySnapshotPoint {
 
   @ApiProperty({ type: SnapshotComposition })
   composition: SnapshotComposition;
+
+  @ApiPropertyOptional({
+    type: SnapshotMonthlyGain,
+    description:
+      'A decomposição do mês. SÓ em basis MARKET: numa série a custo a ' +
+      'variação É o aporte, e chamar isso de ganho seria a confusão que a ' +
+      'separação das duas bases existe para impedir.',
+  })
+  monthlyGain?: SnapshotMonthlyGain;
 
   @ApiProperty({
     enum: SnapshotPriceSource,

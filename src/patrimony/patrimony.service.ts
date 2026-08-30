@@ -27,6 +27,7 @@ import { PortfolioService } from '../portfolio/portfolio.service';
 import { Operation } from '../operations/entities/operation.entity';
 import { Asset } from '../assets/entities/asset.entity';
 import { calculatePosition } from '../operations/utils/position-calculator.util';
+import { firstDayOf, lastDayOf } from './utils/month.util';
 import {
   PatrimonyBasis,
   SnapshotValuation,
@@ -598,6 +599,113 @@ export class PatrimonyService {
     }
 
     return { history, unregisteredSplits: missingSplits };
+  }
+
+  /**
+   * O FLUXO LÍQUIDO do mês: dinheiro que entrou na carteira menos o que
+   * saiu dela, no período `[primeiro dia, último dia]` do mês.
+   *
+   * É o `F` da decomposição `G = V_fim − V_início − F`. Sem ele, todo aporte
+   * apareceria como ganho e todo resgate como prejuízo — que é o erro que a
+   * decomposição existe para não cometer.
+   *
+   * ---
+   * O VALOR É O FINANCEIRO EFETIVO, NÃO A BASE DE CUSTO
+   *
+   * Compra entra por `quantidade × preço + taxas`; venda sai por
+   * `quantidade × preço − taxas`. É o mesmo número do movimento de caixa do
+   * Bloco 3c, e pela mesma razão: é o que de fato atravessou a fronteira da
+   * carteira.
+   *
+   * **Usar a variação da série a CUSTO no lugar disto estaria errado**, e o
+   * erro seria silencioso: a venda reduz o custo pelo PREÇO MÉDIO das cotas
+   * vendidas, não pelo valor recebido. Num mês com venda lucrativa,
+   * `ΔCusto` é menor que o dinheiro que saiu, e a diferença apareceria como
+   * ganho — ganho que já tinha sido contado quando o papel valorizou.
+   *
+   * ---
+   * O QUE NÃO É FLUXO, E POR QUÊ
+   *
+   * - **Desdobramento, grupamento e bonificação** não movem dinheiro:
+   *   mudam a quantidade (e, na bonificação, o custo por cota), e o valor a
+   *   mercado da posição não muda por causa deles.
+   * - **Dividendo e JCP** também não entram — e AQUI está o vazamento que a
+   *   série declara em `doesNotAnswer`. Eles não são modelados como saída
+   *   para o caixa, então na data-ex o preço cai, a posição não muda, e o
+   *   ganho sai subestimado exatamente pelo valor do provento. Tratá-los
+   *   como fluxo de saída seria pior: `operations.totalAmount` não declara
+   *   se é bruto ou líquido, e o JCP tem 15% retido na fonte — o número
+   *   seria inventado.
+   * - **Resgate de renda fixa sai pelo valor BRUTO**, que é como a
+   *   aplicação estava dentro de `V`. O IR e o IOF retidos viram, por
+   *   construção, mais um vazamento do mesmo tipo — declarado junto.
+   */
+  async getNetFlowsByMonth(
+    userId: number,
+    fromMonth: string,
+    toMonth: string,
+  ): Promise<Map<string, Decimal>> {
+    const from = firstDayOf(fromMonth);
+    const to = lastDayOf(toMonth);
+
+    // UMA consulta por fonte para a SÉRIE INTEIRA, não uma por mês: uma
+    // série de seis anos são 69 pontos, e três consultas por ponto contra o
+    // Neon no free tier é a diferença entre a tela abrir e a tela demorar.
+    const [operations, applied, redeemed] = await Promise.all([
+      this.operations
+        .createQueryBuilder('o')
+        .where('o.userId = :userId', { userId })
+        .andWhere('o.operationDate BETWEEN :from AND :to', { from, to })
+        .andWhere('o.type IN (:...types)', {
+          types: [OperationType.BUY, OperationType.SELL],
+        })
+        .getMany(),
+      this.fixedIncomeApplications
+        .createQueryBuilder('a')
+        .where('a.userId = :userId', { userId })
+        .andWhere('a.applicationDate BETWEEN :from AND :to', { from, to })
+        .getMany(),
+      this.fixedIncomeApplications
+        .createQueryBuilder('a')
+        .where('a.userId = :userId', { userId })
+        .andWhere('a.redemptionDate BETWEEN :from AND :to', { from, to })
+        .getMany(),
+    ]);
+
+    const flows = new Map<string, Decimal>();
+    const add = (date: string, amount: Decimal) => {
+      const month = `${date.slice(0, 7)}-01`;
+      flows.set(month, (flows.get(month) ?? new Decimal(0)).plus(amount));
+    };
+
+    for (const op of operations) {
+      const gross = (op.quantity ?? new Decimal(0)).times(
+        op.unitPrice ?? new Decimal(0),
+      );
+      const fees = op.fees ?? new Decimal(0);
+      add(
+        op.operationDate,
+        op.type === OperationType.BUY
+          ? gross.plus(fees)
+          : gross.minus(fees).negated(),
+      );
+    }
+
+    for (const application of applied) {
+      add(application.applicationDate, application.principal);
+    }
+    for (const application of redeemed) {
+      // Sem valor gravado não há o que subtrair, e inventar um faria o
+      // ganho do mês absorver o resgate inteiro como prejuízo.
+      if (application.redemptionDate && application.grossRedemptionValue) {
+        add(
+          application.redemptionDate,
+          application.grossRedemptionValue.negated(),
+        );
+      }
+    }
+
+    return flows;
   }
 
   /** Data da primeira movimentação do usuário, ou null se não houver. */

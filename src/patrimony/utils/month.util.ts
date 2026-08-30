@@ -43,3 +43,16 @@ export function monthsBetween(from: string, to: string): string[] {
   }
   return months;
 }
+
+/**
+ * O mês imediatamente anterior a um mês de referência (`YYYY-MM-01`).
+ *
+ * Existe porque a decomposição do ganho exige ADJACÊNCIA: comparar julho com
+ * maio não é o ganho de junho nem o de julho, e o `Date` do JS resolve a
+ * virada de ano sem tabela de meses.
+ */
+export function previousMonthTo(month: string): string {
+  const reference = new Date(`${month.slice(0, 7)}-01T00:00:00Z`);
+  reference.setUTCMonth(reference.getUTCMonth() - 1);
+  return reference.toISOString().slice(0, 10);
+}

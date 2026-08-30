@@ -692,3 +692,150 @@ describe('PatrimonyService.loadMarketHistory', () => {
     expect(unregisteredSplits).toEqual([]);
   });
 });
+
+describe('PatrimonyService.getNetFlowsByMonth', () => {
+  const userId = 1047;
+  let service: PatrimonyService;
+  let operationsRepo: { createQueryBuilder: jest.Mock };
+  let fixedIncomeRepo: { createQueryBuilder: jest.Mock };
+
+  const qb = (rows: unknown[]) => ({
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    getMany: jest.fn().mockResolvedValue(rows),
+  });
+
+  const op = (partial: Partial<Operation>): Operation =>
+    ({
+      type: OperationType.BUY,
+      operationDate: '2026-07-10',
+      quantity: dec('100'),
+      unitPrice: dec('30'),
+      fees: dec('9.90'),
+      ...partial,
+    }) as Operation;
+
+  async function build(
+    operations: Operation[],
+    aplicadas: unknown[] = [],
+    resgatadas: unknown[] = [],
+  ) {
+    operationsRepo = { createQueryBuilder: jest.fn(() => qb(operations)) };
+    let chamada = 0;
+    fixedIncomeRepo = {
+      createQueryBuilder: jest.fn(() =>
+        qb(chamada++ === 0 ? aplicadas : resgatadas),
+      ),
+    };
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        PatrimonyService,
+        {
+          provide: getRepositoryToken(FixedIncomeApplication),
+          useValue: fixedIncomeRepo,
+        },
+        { provide: getRepositoryToken(Operation), useValue: operationsRepo },
+        { provide: getRepositoryToken(Asset), useValue: { find: jest.fn() } },
+        { provide: PortfolioService, useValue: { listPositions: jest.fn() } },
+        { provide: CdiSeriesService, useValue: { window: jest.fn() } },
+        { provide: QuoteService, useValue: { getQuotes: jest.fn() } },
+        { provide: PriceHistoryService, useValue: { load: jest.fn() } },
+      ],
+    }).compile();
+
+    service = moduleRef.get(PatrimonyService);
+    return service.getNetFlowsByMonth(userId, '2026-07-01', '2026-08-01');
+  }
+
+  it('compra entra com as TAXAS somadas — é o financeiro efetivo', async () => {
+    // 100 × 30 + 9,90. Debitar 3.000 tiraria menos do que saiu, com erro
+    // pequeno, silencioso e cumulativo — o mesmo cuidado do Bloco 3c.
+    const flows = await build([op({})]);
+
+    expect(flows.get('2026-07-01')?.toFixed(2)).toBe('3009.90');
+  });
+
+  it('venda sai com as taxas SUBTRAÍDAS, e com sinal negativo', async () => {
+    const flows = await build([
+      op({
+        type: OperationType.SELL,
+        quantity: dec('50'),
+        unitPrice: dec('40'),
+      }),
+    ]);
+
+    // −(50 × 40 − 9,90)
+    expect(flows.get('2026-07-01')?.toFixed(2)).toBe('-1990.10');
+  });
+
+  it('agrupa por MÊS, numa consulta só para a série inteira', async () => {
+    const flows = await build([
+      op({}),
+      op({
+        operationDate: '2026-08-03',
+        quantity: dec('10'),
+        unitPrice: dec('20'),
+        fees: null,
+      }),
+    ]);
+
+    expect(flows.get('2026-07-01')?.toFixed(2)).toBe('3009.90');
+    expect(flows.get('2026-08-01')?.toFixed(2)).toBe('200.00');
+    // Uma consulta de operações para o intervalo inteiro, não uma por mês.
+    expect(operationsRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+  });
+
+  it('PEDE ao banco só BUY e SELL — evento corporativo e provento ficam fora', async () => {
+    // O teste afirma que o service PEDE o filtro, que é o que um mock pode
+    // provar; que a linha não volta, só o banco prova — e isso está medido
+    // contra Postgres real, com um dividendo lançado no mês.
+    //
+    // As duas exclusões têm razões distintas: desdobramento não move
+    // dinheiro (muda quantidade, não o valor a mercado), e dividendo move
+    // mas não é registrado como saída — é o vazamento que o `doesNotAnswer`
+    // declara. Contá-lo aqui exigiria saber se `totalAmount` é bruto ou
+    // líquido (o JCP tem 15% retido), e o número seria inventado.
+    await build([]);
+    const builder = operationsRepo.createQueryBuilder.mock.results[0].value as {
+      andWhere: jest.Mock;
+    };
+    const calls = builder.andWhere.mock.calls as [string, unknown][];
+    const tipos = calls.find(([sql]) => sql.includes('o.type'));
+
+    expect(tipos?.[1]).toEqual({
+      types: [OperationType.BUY, OperationType.SELL],
+    });
+  });
+
+  it('renda fixa: aplicação entra pelo principal, resgate sai pelo BRUTO', async () => {
+    const flows = await build(
+      [],
+      [{ applicationDate: '2026-07-05', principal: dec('5000') }],
+      [
+        {
+          redemptionDate: '2026-08-20',
+          grossRedemptionValue: dec('5200'),
+          principal: dec('5000'),
+        },
+      ],
+    );
+
+    expect(flows.get('2026-07-01')?.toFixed(2)).toBe('5000.00');
+    // Bruto, porque é como a aplicação estava dentro de V. O IR retido vira
+    // vazamento declarado, não um desconto chutado aqui.
+    expect(flows.get('2026-08-01')?.toFixed(2)).toBe('-5200.00');
+  });
+
+  it('resgate sem valor gravado é IGNORADO, não vira zero', async () => {
+    // Subtrair zero faria o ganho do mês absorver o resgate inteiro como
+    // prejuízo.
+    const flows = await build(
+      [],
+      [],
+      [{ redemptionDate: '2026-08-20', grossRedemptionValue: null }],
+    );
+
+    expect(flows.get('2026-08-01')).toBeUndefined();
+  });
+});

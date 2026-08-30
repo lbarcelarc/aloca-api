@@ -37,6 +37,7 @@ describe('PatrimonySnapshotService', () => {
     getCostCompositionAt: jest.Mock;
     getMarketCompositionAt: jest.Mock;
     getFirstMovementDate: jest.Mock;
+    getNetFlowsByMonth: jest.Mock;
     loadMarketHistory: jest.Mock;
   };
 
@@ -88,6 +89,7 @@ describe('PatrimonySnapshotService', () => {
       getCostCompositionAt: jest.fn().mockResolvedValue(composition('1000')),
       getMarketCompositionAt: jest.fn().mockResolvedValue(composition('1300')),
       getFirstMovementDate: jest.fn().mockResolvedValue(null),
+      getNetFlowsByMonth: jest.fn().mockResolvedValue(new Map()),
       loadMarketHistory: jest.fn().mockResolvedValue({
         history: new PriceHistory(new Map(), []),
         unregisteredSplits: [],
@@ -912,5 +914,259 @@ describe('PatrimonySnapshotService', () => {
         BASIS_LABELS[PatrimonyBasis.COST].doesNotAnswer,
       );
     });
+  });
+});
+
+describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V_início − F)', () => {
+  let service: PatrimonySnapshotService;
+  let repo: {
+    find: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+    remove: jest.Mock;
+  };
+  let patrimony: {
+    getCostCompositionAt: jest.Mock;
+    getMarketCompositionAt: jest.Mock;
+    getFirstMovementDate: jest.Mock;
+    getNetFlowsByMonth: jest.Mock;
+    loadMarketHistory: jest.Mock;
+  };
+
+  const userId = 1047;
+
+  /** Uma linha de snapshot MARKET, com a composição que decide a recusa. */
+  const linha = (
+    mes: string,
+    valor: string,
+    over: Partial<{
+      valuation: SnapshotValuation;
+      positionsAtCost: number;
+      pricedPositions: number;
+      priceSource: SnapshotPriceSource;
+    }> = {},
+  ) => ({
+    userId,
+    referenceMonth: mes,
+    basis: PatrimonyBasis.MARKET,
+    assetClass: AssetClass.ACAO,
+    value: new Decimal(valor),
+    valuation: over.valuation ?? SnapshotValuation.MARKET,
+    pricedPositions: over.pricedPositions ?? 2,
+    positionsAtCost: over.positionsAtCost ?? 0,
+    priceAsOf: `${mes.slice(0, 7)}-28`,
+    priceSource: over.priceSource ?? SnapshotPriceSource.HISTORICAL_SERIES,
+    capturedAt: new Date('2026-08-23T12:00:00.000Z'),
+  });
+
+  const serie = async (
+    linhas: ReturnType<typeof linha>[],
+    fluxos: Record<string, string> = {},
+    query: Record<string, string> = {},
+  ) => {
+    repo.find.mockResolvedValue(linhas);
+    patrimony.getNetFlowsByMonth.mockResolvedValue(
+      new Map(Object.entries(fluxos).map(([mes, v]) => [mes, new Decimal(v)])),
+    );
+    return service.findSeries(userId, {
+      basis: PatrimonyBasis.MARKET,
+      ...query,
+    });
+  };
+
+  beforeEach(async () => {
+    repo = {
+      find: jest.fn().mockResolvedValue([]),
+      create: jest.fn((data: unknown) => data),
+      save: jest.fn((rows: unknown) => Promise.resolve(rows)),
+      remove: jest.fn((rows: unknown) => Promise.resolve(rows)),
+    };
+    patrimony = {
+      getCostCompositionAt: jest.fn(),
+      getMarketCompositionAt: jest.fn(),
+      getFirstMovementDate: jest.fn(),
+      getNetFlowsByMonth: jest.fn().mockResolvedValue(new Map()),
+      loadMarketHistory: jest.fn(),
+    };
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        PatrimonySnapshotService,
+        { provide: getRepositoryToken(PatrimonySnapshot), useValue: repo },
+        { provide: PatrimonyService, useValue: patrimony },
+      ],
+    }).compile();
+
+    service = moduleRef.get(PatrimonySnapshotService);
+  });
+
+  it('desconta o APORTE: subir com dinheiro novo não é ganho', async () => {
+    // 10.000 viram 11.500 com 1.000 aportados. O ganho é 500, não 1.500 —
+    // e essa diferença é a razão inteira desta decomposição existir.
+    const pontos = await serie(
+      [linha('2026-06-01', '10000'), linha('2026-07-01', '11500')],
+      { '2026-07-01': '1000' },
+    );
+
+    const julho = pontos[1].monthlyGain!;
+    expect(julho.value?.toFixed(2)).toBe('500.00');
+    expect(julho.netFlow.toFixed(2)).toBe('1000.00');
+    expect(julho.startValue?.toFixed(2)).toBe('10000.00');
+    expect(julho.previousMonth).toBe('2026-06-01');
+  });
+
+  it('desconta o RESGATE: cair porque saiu dinheiro não é prejuízo', async () => {
+    const pontos = await serie(
+      [linha('2026-06-01', '10000'), linha('2026-07-01', '9800')],
+      { '2026-07-01': '-500' },
+    );
+
+    expect(pontos[1].monthlyGain!.value?.toFixed(2)).toBe('300.00');
+  });
+
+  it('RECUSA quando a posição a custo passou a ter cotação', async () => {
+    // Julho com a PETR4 a custo, agosto com ela cotada: a diferença contém
+    // a chegada da cotação, que é valorização fabricada.
+    const pontos = await serie([
+      linha('2026-06-01', '10000', {
+        valuation: SnapshotValuation.MISTA,
+        positionsAtCost: 1,
+      }),
+      linha('2026-07-01', '13000'),
+    ]);
+
+    const julho = pontos[1].monthlyGain!;
+    expect(julho.value).toBeNull();
+    expect(julho.refusedBecause).toMatch(/composição mudou/);
+    expect(julho.refusedBecause).toMatch(/MISTA/);
+  });
+
+  it('RECUSA quando só o CONTADOR de posições sem cotação sai do zero', async () => {
+    // Mesmo rótulo nos dois meses não basta: uma posição que perde a
+    // cotação faz o valor dela travar no custo.
+    const pontos = await serie([
+      linha('2026-06-01', '10000', {
+        valuation: SnapshotValuation.MISTA,
+        positionsAtCost: 0,
+      }),
+      linha('2026-07-01', '13000', {
+        valuation: SnapshotValuation.MISTA,
+        positionsAtCost: 2,
+      }),
+    ]);
+
+    expect(pontos[1].monthlyGain!.value).toBeNull();
+    expect(pontos[1].monthlyGain!.refusedBecause).toMatch(/sem cotação/);
+  });
+
+  it('RECUSA quando um mês é CAPTURA e o outro é reconstrução', async () => {
+    const pontos = await serie([
+      linha('2026-06-01', '10000', {
+        priceSource: SnapshotPriceSource.CAPTURE,
+      }),
+      linha('2026-07-01', '11000'),
+    ]);
+
+    expect(pontos[1].monthlyGain!.value).toBeNull();
+    expect(pontos[1].monthlyGain!.refusedBecause).toMatch(
+      /não foram apurados do mesmo jeito/,
+    );
+  });
+
+  it('RECUSA quando o mês anterior FALTA na série', async () => {
+    // Junho ausente: a diferença entre maio e julho cobre dois meses, e o
+    // campo promete o ganho DO mês.
+    const pontos = await serie([
+      linha('2026-05-01', '10000'),
+      linha('2026-07-01', '11000'),
+    ]);
+
+    expect(pontos[1].monthlyGain!.value).toBeNull();
+    expect(pontos[1].monthlyGain!.refusedBecause).toMatch(/2026-05/);
+    expect(pontos[1].monthlyGain!.refusedBecause).toMatch(/Reconstrua a série/);
+  });
+
+  it('o PRIMEIRO ponto da série não tem ganho, e diz por quê', async () => {
+    const pontos = await serie([linha('2026-06-01', '10000')]);
+
+    expect(pontos[0].monthlyGain!.value).toBeNull();
+    expect(pontos[0].monthlyGain!.refusedBecause).toMatch(/primeiro mês/);
+  });
+
+  it('o recorte NÃO tira o ganho do primeiro ponto: busca o mês anterior fora dele', async () => {
+    // Filtrar de julho em diante não pode fazer julho perder o ganho — o
+    // mês anterior existe no banco, só não foi pedido. Sem isso, quem olha
+    // um ano de cada vez veria um buraco todo janeiro.
+    repo.find
+      .mockResolvedValueOnce([linha('2026-07-01', '11500')])
+      .mockResolvedValueOnce([linha('2026-06-01', '10000')]);
+    patrimony.getNetFlowsByMonth.mockResolvedValue(
+      new Map([['2026-07-01', new Decimal('1000')]]),
+    );
+
+    const pontos = await service.findSeries(userId, {
+      basis: PatrimonyBasis.MARKET,
+      from: '2026-07',
+    });
+
+    expect(pontos[0].monthlyGain!.value?.toFixed(2)).toBe('500.00');
+    expect(pontos[0].monthlyGain!.previousMonth).toBe('2026-06-01');
+  });
+
+  it('o VAZAMENTO DO PROVENTO sai em todo ponto, inclusive nos que têm ganho', async () => {
+    // Provento não é registrado como saída da carteira: na data-ex o preço
+    // cai, a posição não muda, e o ganho sai menor pelo valor do dividendo.
+    // No Brasil isso é quase toda carteira.
+    const pontos = await serie(
+      [linha('2026-06-01', '10000'), linha('2026-07-01', '11500')],
+      { '2026-07-01': '1000' },
+    );
+
+    for (const ponto of pontos) {
+      expect(ponto.monthlyGain!.doesNotAnswer).toMatch(/dividendos e JCP/);
+      expect(ponto.monthlyGain!.doesNotAnswer).toMatch(/data-ex/);
+    }
+    // E o ponto que TEM ganho também carrega a ressalva.
+    expect(pontos[1].monthlyGain!.value).not.toBeNull();
+  });
+
+  it('a parte a CUSTO estável não recusa, mas é declarada', async () => {
+    // Nos dois meses a mesma posição está sem cotação: não há troca de
+    // base, então o ganho vale — mas vale só para o resto da carteira.
+    const pontos = await serie(
+      [
+        linha('2026-06-01', '10000', {
+          valuation: SnapshotValuation.MISTA,
+          positionsAtCost: 1,
+        }),
+        linha('2026-07-01', '10800', {
+          valuation: SnapshotValuation.MISTA,
+          positionsAtCost: 1,
+        }),
+      ],
+      { '2026-07-01': '300' },
+    );
+
+    expect(pontos[1].monthlyGain!.value?.toFixed(2)).toBe('500.00');
+    expect(pontos[1].monthlyGain!.doesNotAnswer).toMatch(
+      /entrou\s?\(aram\) pelo custo/,
+    );
+  });
+
+  it('a série a CUSTO não ganha decomposição: ali a variação É o aporte', async () => {
+    repo.find.mockResolvedValue([
+      {
+        ...linha('2026-06-01', '10000'),
+        basis: PatrimonyBasis.COST,
+        priceSource: null,
+      },
+    ]);
+
+    const pontos = await service.findSeries(userId, {
+      basis: PatrimonyBasis.COST,
+    });
+
+    expect(pontos[0].monthlyGain).toBeUndefined();
+    expect(patrimony.getNetFlowsByMonth).not.toHaveBeenCalled();
   });
 });

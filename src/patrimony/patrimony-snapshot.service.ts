@@ -26,12 +26,14 @@ import {
   FindSnapshotsQueryDto,
   PatrimonySnapshotPoint,
   RemoveSnapshotResult,
+  SnapshotMonthlyGain,
   SnapshotClassValue,
   SnapshotComposition,
 } from './dto/snapshot.dto';
 import {
   firstDayOf,
   isClosedMonth,
+  previousMonthTo,
   lastDayOf,
   monthsBetween,
   previousMonthOf,
@@ -257,9 +259,202 @@ export class PatrimonySnapshotService {
       byMonth.set(month, [...(byMonth.get(month) ?? []), row]);
     }
 
-    return [...byMonth.entries()].map(([month, monthRows]) =>
+    const points = [...byMonth.entries()].map(([month, monthRows]) =>
       this.toPoint(month, basis, monthRows),
     );
+
+    if (basis === PatrimonyBasis.MARKET && points.length > 0) {
+      await this.attachMonthlyGains(userId, points, query.from);
+    }
+
+    return points;
+  }
+
+  /**
+   * `G = V_fim − V_início − F` em cada ponto a mercado.
+   *
+   * ---
+   * O PONTO ANTERIOR É BUSCADO FORA DO RECORTE
+   *
+   * Filtrar de julho a dezembro não pode fazer julho perder o ganho: o mês
+   * anterior existe no banco, só não foi pedido. Sem esta busca, o primeiro
+   * ponto de toda consulta sairia sem ganho por um motivo que é da CONSULTA
+   * e não do dado — e quem olhasse um ano de cada vez veria doze buracos por
+   * ano, sempre em janeiro.
+   *
+   * ---
+   * SÓ MÊS ADJACENTE
+   *
+   * Se agosto falta e a série pula de julho para setembro, a diferença
+   * cobre dois meses. O fluxo até cobriria (a consulta é por intervalo),
+   * mas o número deixaria de ser o que o campo promete — ganho DO mês. A
+   * recusa diz que o mês anterior falta e que reconstruir a série resolve.
+   */
+  private async attachMonthlyGains(
+    userId: number,
+    points: PatrimonySnapshotPoint[],
+    from?: string,
+  ): Promise<void> {
+    const first = points[0].referenceMonth;
+    const previous = from ? await this.pointBefore(userId, first) : null;
+    const ordered = previous ? [previous, ...points] : points;
+
+    const flows = await this.patrimony.getNetFlowsByMonth(
+      userId,
+      ordered[0].referenceMonth,
+      ordered[ordered.length - 1].referenceMonth,
+    );
+
+    for (let i = 0; i < points.length; i += 1) {
+      const point = points[i];
+      const before = i === 0 ? previous : points[i - 1];
+      point.monthlyGain = this.gainBetween(
+        before,
+        point,
+        flows.get(point.referenceMonth) ?? new Decimal(0),
+      );
+    }
+  }
+
+  /** O ponto do mês imediatamente anterior, mesmo fora do recorte pedido. */
+  private async pointBefore(
+    userId: number,
+    month: string,
+  ): Promise<PatrimonySnapshotPoint | null> {
+    const referenceMonth = previousMonthTo(month);
+    const rows = await this.snapshots.find({
+      where: { userId, basis: PatrimonyBasis.MARKET, referenceMonth },
+      order: { assetClass: 'ASC' },
+    });
+    return rows.length === 0
+      ? null
+      : this.toPoint(referenceMonth, PatrimonyBasis.MARKET, rows);
+  }
+
+  /**
+   * A conta, e as recusas.
+   *
+   * A comparação de composição é COARSE de propósito, e o limite está
+   * declarado: o ponto guarda quantas posições entraram a preço e quantas a
+   * custo, não QUAIS. Uma troca — PETR4 sai do custo e VALE3 entra — mantém
+   * os contadores e passa por aqui. O que esta checagem pega é a mudança de
+   * BASE visível no ponto, que é o caso comum: a cotação chegou (ou faltou)
+   * entre um mês e outro.
+   */
+  private gainBetween(
+    before: PatrimonySnapshotPoint | null,
+    point: PatrimonySnapshotPoint,
+    netFlow: Decimal,
+  ): SnapshotMonthlyGain {
+    const gain = new SnapshotMonthlyGain();
+    gain.previousMonth = before?.referenceMonth ?? null;
+    gain.startValue = before?.total ?? null;
+    gain.endValue = point.total;
+    gain.netFlow = netFlow;
+    gain.value = null;
+    gain.refusedBecause = null;
+    gain.doesNotAnswer = this.gainDoesNotAnswer(point);
+
+    if (!before) {
+      gain.refusedBecause =
+        'Este é o primeiro mês da série a mercado: não há ponto anterior ' +
+        'para comparar, e ganho precisa de dois.';
+      return gain;
+    }
+
+    if (before.referenceMonth !== previousMonthTo(point.referenceMonth)) {
+      gain.refusedBecause =
+        `O ponto anterior a este é de ${before.referenceMonth.slice(0, 7)}, ` +
+        'e não do mês imediatamente anterior. A diferença cobriria mais de ' +
+        'um mês, e este número é o ganho DO mês. Reconstrua a série para ' +
+        'preencher o que falta.';
+      return gain;
+    }
+
+    const troca = this.baseChange(before, point);
+    if (troca) {
+      gain.refusedBecause = troca;
+      return gain;
+    }
+
+    gain.value = point.total.minus(before.total).minus(netFlow);
+    return gain;
+  }
+
+  /**
+   * A troca de base entre os dois pontos, se houver — em frase pronta.
+   *
+   * Cada uma destas diferenças significa que parte do número passou a ser
+   * apurada de outro jeito, e a variação contém essa troca. Chamar isso de
+   * ganho seria inventar rendimento no mês em que a cotação chegou.
+   */
+  private baseChange(
+    before: PatrimonySnapshotPoint,
+    point: PatrimonySnapshotPoint,
+  ): string | null {
+    const antes = before.composition;
+    const agora = point.composition;
+
+    if (antes.valuation !== agora.valuation) {
+      return (
+        `A composição mudou entre ${before.referenceMonth.slice(0, 7)} e ` +
+        `${point.referenceMonth.slice(0, 7)}: o mês anterior foi apurado ` +
+        `como ${antes.valuation} e este como ${agora.valuation}. A diferença ` +
+        'entre os dois contém a troca de base, não só o que a carteira ' +
+        'rendeu.'
+      );
+    }
+
+    if (antes.positionsAtCost > 0 !== agora.positionsAtCost > 0) {
+      return (
+        `Em ${before.referenceMonth.slice(0, 7)} havia ` +
+        `${antes.positionsAtCost} posição(ões) sem cotação e neste mês há ` +
+        `${agora.positionsAtCost}. Uma posição que passa a ter preço muda ` +
+        'de valor pela chegada da cotação, e isso apareceria como ' +
+        'valorização que nunca aconteceu.'
+      );
+    }
+
+    if (before.priceSource !== point.priceSource) {
+      return (
+        'Os dois meses não foram apurados do mesmo jeito: um veio do ' +
+        'fechamento do próprio mês e o outro do preço do dia em que foi ' +
+        'gravado. A diferença entre eles carrega essa distância, e não só o ' +
+        'que a carteira rendeu. Grave o mês capturado de novo para ' +
+        'reconstruí-lo.'
+      );
+    }
+
+    return null;
+  }
+
+  /**
+   * O que a conta NÃO vê, e sai em todo ponto — inclusive nos que têm ganho.
+   *
+   * O vazamento do provento é estrutural: dividendo e JCP não são
+   * registrados como saída da carteira, então na data-ex o preço cai, a
+   * posição não muda e o ganho fica menor exatamente pelo valor deles. No
+   * Brasil isso é quase toda carteira — sem esta frase, a carteira de
+   * dividendos pareceria a que menos rende, que é a conclusão oposta à
+   * verdade.
+   */
+  private gainDoesNotAnswer(point: PatrimonySnapshotPoint): string {
+    const partes = [
+      'O ganho NÃO inclui dividendos e JCP: eles não são registrados como ' +
+        'saída da carteira, então na data-ex o preço cai, a posição não muda ' +
+        'e o ganho sai menor exatamente pelo valor do provento. O mesmo vale ' +
+        'para o IR e o IOF retidos num resgate de renda fixa',
+    ];
+
+    if (point.composition.positionsAtCost > 0) {
+      partes.push(
+        `${point.composition.positionsAtCost} posição(ões) deste mês entrou ` +
+          '(aram) pelo custo nos dois pontos: essa parte não varia, e o ' +
+          'ganho vale só para o resto',
+      );
+    }
+
+    return `${partes.join('; ')}.`;
   }
 
   /**
