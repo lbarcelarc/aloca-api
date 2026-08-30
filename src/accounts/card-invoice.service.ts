@@ -14,21 +14,55 @@ import {
   CardInvoiceItem,
 } from './dto/card-invoice.dto';
 import { closingDateOfInvoice, dueDateOfInvoice } from './utils/invoice.util';
+import { dataBr } from '../common/text/pt-br';
 import { AccountsService } from './accounts.service';
 
 /**
- * Os rótulos que viajam em toda fatura. Constante, e não string montada
- * caso a caso, porque a convenção é a MESMA para todo cartão — o que
- * varia são os dias, que já saem em `closingDate` e `dueDate`.
+ * OS RÓTULOS QUE VIAJAM EM TODA FATURA — e por que `isNot` deixou de ser
+ * constante.
+ *
+ * `identifiedBy` e `closingRule` são a convenção, igual para todo cartão.
+ * `isNot` não era: ele dava um EXEMPLO com números inventados (`fechamento
+ * 25 e vencimento 5`), e a tela renderiza a frase a duas linhas do ciclo
+ * real do cartão. Medido na produção em 30/08/2026, num cartão que fecha
+ * dia 4 e vence dia 11:
+ *
+ *     Não é o mês em que a fatura fecha: com fechamento 25 e vencimento 5,
+ *     a fatura de outubro fechou em 25/09.
+ *     ...
+ *     Fecha em 04/09/2026 · vence em 11/09/2026
+ *
+ * Dois pares de números conflitantes lado a lado, e nada dizendo qual é
+ * exemplo. Quem lê tem de descobrir sozinho que o primeiro par é ficção — e
+ * a leitura mais barata é a errada: que o app está confuso sobre o próprio
+ * cartão.
+ *
+ * A frase passa a usar as datas DESTA fatura, que o service já calculou. E
+ * ela só afirma o cruzamento de mês quando ele existe: com fechamento 4 e
+ * vencimento 11 a fatura fecha e vence no mesmo mês, e "não é o mês em que
+ * ela fecha" estaria respondendo uma pergunta que ninguém tem — a mesma
+ * regra de qualificar só quando há o que qualificar.
  */
-const CONVENTION: CardInvoiceConvention = {
+const CONVENTION_BASE = {
   identifiedBy: 'A fatura é identificada pelo mês em que VENCE',
   closingRule:
     'Compra no próprio dia do fechamento entra NESTA fatura (fechamento inclusivo)',
-  isNot:
-    'Não é o mês em que a fatura fecha: com fechamento 25 e vencimento 5, ' +
-    'a fatura de outubro fechou em 25/09',
 };
+
+function conventionFor(
+  closingDate: string,
+  dueDate: string,
+): CardInvoiceConvention {
+  const cruzaMes = closingDate.slice(0, 7) !== dueDate.slice(0, 7);
+  return {
+    ...CONVENTION_BASE,
+    isNot: cruzaMes
+      ? `Não é o mês em que ela fecha: esta fatura fechou em ${dataBr(closingDate)}, ` +
+        `no mês anterior ao do vencimento em ${dataBr(dueDate)}`
+      : `Esta fatura fecha em ${dataBr(closingDate)} e vence em ${dataBr(dueDate)}, ` +
+        'no mesmo mês',
+  };
+}
 
 interface InvoiceRow {
   competenceDate: string | Date;
@@ -143,7 +177,7 @@ export class CardInvoiceService {
     // fatura vencida está fechada, com qualquer regra.
     invoice.closed =
       invoice.closingDate < today() || invoice.dueDate <= today();
-    invoice.convention = CONVENTION;
+    invoice.convention = conventionFor(invoice.closingDate, invoice.dueDate);
     invoice.purchases = purchases;
     invoice.refunds = refunds;
     invoice.total = total;

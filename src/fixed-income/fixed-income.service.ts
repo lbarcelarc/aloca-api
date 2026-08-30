@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { dataBr } from '../common/text/pt-br';
 import { Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import { Custodian } from '../custodians/entities/custodian.entity';
@@ -221,8 +222,12 @@ export class FixedIncomeService {
 
     const { coveredThrough, through } = yieldSpec.coverage;
     throw new ConflictException(
-      `A série do CDI está publicada até ${coveredThrough}, e o resgate ` +
-        `precisa dela até ${through}. Registrar agora gravaria um valor ` +
+      // `coveredThrough` é nulo quando nada do período foi publicado —
+      // interpolado direto, imprimia "null" na recusa.
+      (coveredThrough
+        ? `A série do CDI está publicada até ${dataBr(coveredThrough)}, e o resgate `
+        : 'A série do CDI ainda não tem nenhum dia publicado no período, e o resgate ') +
+        `precisa dela até ${dataBr(through)}. Registrar agora gravaria um valor ` +
         `menor que o devido, em definitivo. Aguarde a publicação (costuma ` +
         `sair no dia útil seguinte) ou simule o resgate, que aceita ` +
         `cobertura parcial e declara até onde foi.`,
@@ -245,13 +250,14 @@ export class FixedIncomeService {
     if (rateMode === FixedIncomeRateMode.RESOLVED) {
       if (!dto.contractedRate) {
         throw new BadRequestException(
-          'rateMode RESOLVED exige contractedRate (taxa efetiva anualizada, ex: "13.65").',
+          'Neste modo a taxa é a efetiva anualizada, e ela é obrigatória ' +
+            '(ex.: "13.65" para 13,65% ao ano).',
         );
       }
       if (dto.indexPercentage) {
         throw new BadRequestException(
-          'indexPercentage só vale com rateMode INDEXED. Em RESOLVED, a taxa ' +
-            'já vem resolvida em contractedRate.',
+          'O percentual do indexador só vale quando a taxa foi contratada ' +
+            'como percentual dele. Neste modo a taxa já vem resolvida.',
         );
       }
       return;
@@ -259,22 +265,23 @@ export class FixedIncomeService {
 
     if (!dto.indexPercentage) {
       throw new BadRequestException(
-        'rateMode INDEXED exige indexPercentage (percentual do indexador, ex: "115" para 115% do CDI).',
+        'Neste modo a taxa é um percentual do indexador, e ele é ' +
+          'obrigatório (ex.: "115" para 115% do CDI).',
       );
     }
     if (dto.contractedRate) {
       throw new BadRequestException(
-        'contractedRate não vale com rateMode INDEXED: a taxa efetiva é ' +
-          'derivada da série real do indexador, não informada. Use ' +
-          'indexPercentage.',
+        'A taxa efetiva não vale quando o contrato é um percentual do ' +
+          'indexador: ela é derivada da série real dele, dia útil a dia ' +
+          'útil, e não informada. Informe só o percentual.',
       );
     }
     if (dto.indexType !== FixedIncomeIndexType.CDI) {
       throw new BadRequestException(
-        `rateMode INDEXED só está disponível para CDI, não para ${dto.indexType}. ` +
-          'IPCA tem defasagem de publicação e regra de pro-rata próprias, que ' +
-          'ficaram fora deste escopo: para esse papel, informe a taxa efetiva ' +
-          'em rateMode RESOLVED.',
+        `Contratar como percentual do indexador só está disponível para o ` +
+          `CDI, não para ${dto.indexType}. O IPCA tem defasagem de ` +
+          'publicação e regra de pro-rata próprias, que ficaram fora deste ' +
+          'escopo: para esse papel, informe a taxa efetiva anualizada.',
       );
     }
   }

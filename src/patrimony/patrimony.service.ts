@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import Decimal from 'decimal.js';
+import { concordar, contar, dataBr } from '../common/text/pt-br';
 import { AssetClass } from '../assets/entities/asset.entity';
 import {
   FixedIncomeApplication,
@@ -795,10 +796,11 @@ export class PatrimonyService {
       coverageWarning:
         incomplete === 0
           ? null
-          : `${incomplete} aplicação(ões) indexada(s) ao CDI não pôde(ram) ser ` +
-            `apurada(s) até ${today}` +
+          : `${contar(incomplete, 'aplicação indexada', 'aplicações indexadas')} ao CDI ` +
+            `${concordar(incomplete, 'não pôde ser apurada', 'não puderam ser apuradas')} ` +
+            `até ${dataBr(today)}` +
             (valuedThrough.date
-              ? `: a série está publicada até ${valuedThrough.date}`
+              ? `: a série está publicada até ${dataBr(valuedThrough.date)}`
               : '') +
             `. O valor mostrado é o apurado até onde a série alcança — nada foi ` +
             `estimado, e ele tende a subir quando as taxas restantes saírem.`,
@@ -926,7 +928,7 @@ export class PatrimonyService {
       atCost === 0
         ? 'Quanto meu patrimônio vale hoje — ações a preço de mercado e ' +
           'renda fixa a modelo (juros compostos até hoje)'
-        : `Quanto meu patrimônio vale hoje, com ${atCost} posição(ões) ` +
+        : `Quanto meu patrimônio vale hoje, com ${contar(atCost, 'posição', 'posições')} ` +
           'entrando a CUSTO por falta de cotação, e renda fixa a modelo';
     composition.doesNotAnswer =
       'Quanto eu aportei — para isso, a série de patrimônio na base a ' +

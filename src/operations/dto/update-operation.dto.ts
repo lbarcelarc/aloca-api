@@ -53,9 +53,9 @@ const REASON_TYPE =
 
 const REASON_SHAPE =
   'Este campo pertence a um tipo de operação que a edição não cobre. ' +
-  'Só quantity, unitPrice, fees, operationDate, notes e cashAccountId ' +
-  'são editáveis; split, bonificação e provento se corrigem excluindo e ' +
-  'registrando de novo.';
+  'Só quantidade, preço unitário, taxas, data, observação e conta do ' +
+  'dinheiro são editáveis; split, bonificação e provento se corrigem ' +
+  'excluindo e registrando de novo.';
 
 /**
  * Edição de operação — ESCOPO ESTREITO de propósito.

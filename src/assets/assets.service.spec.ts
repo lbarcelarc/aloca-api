@@ -47,7 +47,7 @@ describe('AssetsService', () => {
       operationsRepo.count.mockResolvedValue(4);
 
       await expect(service.remove(asset.id, userId)).rejects.toThrow(
-        /"PETR4" tem 4 operação\(ões\)/,
+        /"PETR4" tem 4 operações/,
       );
       expect(assetsRepo.softRemove).not.toHaveBeenCalled();
     });

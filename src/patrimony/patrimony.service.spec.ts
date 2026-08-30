@@ -265,7 +265,7 @@ describe('PatrimonyService', () => {
         await service.getFixedIncomeValuation(userId);
 
       expect(total.toFixed(2)).toBe('10000.00');
-      expect(coverageWarning).toContain('1 aplicação(ões) indexada(s)');
+      expect(coverageWarning).toContain('1 aplicação indexada');
       expect(coverageWarning).toContain('nada foi');
     });
 
@@ -296,7 +296,7 @@ describe('PatrimonyService', () => {
 
       const { coverageWarning } = await service.getFixedIncomeValuation(userId);
 
-      expect(coverageWarning).toContain('2026-08-21');
+      expect(coverageWarning).toContain('21/08/2026');
     });
 
     it('sem aplicação indexada, não há aviso nem consulta de série', async () => {
@@ -363,9 +363,7 @@ describe('PatrimonyService', () => {
         position({ totalCost: dec('500.00') }),
       ]);
       const mista = await service.getCurrentTotal(userId);
-      expect(mista.composition.answers).toMatch(
-        /1 posição\(ões\) entrando a CUSTO/,
-      );
+      expect(mista.composition.answers).toMatch(/1 posição entrando a CUSTO/);
     });
 
     it('a idade do total é a cotação MAIS VELHA', async () => {

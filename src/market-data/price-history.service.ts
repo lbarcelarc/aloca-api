@@ -6,6 +6,7 @@ import {
   QuoteProviderClient,
 } from './quote-provider.client';
 import { cumulativeSplitFactorAfter } from './utils/split-match.util';
+import { dataBr } from '../common/text/pt-br';
 
 /** Por que um papel não tem preço NAQUELA data de corte. */
 export enum PriceHistoryGapReason {
@@ -91,7 +92,7 @@ export class PriceHistory {
         found: false,
         ticker: key,
         reason: PriceHistoryGapReason.NO_HISTORY,
-        note: `Não há histórico de preço de ${key} até ${cutoff}.`,
+        note: `Não há histórico de preço de ${key} até ${dataBr(cutoff)}.`,
       };
     }
 
@@ -104,8 +105,8 @@ export class PriceHistory {
         ticker: key,
         reason: PriceHistoryGapReason.NOT_LISTED_YET,
         note:
-          `${key} ainda não era negociado em ${cutoff} — a primeira ` +
-          `negociação conhecida é ${series.firstTradeDate}. A posição deste ` +
+          `${key} ainda não era negociado em ${dataBr(cutoff)} — a primeira ` +
+          `negociação conhecida é ${dataBr(series.firstTradeDate)}. A posição deste ` +
           'mês entra pelo custo, e não há preço anterior a buscar. Se o ' +
           'papel trocou de ticker, o histórico de antes está sob o ticker ' +
           'antigo.',
@@ -124,7 +125,7 @@ export class PriceHistory {
         ticker: key,
         reason: PriceHistoryGapReason.NO_HISTORY,
         note:
-          `Não há fechamento de ${key} até ${cutoff}, embora o papel já ` +
+          `Não há fechamento de ${key} até ${dataBr(cutoff)}, embora o papel já ` +
           'existisse. O provedor pode ter deixado de publicar o papel ' +
           '(deslistagem, troca de ticker). A posição entra pelo custo.',
       };

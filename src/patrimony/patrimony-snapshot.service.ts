@@ -15,6 +15,7 @@ import {
   SnapshotValuation,
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
+import { MesBr, concordar, contar, dataBr, mesBr } from '../common/text/pt-br';
 import {
   PriceHistory,
   PriceHistoryGap,
@@ -54,19 +55,30 @@ export const BASIS_LABELS: Record<
   [PatrimonyBasis.COST]: {
     answers: 'Quanto eu aportei ao longo do tempo',
     doesNotAnswer:
-      'Quanto meu patrimônio rendeu — isso exige preço de mercado (basis ' +
-      'MARKET)',
+      'Quanto meu patrimônio rendeu — para isso é preciso o preço de ' +
+      'mercado de cada fechamento, que é a outra série',
   },
   [PatrimonyBasis.MARKET]: {
     answers:
       'Quanto meu patrimônio valia no fechamento do mês — ações a preço de ' +
       'mercado, renda fixa a modelo',
     doesNotAnswer:
-      'Quanto eu aportei (para isso, a série a custo, basis COST). A série ' +
-      'a mercado é reconstruída do fechamento de cada mês, então ela ' +
-      'depende do provedor de preço ter o histórico daquele papel',
+      'Quanto eu aportei — para isso, a série a custo. A série a mercado é ' +
+      'reconstruída do fechamento de cada mês, então ela depende do ' +
+      'provedor de preço ter o histórico daquele papel',
   },
 };
+
+/**
+ * O nome da base EM PORTUGUÊS, para frase.
+ *
+ * `PatrimonyBasis.MARKET` é o valor do contrato — ele viaja no campo
+ * `basis`, onde é exato e útil. Interpolado numa frase vira nome de enum
+ * dentro de texto: "Não há snapshot MARKET de 2026-07".
+ */
+function basisLabel(basis: PatrimonyBasis): string {
+  return basis === PatrimonyBasis.MARKET ? 'a mercado' : 'a custo';
+}
 
 const ALL_CLASSES = [
   AssetClass.ACAO,
@@ -109,9 +121,9 @@ export class PatrimonySnapshotService {
     const month = dto.month ? firstDayOf(dto.month) : previousMonthOf(now);
     if (!isClosedMonth(month, now)) {
       throw new BadRequestException(
-        `O mês ${month.slice(0, 7)} ainda não fechou. Snapshot de mês em ` +
-          'aberto mudaria a cada operação nova, e a série existe justamente ' +
-          'para ter pontos estáveis. Espere o mês virar.',
+        `${MesBr(month)} ainda não fechou. Um ponto de mês em aberto ` +
+          'mudaria a cada operação nova, e a série existe justamente para ' +
+          'ter pontos estáveis. Espere o mês virar.',
       );
     }
 
@@ -153,12 +165,17 @@ export class PatrimonySnapshotService {
 
     if (unregisteredSplits.length > 0) {
       const lista = unregisteredSplits
-        .map((s) => `${s.ticker} em ${s.date} (${s.ratio})`)
+        .map((s) => `${s.ticker} em ${dataBr(s.date)} (${s.ratio})`)
         .join('; ');
+      const quantos = contar(
+        unregisteredSplits.length,
+        'evento corporativo',
+        'eventos corporativos',
+      );
       throw new ConflictException(
-        `A série a mercado não foi gravada: ${unregisteredSplits.length} ` +
-          'evento(s) corporativo(s) que a bolsa registrou não estão ' +
-          `lançados na sua carteira — ${lista}. Cada ponto da série é a ` +
+        `A série a mercado não foi gravada: ${quantos} que a bolsa ` +
+          `registrou ${concordar(unregisteredSplits.length, 'não está lançado', 'não estão lançados')} ` +
+          `na sua carteira — ${lista}. Cada ponto da série é a ` +
           'soma de todos os papéis, então um papel defasado erraria TODOS ' +
           'os pontos, e não só a linha dele. Lance os eventos e reconstrua ' +
           'a série depois.',
@@ -364,7 +381,7 @@ export class PatrimonySnapshotService {
 
     if (before.referenceMonth !== previousMonthTo(point.referenceMonth)) {
       gain.refusedBecause =
-        `O ponto anterior a este é de ${before.referenceMonth.slice(0, 7)}, ` +
+        `O ponto anterior a este é de ${mesBr(before.referenceMonth)}, ` +
         'e não do mês imediatamente anterior. A diferença cobriria mais de ' +
         'um mês, e este número é o ganho DO mês. Reconstrua a série para ' +
         'preencher o que falta.';
@@ -397,8 +414,8 @@ export class PatrimonySnapshotService {
 
     if (antes.valuation !== agora.valuation) {
       return (
-        `A composição mudou entre ${before.referenceMonth.slice(0, 7)} e ` +
-        `${point.referenceMonth.slice(0, 7)}: o mês anterior foi apurado ` +
+        `A composição mudou entre ${mesBr(before.referenceMonth)} e ` +
+        `${mesBr(point.referenceMonth)}: o mês anterior foi apurado ` +
         `como ${antes.valuation} e este como ${agora.valuation}. A diferença ` +
         'entre os dois contém a troca de base, não só o que a carteira ' +
         'rendeu.'
@@ -407,9 +424,9 @@ export class PatrimonySnapshotService {
 
     if (antes.positionsAtCost > 0 !== agora.positionsAtCost > 0) {
       return (
-        `Em ${before.referenceMonth.slice(0, 7)} havia ` +
-        `${antes.positionsAtCost} posição(ões) sem cotação e neste mês há ` +
-        `${agora.positionsAtCost}. Uma posição que passa a ter preço muda ` +
+        `Em ${mesBr(before.referenceMonth)} havia ` +
+        `${contar(antes.positionsAtCost, 'posição', 'posições')} sem cotação ` +
+        `e neste mês há ${agora.positionsAtCost}. Uma posição que passa a ter preço muda ` +
         'de valor pela chegada da cotação, e isso apareceria como ' +
         'valorização que nunca aconteceu.'
       );
@@ -448,9 +465,10 @@ export class PatrimonySnapshotService {
 
     if (point.composition.positionsAtCost > 0) {
       partes.push(
-        `${point.composition.positionsAtCost} posição(ões) deste mês entrou ` +
-          '(aram) pelo custo nos dois pontos: essa parte não varia, e o ' +
-          'ganho vale só para o resto',
+        `${contar(point.composition.positionsAtCost, 'posição', 'posições')} ` +
+          `deste mês ${concordar(point.composition.positionsAtCost, 'entrou', 'entraram')} ` +
+          'pelo custo nos dois pontos: essa parte não varia, e o ganho vale ' +
+          'só para o resto',
       );
     }
 
@@ -508,8 +526,9 @@ export class PatrimonySnapshotService {
     // quem pediu convencido de que já resolveu.
     if (rows.length === 0) {
       throw new NotFoundException(
-        `Não há snapshot ${basis} de ${referenceMonth.slice(0, 7)} para ` +
-          'remover. Confira o mês e a base da série que você quis apagar.',
+        `Não há ponto de ${mesBr(referenceMonth)} na série ` +
+          `${basisLabel(basis)} para remover. Confira o mês e a base da ` +
+          'série que você quis apagar.',
       );
     }
 
@@ -679,8 +698,8 @@ export class PatrimonySnapshotService {
     if (months.size === 0) return undefined;
 
     return (
-      `A série de patrimônio tem ${months.size} mês(es) com snapshot em ` +
-      `${fromMonth.slice(0, 7)} ou depois, e todos passaram a divergir do ` +
+      `A série de patrimônio tem ${contar(months.size, 'mês gravado', 'meses gravados')} ` +
+      `em ${mesBr(fromMonth)} ou depois, e todos passaram a divergir do ` +
       'ledger: a operação editada entra na base de custo do mês dela e de ' +
       'todos os seguintes. Reconstrua a série de patrimônio para regravar ' +
       'todos os meses de uma vez.'
@@ -706,8 +725,8 @@ export class PatrimonySnapshotService {
     // operação retroativa" seria diagnóstico errado com cara de certeza.
     return {
       staleMonthsWarning:
-        `O valor de ${month.slice(0, 7)} mudou, então os ${months.size} ` +
-        'mês(es) seguintes que já têm snapshot podem estar desatualizados ' +
+        `O valor de ${mesBr(month)} mudou, então ` +
+        `${concordar(months.size, 'o mês seguinte que já foi gravado pode estar desatualizado', `os ${months.size} meses seguintes que já foram gravados podem estar desatualizados`)} ` +
         'pelo mesmo motivo — o que muda um mês costuma valer para os ' +
         'posteriores. Reconstrua a série de patrimônio para regravar ' +
         'todos os meses de uma vez.',
@@ -814,7 +833,8 @@ export class PatrimonySnapshotService {
 
     if (composition.positionsAtCost > 0) {
       parts.push(
-        `${composition.positionsAtCost} posição(ões) sem cotação entrou(aram) ` +
+        `${contar(composition.positionsAtCost, 'posição', 'posições')} sem ` +
+          `cotação ${concordar(composition.positionsAtCost, 'entrou', 'entraram')} ` +
           'pelo CUSTO, então esta parte do total não é preço de mercado',
       );
     }
@@ -827,10 +847,10 @@ export class PatrimonySnapshotService {
     if (composition.priceAsOf) {
       parts.push(
         priceSource === SnapshotPriceSource.CAPTURE
-          ? `o preço usado é de ${composition.priceAsOf}, que pode não ser o ` +
+          ? `o preço usado é de ${dataBr(composition.priceAsOf)}, que pode não ser o ` +
               'do fechamento do mês'
           : `o preço é o do último pregão até o fechamento, em ` +
-              composition.priceAsOf,
+              dataBr(composition.priceAsOf),
       );
     }
 

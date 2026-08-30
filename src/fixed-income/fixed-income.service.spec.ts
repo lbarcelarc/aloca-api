@@ -260,7 +260,7 @@ describe('FixedIncomeService', () => {
           ...base,
           indexType: FixedIncomeIndexType.PREFIXADO,
         }),
-      ).rejects.toThrow(/rateMode RESOLVED exige contractedRate/);
+      ).rejects.toThrow(/taxa é a efetiva anualizada, e ela é obrigatória/);
     });
 
     it('recusa INDEXED sem indexPercentage', async () => {
@@ -270,7 +270,9 @@ describe('FixedIncomeService', () => {
           indexType: FixedIncomeIndexType.CDI,
           rateMode: FixedIncomeRateMode.INDEXED,
         }),
-      ).rejects.toThrow(/exige indexPercentage/);
+      ).rejects.toThrow(
+        /taxa é um percentual do indexador, e ele é obrigatório/,
+      );
     });
 
     it('recusa os dois campos juntos, em vez de ignorar um em silêncio', async () => {
@@ -282,7 +284,9 @@ describe('FixedIncomeService', () => {
           indexPercentage: '115',
           contractedRate: '13.65',
         }),
-      ).rejects.toThrow(/contractedRate não vale com rateMode INDEXED/);
+      ).rejects.toThrow(
+        /taxa efetiva não vale quando o contrato é um percentual/,
+      );
 
       await expect(
         service.create(userId, {
@@ -291,7 +295,9 @@ describe('FixedIncomeService', () => {
           contractedRate: '13.65',
           indexPercentage: '115',
         }),
-      ).rejects.toThrow(/indexPercentage só vale com rateMode INDEXED/);
+      ).rejects.toThrow(
+        /percentual do indexador só vale quando a taxa foi contratada/,
+      );
     });
 
     it('recusa INDEXED em indexador que não é CDI, apontando a saída', async () => {
@@ -304,7 +310,7 @@ describe('FixedIncomeService', () => {
           rateMode: FixedIncomeRateMode.INDEXED,
           indexPercentage: '100',
         }),
-      ).rejects.toThrow(/só está disponível para CDI/);
+      ).rejects.toThrow(/só está disponível para o\s+CDI/);
     });
   });
 

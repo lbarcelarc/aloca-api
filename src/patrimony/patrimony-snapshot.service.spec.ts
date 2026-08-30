@@ -233,7 +233,7 @@ describe('PatrimonySnapshotService', () => {
 
       await expect(
         service.backfill(userId, PatrimonyBasis.MARKET, AGOSTO),
-      ).rejects.toThrow(/WEGE3 em 2021-04-28 \(1:2\)/);
+      ).rejects.toThrow(/WEGE3 em 28\/04\/2021 \(1:2\)/);
 
       // Cada ponto é a soma de todos os papéis: um ticker defasado erra
       // TODOS os pontos. Recusar só o papel daria série completa e errada.
@@ -254,7 +254,7 @@ describe('PatrimonySnapshotService', () => {
           { month: '2026-07', basis: PatrimonyBasis.MARKET },
           AGOSTO,
         ),
-      ).rejects.toThrow(/MGLU3 em 2024-05-27 \(10:1\)/);
+      ).rejects.toThrow(/MGLU3 em 27\/05\/2024 \(10:1\)/);
       expect(repo.save).not.toHaveBeenCalled();
     });
 
@@ -275,7 +275,7 @@ describe('PatrimonySnapshotService', () => {
           { month: '2026-07', basis: PatrimonyBasis.MARKET },
           AGOSTO,
         ),
-      ).rejects.toThrow(/evento\(s\) corporativo\(s\)/);
+      ).rejects.toThrow(/evento(s)? corporativo(s)?/);
     });
 
     it('RECONSTRUÍDO VENCE CAPTURADO, com previousTotal, nunca em silêncio', async () => {
@@ -397,7 +397,7 @@ describe('PatrimonySnapshotService', () => {
         AGOSTO,
       );
 
-      expect(result.staleMonthsWarning).toContain('2 mês(es) seguintes');
+      expect(result.staleMonthsWarning).toContain('os 2 meses seguintes');
       // A SAÍDA continua dita, em linguagem de quem usa o app: o aviso
       // sai numa tela, ao lado de um botão. Citar a rota aqui mandaria
       // rodar um POST para quem não tem terminal.
@@ -508,8 +508,8 @@ describe('PatrimonySnapshotService', () => {
 
       const warning = await service.ledgerChangeWarning(1047, '2026-03-01');
 
-      expect(warning).toContain('2 mês(es)');
-      expect(warning).toContain('2026-03');
+      expect(warning).toContain('2 meses gravados');
+      expect(warning).toContain('março de 2026');
       expect(warning).toContain('Reconstrua a série');
       expect(warning).not.toMatch(/POST |\/patrimony/);
     });
@@ -523,7 +523,7 @@ describe('PatrimonySnapshotService', () => {
       const warning = await service.ledgerChangeWarning(1047, '2026-03-01');
 
       expect(warning).toBeDefined();
-      expect(warning).toContain('1 mês(es)');
+      expect(warning).toContain('1 mês gravado');
     });
 
     it('não avisa quando não há snapshot no período', async () => {
@@ -611,7 +611,7 @@ describe('PatrimonySnapshotService', () => {
       // ponto errado no lugar com quem pediu achando que resolveu.
       await expect(
         service.remove(userId, '2026-07', PatrimonyBasis.MARKET),
-      ).rejects.toThrow(/Não há snapshot MARKET de 2026-07/);
+      ).rejects.toThrow(/Não há ponto de julho de 2026 na série a mercado/);
       expect(repo.remove).not.toHaveBeenCalled();
     });
 
@@ -877,10 +877,8 @@ describe('PatrimonySnapshotService', () => {
         AGOSTO,
       );
 
-      expect(result.snapshot.doesNotAnswer).toMatch(
-        /2 posição\(ões\) sem cotação/,
-      );
-      expect(result.snapshot.doesNotAnswer).toMatch(/2026-09-14/);
+      expect(result.snapshot.doesNotAnswer).toMatch(/2 posições sem cotação/);
+      expect(result.snapshot.doesNotAnswer).toMatch(/14\/09\/2026/);
     });
 
     it('ponto inteiramente cotado NÃO fala em custo', async () => {
@@ -1082,7 +1080,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     ]);
 
     expect(pontos[1].monthlyGain!.value).toBeNull();
-    expect(pontos[1].monthlyGain!.refusedBecause).toMatch(/2026-05/);
+    expect(pontos[1].monthlyGain!.refusedBecause).toMatch(/maio de 2026/);
     expect(pontos[1].monthlyGain!.refusedBecause).toMatch(/Reconstrua a série/);
   });
 
@@ -1148,9 +1146,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     );
 
     expect(pontos[1].monthlyGain!.value?.toFixed(2)).toBe('500.00');
-    expect(pontos[1].monthlyGain!.doesNotAnswer).toMatch(
-      /entrou\s?\(aram\) pelo custo/,
-    );
+    expect(pontos[1].monthlyGain!.doesNotAnswer).toMatch(/entrou pelo custo/);
   });
 
   it('a série a CUSTO não ganha decomposição: ali a variação É o aporte', async () => {

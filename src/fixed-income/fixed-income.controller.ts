@@ -40,7 +40,7 @@ const REDEMPTION_RESULT_EXAMPLE = {
     complete: true,
     businessDays: 545,
     source: 'BCB_SGS_12',
-    note: 'Rendimento apurado sobre 545 dia(s) útil(eis) de CDI, com a série completa até 2026-08-25.',
+    note: 'Rendimento apurado sobre 545 dias úteis de CDI, com a série completa até 25/08/2026.',
   },
 };
 

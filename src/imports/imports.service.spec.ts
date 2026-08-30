@@ -288,7 +288,7 @@ describe('ImportsService', () => {
           fileHash,
           acknowledgedWarnings: false,
         }),
-      ).rejects.toThrow(/acknowledgedWarnings/);
+      ).rejects.toThrow(/Confirme a leitura dos avisos/);
     });
 
     it('recusa cashAccountId: importação não movimenta caixa', async () => {

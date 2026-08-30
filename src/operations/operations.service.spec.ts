@@ -548,7 +548,7 @@ describe('OperationsService', () => {
       ).rejects.toThrow(BadRequestException);
       await expect(
         service.update(1037, userId, { quantity: '50' }),
-      ).rejects.toThrow(/venda de 80 PETR4 de 2026-08-20 \(operação 1038\)/);
+      ).rejects.toThrow(/venda de 80 PETR4 de 20\/08\/2026 \(operação 1038\)/);
     });
 
     it('a validação de custódia é sobre a série com a operação SUBSTITUÍDA', async () => {

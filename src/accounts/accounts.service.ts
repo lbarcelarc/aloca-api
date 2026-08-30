@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { concordar, contar } from '../common/text/pt-br';
 import { IsNull, Not, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import { Account, AccountType, isCreditCard } from './entities/account.entity';
@@ -103,8 +104,8 @@ export class AccountsService {
       const transactionCount = await this.countMovements(userId, id);
       if (transactionCount > 0) {
         throw new ConflictException(
-          `"${account.name}" já tem ${transactionCount} lançamento(s): o ` +
-            'saldo inicial e a data dele não podem mais ser reescritos, ' +
+          `"${account.name}" já tem ${contar(transactionCount, 'lançamento', 'lançamentos')}: ` +
+            'o saldo inicial e a data dele não podem mais ser reescritos, ' +
             'porque isso deslocaria o saldo atual inteiro sem deixar ' +
             'rastro. Para corrigir uma diferença, lance um ajuste ' +
             'explícito na conta.',
@@ -172,9 +173,11 @@ export class AccountsService {
     const passado =
       movements === 0
         ? 'Não há lançamento nenhum neste cartão, então não havia fatura a preservar.'
-        : `Os ${movements} lançamento(s) que já existem NÃO foram reatribuídos: ` +
-          'cada um continua na fatura em que nasceu, inclusive os da fatura ' +
-          'ainda aberta. Faturas já vistas e pagas não mudam de valor.';
+        : `${concordar(movements, 'O lançamento que já existe', `Os ${movements} lançamentos que já existem`)} ` +
+          `${concordar(movements, 'NÃO foi reatribuído', 'NÃO foram reatribuídos')}: ` +
+          `${concordar(movements, 'ele continua', 'cada um continua')} na fatura em ` +
+          'que nasceu, inclusive os da fatura ainda aberta. Faturas já ' +
+          'vistas e pagas não mudam de valor.';
 
     return (
       `Regra alterada (${partes.join(', ')}) e ela vale só das PRÓXIMAS ` +
@@ -200,9 +203,9 @@ export class AccountsService {
     if (isCreditCard({ type })) {
       if (closingDay == null || dueDay == null) {
         throw new BadRequestException(
-          'Cartão de crédito exige closingDay e dueDay: sem os dois não há ' +
-            'como dizer em qual fatura uma compra cai, e a compra não teria ' +
-            'onde nascer.',
+          'Cartão de crédito exige o dia de fechamento e o de vencimento: ' +
+            'sem os dois não há como dizer em qual fatura uma compra cai, e ' +
+            'a compra não teria onde nascer.',
         );
       }
       return;
@@ -210,8 +213,8 @@ export class AccountsService {
 
     if (closingDay != null || dueDay != null) {
       throw new BadRequestException(
-        'closingDay e dueDay só existem em conta do tipo CREDIT_CARD: conta ' +
-          'de caixa não tem fatura.',
+        'Dia de fechamento e de vencimento só existem em cartão de ' +
+          'crédito: conta de caixa não tem fatura.',
       );
     }
   }
@@ -297,8 +300,8 @@ export class AccountsService {
     const transactionCount = await this.countMovements(userId, id);
     if (transactionCount > 0) {
       throw new ConflictException(
-        `"${account.name}" tem ${transactionCount} lançamento(s) e não pode ` +
-          'ser excluída — o histórico ficaria sem conta. Arquive-a: ela ' +
+        `"${account.name}" tem ${contar(transactionCount, 'lançamento', 'lançamentos')} ` +
+          'e não pode ser excluída — o histórico ficaria sem conta. Arquive-a: ela ' +
           'some da seleção de lançamentos novos e continua valendo no que ' +
           'já foi lançado.',
       );

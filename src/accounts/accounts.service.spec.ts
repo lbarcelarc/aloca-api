@@ -381,7 +381,9 @@ describe('AccountsService', () => {
 
       expect(atualizada.closingDay).toBe(20);
       expect(atualizada.closingRuleChangeWarning).toContain('25 -> 20');
-      expect(atualizada.closingRuleChangeWarning).toContain('8 lançamento(s)');
+      expect(atualizada.closingRuleChangeWarning).toContain(
+        'Os 8 lançamentos que já existem',
+      );
       expect(atualizada.closingRuleChangeWarning).toContain('PRÓXIMAS');
       expect(atualizada.closingRuleChangeWarning).toContain(
         'NÃO foram reatribuídos',

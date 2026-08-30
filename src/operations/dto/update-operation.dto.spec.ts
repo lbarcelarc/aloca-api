@@ -62,7 +62,7 @@ describe('UpdateOperationDto', () => {
     'importBatchId',
   ])('recusa %s, que pertence a tipo fora do escopo da edição', (field) => {
     expect(messagesFor({ [field]: '1' }).join(' ')).toMatch(
-      /Só quantity, unitPrice, fees, operationDate, notes e cashAccountId/,
+      /Só quantidade, preço unitário, taxas, data, observação e conta do/,
     );
   });
 

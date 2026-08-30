@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { dataBr, mesBr } from '../common/text/pt-br';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import { Operation, OperationType } from './entities/operation.entity';
@@ -367,7 +368,7 @@ export class OperationsService {
     throw new BadRequestException(
       `${informed.join(', ')} só existe em compra e venda, e esta ` +
         `operação é ${operation.type}. Em split, grupamento, bonificação e ` +
-        'provento a edição cobre apenas operationDate e notes — o resto se ' +
+        'provento a edição cobre apenas a data e a observação — o resto se ' +
         'corrige excluindo e registrando de novo.',
     );
   }
@@ -415,7 +416,7 @@ export class OperationsService {
 
     throw new BadRequestException(
       `A edição deixaria sem lastro a venda de ${breach.requested.toString()} ` +
-        `${ticker} de ${breach.operation.operationDate} (operação ` +
+        `${ticker} de ${dataBr(breach.operation.operationDate)} (operação ` +
         `${breach.operation.id}): sobrariam ${breach.available.toString()} em ` +
         'custódia nessa corretora naquela data. Custódia e preço médio são ' +
         'calculados replicando o ledger inteiro, então mexer numa operação ' +
@@ -699,7 +700,8 @@ export class OperationsService {
       case OperationType.REVERSE_SPLIT: {
         if (dto.splitRatioFrom === dto.splitRatioTo) {
           throw new BadRequestException(
-            'splitRatioFrom e splitRatioTo não podem ser iguais',
+            'A proporção do desdobramento não pode ter os dois lados ' +
+              'iguais: 1:1 não muda a quantidade.',
           );
         }
         return {
@@ -822,7 +824,7 @@ function taxWarningFor(
   if (!label) return undefined;
 
   return (
-    `A apuração ${label} de ${fromMonth.slice(0, 7)} e de todos os meses ` +
+    `A apuração ${label} de ${mesBr(fromMonth)} e de todos os meses ` +
     'seguintes mudou: o preço médio e o prejuízo compensável são ' +
     'recalculados a partir do ledger, e a edição entra na base de cálculo ' +
     'do mês dela em diante. Não é preciso recalcular nada (a apuração é ' +

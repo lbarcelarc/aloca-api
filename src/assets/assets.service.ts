@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { contar } from '../common/text/pt-br';
 import { QueryFailedError, Repository } from 'typeorm';
 import { Asset } from './entities/asset.entity';
 import { Operation } from '../operations/entities/operation.entity';
@@ -75,8 +76,8 @@ export class AssetsService {
     });
     if (operationCount > 0) {
       throw new ConflictException(
-        `"${asset.ticker}" tem ${operationCount} operação(ões) e não pode ` +
-          'ser excluído — a custódia e o preço médio são calculados por ' +
+        `"${asset.ticker}" tem ${contar(operationCount, 'operação', 'operações')} ` +
+          'e não pode ser excluído — a custódia e o preço médio são calculados por ' +
           'ativo, e o histórico ficaria apontando para um ativo que não ' +
           'existe mais. Exclua as operações dele antes.',
       );

@@ -175,7 +175,7 @@ export class ImportsService {
     }
     if (!dto.acknowledgedWarnings) {
       throw new BadRequestException(
-        'Confirme a leitura dos avisos (acknowledgedWarnings) — em especial ' +
+        'Confirme a leitura dos avisos antes de importar — em especial ' +
           'o de que eventos corporativos NÃO são importados e precisam ser ' +
           'lançados à mão, sem o que o preço médio fica errado.',
       );
@@ -408,8 +408,8 @@ export class ImportsService {
       // inteiro errado com aparência de correto.
       throw new BadRequestException({
         message:
-          'Não consegui identificar todas as colunas necessárias. Informe ' +
-          'columnMapping para as que faltam.',
+          'Não consegui identificar todas as colunas necessárias. Indique ' +
+          'qual coluna do arquivo corresponde a cada uma que faltou.',
         missingFields: missing,
         headers: table.headers,
         detected: mapping,
@@ -501,9 +501,9 @@ export class ImportsService {
 
     if (mapping.fees) {
       throw new BadRequestException(
-        'O arquivo já traz uma coluna de taxas mapeada, então noteCosts não ' +
-          'é aceito: as duas fontes juntas somariam a taxa duas vezes. Use ' +
-          'uma ou outra.',
+        'O arquivo já traz uma coluna de taxas mapeada, então o total das ' +
+          'notas de corretagem não é aceito junto: as duas fontes somariam ' +
+          'a taxa duas vezes. Use uma ou outra.',
       );
     }
 
@@ -578,14 +578,14 @@ export class ImportsService {
         'NENHUM NEGÓCIO TEM TAXA. A corretagem não vem no relatório da B3 — ' +
           'está na NOTA. Sem ela, o preço médio importado nasce ABAIXO do ' +
           'real e a apuração de IR sai errada. Informe o total de cada nota ' +
-          'em noteCosts (dia + corretora), ou mapeie uma coluna de taxas se ' +
-          'o arquivo tiver uma.',
+          'de corretagem, por pregão e corretora, ou mapeie uma coluna de ' +
+          'taxas se o arquivo tiver uma.',
       );
     } else if (tradesWithoutFees > 0) {
       warnings.push(
         `${tradesWithoutFees} de ${totalTrades} negócios ficaram SEM TAXA: ` +
-          'o preço médio deles nasce abaixo do real. Faltou a nota de algum ' +
-          'pregão em noteCosts.',
+          'o preço médio deles nasce abaixo do real. Faltou informar a nota ' +
+          'de corretagem de algum pregão.',
       );
     }
 

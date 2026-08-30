@@ -200,13 +200,13 @@ describe('DashboardService', () => {
       // zero); o aviso é o que impede que ele seja lido como definitivo.
       patrimonyService.getFixedIncomeValuation.mockResolvedValueOnce({
         total: new Decimal('4000.00'),
-        coverageWarning: 'a série está publicada até 2026-08-21',
+        coverageWarning: 'a série está publicada até 21/08/2026',
       });
 
       const summary = await service.getSummary(userId);
 
       expect(summary.totalPatrimony).toBe('10000.00');
-      expect(summary.fixedIncomeCoverageWarning).toContain('2026-08-21');
+      expect(summary.fixedIncomeCoverageWarning).toContain('21/08/2026');
     });
   });
 });

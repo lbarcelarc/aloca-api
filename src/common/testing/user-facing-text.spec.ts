@@ -53,12 +53,18 @@ const ROTA = new RegExp(
 );
 
 /**
- * `backfill` NÃO está na lista de propósito.
+ * `backfill` SAIU DA LISTA DE PERMITIDOS EM 30/08/2026.
  *
- * Sozinho ele é o nome de uma AÇÃO ("não existe backfill de MARKET"), não
- * de uma rota — e o `aloca-web` casa essa frase para classificar a recusa.
- * O que é proibido é o caminho: `POST /patrimony/snapshots/backfill` cai
- * na primeira alternativa acima.
+ * Ele estava liberado por um motivo que deixou de existir: o `aloca-web`
+ * casava a frase "não existe backfill de MARKET" para classificar a recusa,
+ * então proibir a palavra teria quebrado a tela. Aquela recusa foi extinta
+ * e a classificação lá virou por STATUS (`patrimony-capture-failure.ts`) —
+ * conferido antes de escrever esta regra.
+ *
+ * Com o acoplamento desfeito, sobra o que a palavra é: jargão de quem
+ * mantém o sistema. Na tela o botão se chama "Reconstruir série", e uma
+ * frase mandando fazer "o backfill" manda fazer algo que não existe em
+ * controle nenhum. Ver `JARGAO`.
  */
 
 interface Ocorrencia {
@@ -145,12 +151,220 @@ function semDecoradores(fonte: string, inicio: RegExp): string {
   return resultado + fonte.slice(i);
 }
 
+/**
+ * ---------------------------------------------------------------------------
+ * AS QUATRO FAMÍLIAS QUE ESTA VARREDURA PASSOU A PEGAR (30/08/2026)
+ * ---------------------------------------------------------------------------
+ *
+ * Citar rota era o defeito conhecido, e a varredura o cobria. A validação em
+ * tela do `aloca-web` achou outros quatro, todos da mesma raiz: a mensagem
+ * chega renderizada como veio, então TUDO o que ela carrega chega junto —
+ * inclusive o vocabulário do contrato e o formato das máquinas.
+ *
+ * 1. **Nome de campo do contrato.** `basis MARKET`, `noteCosts`,
+ *    `closingDay e dueDay`. Quem lê não tem contrato; tem tela. E `noteCosts`
+ *    mandava informar algo num campo cujo nome na tela é "nota de corretagem".
+ * 2. **Jargão de manutenção.** `backfill`, onde o botão se chama "Reconstruir
+ *    série". A instrução não tem como ser seguida.
+ * 3. **Data ISO.** `2026-08-30` e `2026-08` dentro de frase, num app que
+ *    escreve 30/08/2026 e "Agosto de 2026" em todo o resto da mesma tela.
+ * 4. **Plural entre parênteses.** `posição(ões)`, `não pôde(ram) ser
+ *    apurada(s)` — quatro parênteses numa frase, para um item, com a
+ *    contagem disponível na mesma linha.
+ *
+ * ---
+ * POR QUE A VARREDURA É POR LITERAL, E NÃO POR LINHA
+ *
+ * A regra da rota é por linha porque uma citação de rota é rara e específica.
+ * Estas quatro não são: camelCase aparece em SQL, em chave de mapa, em log de
+ * invariante. Varrer linha daria centenas de falsos positivos e o teste seria
+ * desligado na primeira semana — que é a forma mais comum de uma guarda
+ * morrer. Por isso o alvo é o LITERAL, e só o que parecer PROSA.
+ *
+ * ---
+ * O QUE FICA DE FORA, E POR QUE CADA UM
+ *
+ * - **Migrations**: rodam no deploy, e quem lê é quem opera.
+ * - **`throw new Error(` e `InternalServerErrorException(`**: estado
+ *   impossível. O público é quem vai depurar, e ali o nome interno É a
+ *   informação — trocá-lo por "algo deu errado" apagaria o diagnóstico.
+ *   A linha é estrutural: exceção de 4xx/409 é contrato com o cliente;
+ *   `Error` e 500 são bug.
+ * - **SQL**: `"userId"`, `CASE WHEN` — é a linguagem do banco, não texto.
+ * - **Mensagem de class-validator prefixada pelo campo** (`initialBalance
+ *   deve ser…`): o `aloca-web` casa o prefixo com o controle do formulário e
+ *   MOSTRA SÓ A REGRA, sem o nome do campo — conferido em
+ *   `core/http/api-errors.ts`. O nome não chega à tela.
+ * - **Expressão já formatada** (`${dataBr(x)}`, `${contar(n, …)}`): é
+ *   exatamente o conserto. Sem esta exclusão a guarda acusaria o código
+ *   corrigido, e o único jeito de silenciá-la seria voltar ao ISO.
+ */
+
+/** Trecho que só faz sentido para máquina ou para o banco. */
+const SQL =
+  /\b(SELECT|INSERT|UPDATE|CREATE|ALTER|DROP|JOIN|VALUES|CONSTRAINT|COALESCE|CASE WHEN|IS NULL|IS NOT NULL)\b/;
+
+/** "initialBalance deve ser…" — o front corta o prefixo antes de exibir. */
+const CAMPO_PREFIXO = /^[a-z][a-zA-Z]*\s+(deve|aceita|precisa|não)\b/;
+
+/** Três palavras seguidas: o que distingue frase de chave e de fragmento. */
+const PROSA = /[a-zà-ú]{3,}\s+[a-zà-ú]{2,}\s+[a-zà-ú]{2,}/i;
+
+/** Os formatadores de `common/text/pt-br` — usá-los É a correção. */
+const FORMATADO = /\b(dataBr|mesBr|MesBr|contar|concordar)\s*\(/;
+
+/**
+ * Identificador que carrega data, dentro de `${…}` ou colado por `+`.
+ *
+ * Um limite de PALAVRA não serve: os nomes reais são camelCase, e ali o
+ * radical vem sempre grudado — `priceAsOf`, `coveredThrough`, `firstTradeDate`.
+ * Exigir `[^a-zA-Z]` antes deixou `composition.priceAsOf` passar, e a data ISO
+ * dele só apareceu quando um teste de outra suíte imprimiu a frase montada.
+ *
+ * O preço de afrouxar o limite são os falsos amigos — `candidate` contém
+ * "date" e não é data. Eles são nomeados aqui, e não deduzidos: a lista é
+ * curta, e um nome novo que dê falso positivo se resolve acrescentando-o,
+ * não relaxando a regra.
+ */
+const FALSOS_AMIGOS = /\b(candidate|update|mandate|validate|candidatos?)\b/gi;
+const RADICAL_DE_DATA = /(date|month|asof|cutoff|through|mes\b)/i;
+
+function pareceData(expressao: string): boolean {
+  return RADICAL_DE_DATA.test(expressao.replace(FALSOS_AMIGOS, ''));
+}
+
+const CAMEL_CASE = /\b[a-z]+[A-Z][a-zA-Z]*\b/;
+const BASIS_ENUM = /\bbasis\s+(MARKET|COST)\b/;
+const JARGAO = /\bbackfill\b/i;
+const PLURAL_PARENTESE = /\((?:ões|es|s|ram|aram|eis|is|a)\)/;
+const DATA_ISO = /\b\d{4}-\d{2}(-\d{2})?\b/;
+
+interface Literal {
+  texto: string;
+  expressoes: string[];
+  linha: number;
+}
+
+/**
+ * Literais de string, com a linha de cada um — E OS PEDAÇOS CONCATENADOS
+ * JUNTADOS ANTES DE OLHAR.
+ *
+ * Esta parte nasceu de um caso plantado que a guarda deixou passar. As
+ * mensagens desta API são escritas em pedaços:
+ *
+ *     'Cartão de crédito exige o dia de fechamento: ' +
+ *       'a série de 2026-08-30 tem 2 mês(es) pendente(s).'
+ *
+ * Olhado sozinho, o segundo pedaço não passa no teste de PROSA — "série de
+ * 2026" não são três palavras — e a data ISO e o plural saíam ilesos. A
+ * frase que o usuário lê é a soma, então é a soma que precisa ser varrida.
+ *
+ * A junção é por ADJACÊNCIA: dois literais separados apenas por espaço e um
+ * `+`. `'abc' + variavel + 'def'` continua sendo dois, porque ali entra
+ * conteúdo que não é texto escrito.
+ */
+export function literais(fonte: string): Literal[] {
+  const re = /'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g;
+  const brutos: { cru: string; inicio: number; fim: number }[] = [];
+
+  for (let m = re.exec(fonte); m; m = re.exec(fonte)) {
+    brutos.push({
+      cru: m[1] ?? m[2] ?? m[3] ?? '',
+      inicio: m.index,
+      fim: m.index + m[0].length,
+    });
+  }
+
+  const achados: Literal[] = [];
+  for (let i = 0; i < brutos.length; i += 1) {
+    let cru = brutos[i].cru;
+    const inicio = brutos[i].inicio;
+    // Enquanto o próximo literal for colado por `+`, ele é a mesma frase.
+    // O que houver ENTRE eles que não seja literal — `+ composition.priceAsOf +`
+    // — entra como expressão: é valor cru interpolado na frase, exatamente
+    // como um `${…}`, e foi assim que uma data ISO escapou da primeira
+    // versão desta varredura.
+    const expressoesColadas: string[] = [];
+    while (i + 1 < brutos.length) {
+      const meio = fonte.slice(brutos[i].fim, brutos[i + 1].inicio);
+      if (!/^\s*\+[\s\S]*$/.test(meio)) break;
+      const entre = meio
+        .replace(/^\s*\+\s*/, '')
+        .replace(/\+\s*$/, '')
+        .trim();
+      // Só junta quando o miolo é vazio ou uma expressão simples: um `)` ou
+      // uma vírgula significa que a frase acabou e outra coisa começou.
+      if (entre && !/^[\w.$[\]()'"\s,]*$/.test(entre)) break;
+      if (entre && /[),;]$/.test(entre)) break;
+      if (entre) expressoesColadas.push(entre);
+      cru += brutos[i + 1].cru;
+      i += 1;
+    }
+
+    // O VALOR COLADO NO FIM, sem literal depois dele:
+    //     `…até o fechamento, em ` + composition.priceAsOf
+    // O laço acima não o vê, porque ele só olha para o PRÓXIMO literal — e
+    // aqui não há próximo. Foi assim que uma data ISO sobreviveu à primeira
+    // versão desta varredura, e só apareceu quando um teste de outra suíte
+    // imprimiu a frase montada.
+    const cauda = /^\s*\+\s*([A-Za-z_$][\w.$]*(?:\([^)]*\))?)/.exec(
+      fonte.slice(brutos[i].fim, brutos[i].fim + 200),
+    );
+    if (cauda) expressoesColadas.push(cauda[1]);
+
+    achados.push({
+      // `${…}` vira marcador: o que interessa no TEXTO é o que foi escrito,
+      // não o nome da variável — senão `${conta.currentBalance}` seria
+      // acusado de citar campo do contrato.
+      texto: cru.replace(/\$\{[^}]*\}/g, '‹›'),
+      expressoes: [
+        ...[...cru.matchAll(/\$\{([^}]*)\}/g)].map((e) => e[1]),
+        ...expressoesColadas,
+      ],
+      // A linha do PRIMEIRO pedaço: é onde quem for corrigir começa a ler.
+      linha: fonte.slice(0, inicio).split('\n').length,
+    });
+  }
+
+  return achados;
+}
+
+/**
+ * TODAS as famílias que o literal viola — não a primeira.
+ *
+ * Parar na primeira faria a guarda pedir uma rodada por defeito: corrigir o
+ * camelCase revelaria a data ISO da mesma frase só na execução seguinte.
+ * Quem está com o arquivo aberto tem de ver tudo o que aquela frase deve.
+ */
+export function familiasDe(literal: Literal): string[] {
+  const { texto, expressoes } = literal;
+  if (!PROSA.test(texto) || SQL.test(texto) || CAMPO_PREFIXO.test(texto)) {
+    return [];
+  }
+
+  const familias: string[] = [];
+  if (CAMEL_CASE.test(texto) || BASIS_ENUM.test(texto)) {
+    familias.push('campo do contrato');
+  }
+  if (JARGAO.test(texto)) familias.push('jargão de manutenção');
+  if (PLURAL_PARENTESE.test(texto)) familias.push('plural entre parênteses');
+  if (
+    DATA_ISO.test(texto) ||
+    expressoes.some((e) => pareceData(e) && !FORMATADO.test(e))
+  ) {
+    familias.push('data ISO');
+  }
+
+  return familias;
+}
+
 function varrer(): Ocorrencia[] {
   const achados: Ocorrencia[] = [];
 
   for (const arquivo of arquivosFonte(join(__dirname, '..', '..'))) {
     const relativo = arquivo.replace(/.*\/src\//, 'src/');
     if (FORA_DA_VARREDURA.includes(relativo)) continue;
+    if (relativo.includes('/migrations/')) continue;
 
     const limpo = semDecoradoresDeRota(
       semDecoradoresSwagger(semComentarios(readFileSync(arquivo, 'utf8'))),
@@ -168,6 +382,39 @@ function varrer(): Ocorrencia[] {
         trecho: linha.trim().slice(0, 100),
       });
     });
+  }
+
+  return achados;
+}
+
+/** As quatro famílias, sobre literais que parecem frase. */
+function varrerFamilias(): Ocorrencia[] {
+  const achados: Ocorrencia[] = [];
+
+  for (const arquivo of arquivosFonte(join(__dirname, '..', '..'))) {
+    const relativo = arquivo.replace(/.*\/src\//, 'src/');
+    if (FORA_DA_VARREDURA.includes(relativo)) continue;
+    if (relativo.includes('/migrations/')) continue;
+
+    let limpo = semComentarios(readFileSync(arquivo, 'utf8'));
+    for (const inicio of [
+      /@Api\w*\s*\(/g,
+      /@(Get|Post|Patch|Put|Delete|Controller)\s*\(/g,
+      /new Error\s*\(/g,
+      /InternalServerErrorException\s*\(/g,
+    ]) {
+      limpo = semDecoradores(limpo, inicio);
+    }
+
+    for (const literal of literais(limpo)) {
+      const familias = familiasDe(literal);
+      if (familias.length === 0) continue;
+      achados.push({
+        arquivo: relativo,
+        linha: literal.linha,
+        trecho: `[${familias.join(' + ')}] ${literal.texto.trim().slice(0, 90)}`,
+      });
+    }
   }
 
   return achados;
@@ -218,5 +465,96 @@ describe('texto que chega ao usuário', () => {
     // classificar a recusa. O proibido é o caminho.
     expect(ROTA.test('Não existe backfill de MARKET')).toBe(false);
     expect(ROTA.test('POST /patrimony/snapshots/backfill')).toBe(true);
+  });
+  /**
+   * A REGRA QUE ESTA SUÍTE JÁ QUEBROU QUATRO VEZES: varredura que não foi
+   * exercitada contra um caso que ela DEVE pegar não prova nada — ela mede o
+   * próprio alcance, e volta verde por não ter procurado.
+   *
+   * Por isso cada família tem um par: um caso plantado que precisa ser
+   * REPROVADO, e um caso legítimo vizinho que precisa PASSAR. Sem o segundo,
+   * a guarda poderia acusar tudo e continuar "funcionando".
+   */
+  describe('as quatro famílias — cada uma com o caso que ela deve pegar', () => {
+    const frase = (texto: string) => familiasDe(literais(`\`${texto}\``)[0]);
+
+    it('pega nome de campo do contrato, e não pega a palavra comum', () => {
+      expect(
+        frase('Informe o total de cada nota em noteCosts por pregão'),
+      ).toContain('campo do contrato');
+      expect(
+        frase('Quanto eu aportei, para isso a série a custo basis COST'),
+      ).toContain('campo do contrato');
+      // Sem camelCase, a mesma frase em português passa.
+      expect(
+        frase('Informe o total de cada nota de corretagem por pregão'),
+      ).toEqual([]);
+    });
+
+    it('pega jargão de manutenção, e não pega o nome do botão', () => {
+      expect(
+        frase('a série só reflete o histórico depois do backfill dela'),
+      ).toContain('jargão de manutenção');
+      expect(
+        frase('a série só reflete o histórico depois de reconstruir'),
+      ).toEqual([]);
+    });
+
+    it('pega data ISO escrita e interpolada, e não pega a já formatada', () => {
+      expect(frase('a série está publicada até 2026-08-27 apenas')).toContain(
+        'data ISO',
+      );
+      expect(frase('o mês de ${month.slice(0, 7)} ainda não fechou')).toContain(
+        'data ISO',
+      );
+      // O conserto não pode ser acusado: senão o único jeito de calar a
+      // guarda seria voltar ao ISO.
+      expect(frase('o mês de ${mesBr(month)} ainda não fechou hoje')).toEqual(
+        [],
+      );
+      expect(
+        frase('publicada até ${dataBr(coveredThrough)} apenas hoje'),
+      ).toEqual([]);
+      // `candidate` contém "date" e não é data — o limite é de palavra.
+      expect(
+        frase('compatível com um desdobramento de ${candidate} hoje'),
+      ).toEqual([]);
+    });
+
+    it('pega plural entre parênteses, e não pega o plural resolvido', () => {
+      expect(frase('1 posição(ões) entrou(aram) pelo custo hoje')).toContain(
+        'plural entre parênteses',
+      );
+      expect(
+        frase('${contar(n, "posição", "posições")} entrou pelo custo hoje'),
+      ).toEqual([]);
+    });
+
+    it('não acusa SQL, log interno nem mensagem prefixada pelo campo', () => {
+      // SQL é a linguagem do banco.
+      expect(
+        frase('CASE WHEN "type" = ? THEN "closingDay" IS NOT NULL END'),
+      ).toEqual([]);
+      // O front corta o prefixo e mostra só a regra — conferido em
+      // `core/http/api-errors.ts` do aloca-web.
+      expect(
+        frase('initialBalance deve ser um valor monetário válido aqui'),
+      ).toEqual([]);
+    });
+
+    it('a varredura das famílias lê o código todo', () => {
+      // Mesmo controle da varredura de rota: uma que lê pouco passa por
+      // vazia.
+      const arquivos = [...arquivosFonte(join(__dirname, '..', '..'))];
+      expect(arquivos.length).toBeGreaterThan(100);
+    });
+  });
+
+  it('não usa vocabulário de contrato, jargão, data ISO nem plural entre parênteses', () => {
+    const achados = varrerFamilias();
+
+    expect(achados.map((a) => `${a.arquivo}:${a.linha}  ${a.trecho}`)).toEqual(
+      [],
+    );
   });
 });

@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { contar, dataBr } from '../common/text/pt-br';
 import { Between, Repository } from 'typeorm';
 import { IndexRate, MarketIndexType } from './entities/index-rate.entity';
 import { IndexRateCoverage } from './entities/index-rate-coverage.entity';
@@ -251,12 +252,18 @@ export function buildCoverage(
     businessDays,
     source: SGS_CDI_SOURCE,
     note: complete
-      ? `Rendimento apurado sobre ${businessDays} dia(s) útil(eis) de CDI, ` +
-        `com a série completa até ${through}.`
-      : `A série do CDI está publicada até ${coveredThrough}, e o período ` +
-        `pedido vai até ${through}. O rendimento foi apurado só até onde a ` +
-        `série alcança: os dias seguintes NÃO foram estimados nem zerados. ` +
-        `O valor tende a subir quando as taxas restantes forem publicadas.`,
+      ? `Rendimento apurado sobre ${contar(businessDays, 'dia útil', 'dias úteis')} ` +
+        `de CDI, com a série completa até ${dataBr(through)}.`
+      : // `coveredThrough` é nulo quando NENHUM dia do período foi
+        // publicado. Interpolado direto, isso imprimia a palavra "null" na
+        // tela — o mesmo defeito de formato, num caso mais raro.
+        (coveredThrough
+          ? `A série do CDI está publicada até ${dataBr(coveredThrough)}, e o `
+          : 'A série do CDI ainda não tem nenhum dia publicado no período, e o ') +
+        `período pedido vai até ${dataBr(through)}. O rendimento foi apurado ` +
+        `só até onde a série alcança: os dias seguintes NÃO foram estimados ` +
+        `nem zerados. O valor tende a subir quando as taxas restantes forem ` +
+        `publicadas.`,
   };
 }
 
