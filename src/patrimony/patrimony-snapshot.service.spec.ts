@@ -576,7 +576,7 @@ describe('PatrimonySnapshotService', () => {
       const rows = linhas('2026-07-01', PatrimonyBasis.COST, '1000');
       repo.find.mockResolvedValue(rows);
 
-      await service.remove(userId, '2026-07', PatrimonyBasis.COST, AGOSTO);
+      await service.remove(userId, '2026-07', PatrimonyBasis.COST);
 
       // `delete({ id })` por critério não passa pelos hooks de entidade do
       // TypeORM — é a convenção da casa, e ela já esteve furada em dois
@@ -589,7 +589,7 @@ describe('PatrimonySnapshotService', () => {
         linhas('2026-07-01', PatrimonyBasis.MARKET, '1300'),
       );
 
-      await service.remove(userId, '2026-07', PatrimonyBasis.MARKET, AGOSTO);
+      await service.remove(userId, '2026-07', PatrimonyBasis.MARKET);
 
       expect(repo.find).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -608,7 +608,7 @@ describe('PatrimonySnapshotService', () => {
       // "Pronto, removido" sobre um mês que nunca teve linha deixaria o
       // ponto errado no lugar com quem pediu achando que resolveu.
       await expect(
-        service.remove(userId, '2026-07', PatrimonyBasis.MARKET, AGOSTO),
+        service.remove(userId, '2026-07', PatrimonyBasis.MARKET),
       ).rejects.toThrow(/Não há snapshot MARKET de 2026-07/);
       expect(repo.remove).not.toHaveBeenCalled();
     });
@@ -738,6 +738,41 @@ describe('PatrimonySnapshotService', () => {
         // sem significado. O CHECK do banco recusa os dois sentidos.
         expect(row.priceSource).toBeNull();
       }
+    });
+
+    it('a ressalva do preço muda com a PROCEDÊNCIA — não semeia dúvida sobre o ponto certo', async () => {
+      // Num ponto reconstruído o preço É o do fechamento; dizer "pode não
+      // ser o do fechamento" poria dúvida sobre o número certo. Num ponto
+      // capturado a ressalva vale inteira: capturar julho em setembro usa o
+      // preço de setembro.
+      const linha = (source: SnapshotPriceSource) => ({
+        referenceMonth: '2026-07-01',
+        assetClass: AssetClass.ACAO,
+        value: new Decimal('1300'),
+        valuation: SnapshotValuation.MARKET,
+        pricedPositions: 1,
+        positionsAtCost: 0,
+        priceAsOf: '2026-07-31',
+        priceSource: source,
+        capturedAt: AGOSTO,
+      });
+
+      repo.find.mockResolvedValue([
+        linha(SnapshotPriceSource.HISTORICAL_SERIES),
+      ]);
+      const [reconstruido] = await service.findSeries(userId, {
+        basis: PatrimonyBasis.MARKET,
+      });
+      expect(reconstruido.doesNotAnswer).toContain(
+        'o preço é o do último pregão até o fechamento',
+      );
+      expect(reconstruido.doesNotAnswer).not.toContain('pode não ser');
+
+      repo.find.mockResolvedValue([linha(SnapshotPriceSource.CAPTURE)]);
+      const [capturado] = await service.findSeries(userId, {
+        basis: PatrimonyBasis.MARKET,
+      });
+      expect(capturado.doesNotAnswer).toContain('pode não ser o do fechamento');
     });
 
     it('o ponto soma os contadores das classes', async () => {

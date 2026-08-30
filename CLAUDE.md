@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-787 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+788 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -62,7 +62,7 @@ usuário, que trouxe 5; 703 antes da suspeita de evento corporativo, que trouxe 
 **mais 17 testes de
 constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-787 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
+788 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — o 83º apareceu com a composição do ponto da série; este registro dizia
 722/82 e estava 19 testes atrasado, medido em 29/08/2026 antes de qualquer mudança nova). Ver "Testes de constraint" logo abaixo.
 
@@ -160,8 +160,14 @@ class-validator**, então chegava ao usuário como 400 dizendo "se corrige exclu
 - **`src/main.ts`**: monta o Swagger e não produz mensagem de usuário nenhuma.
 
 **`backfill` sozinho NÃO é violação**, e a distinção não é preciosismo: é o nome de uma
-AÇÃO, e o `aloca-web` casa `/backfill de MARKET/` na mensagem para classificar a recusa
-do snapshot a mercado. O proibido é o CAMINHO (`POST /patrimony/snapshots/backfill`).
+AÇÃO. O proibido é o CAMINHO (`POST /patrimony/snapshots/backfill`).
+
+A justificativa original desta exceção era outra, e **ela morreu em 30/08/2026**: o
+`aloca-web` casava `/backfill de MARKET/` na mensagem para classificar a recusa do
+snapshot a mercado, e este arquivo registrava que as duas pontas teriam que mudar
+juntas. A recusa deixou de existir com a reconstrução, o front passou a classificar por
+STATUS (409/400) em vez de por texto, e o acoplamento acabou. A exceção fica de pé pela
+razão que sobra — `backfill` é ação, não rota.
 
 **A lição que a varredura carrega**, e por isso ela lê o código inteiro em vez de uma
 lista: uma varredura equivalente no `aloca-web` deixou oito ocorrências passarem porque
@@ -1400,6 +1406,11 @@ abaixo é leitura, cálculo e payload.
   usava.** A assimetria mudou de lugar: não é mais "COST recalcula, MARKET congela", é
   "reconstrução regrava, captura a preço de hoje não". O que era proibido continua
   proibido — pôr a foto de hoje no lugar do histórico.
+- **A ressalva do preço no `doesNotAnswer` depende da PROCEDÊNCIA.** Dizia sempre "o
+  preço mais antigo usado é de X, que pode não ser o do fechamento do mês" — verdade na
+  captura, falsa na reconstrução, onde o preço É o do último pregão até o fechamento.
+  Manter a frase semearia dúvida justamente sobre o número certo. Em ponto `CAPTURE` ela
+  continua inteira.
 - **`staleMonthsWarning` deixou de afirmar a causa.** Dizia "o ledger deste mês mudou";
   com a reconstrução o valor também muda quando o ponto antigo era captura, e o
   diagnóstico estaria errado. Agora diz que o VALOR mudou.

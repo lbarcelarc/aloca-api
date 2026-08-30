@@ -543,14 +543,18 @@ export class PatrimonySnapshotService {
       return entry;
     });
     point.composition = this.compositionOf(rows);
-    // DERIVADO da linha, não constante: um ponto inteiramente cotado e um
-    // com metade a custo diziam exatamente a mesma frase, e a segunda era
-    // falsa por omissão.
-    point.doesNotAnswer = this.doesNotAnswerFor(basis, point.composition);
     // A procedência do preço viaja com o ponto: um ponto reconstruído do
     // fechamento do mês e um capturado com o preço de outro dia são dois
     // números diferentes, e a tela não tem como saber qual está vendo.
     point.priceSource = rows[0]?.priceSource ?? null;
+    // DERIVADO da linha, não constante: um ponto inteiramente cotado e um
+    // com metade a custo diziam exatamente a mesma frase, e a segunda era
+    // falsa por omissão.
+    point.doesNotAnswer = this.doesNotAnswerFor(
+      basis,
+      point.composition,
+      point.priceSource,
+    );
     point.capturedAt = rows[0]?.capturedAt;
     return point;
   }
@@ -605,6 +609,7 @@ export class PatrimonySnapshotService {
   private doesNotAnswerFor(
     basis: PatrimonyBasis,
     composition: SnapshotComposition,
+    priceSource: SnapshotPriceSource | null,
   ): string {
     if (basis === PatrimonyBasis.COST) {
       return BASIS_LABELS[basis].doesNotAnswer;
@@ -618,10 +623,19 @@ export class PatrimonySnapshotService {
           'pelo CUSTO, então esta parte do total não é preço de mercado',
       );
     }
+    // A RESSALVA DEPENDE DA PROCEDÊNCIA, e depois da reconstrução ela
+    // passou a ser falsa no caso normal: num ponto reconstruído o preço É o
+    // do fechamento (ou o do último pregão até ele), e dizer "pode não ser"
+    // semearia dúvida sobre o número certo. Num ponto CAPTURADO a ressalva
+    // continua valendo inteira — capturar julho em setembro usa o preço de
+    // setembro.
     if (composition.priceAsOf) {
       parts.push(
-        `o preço mais antigo usado é de ${composition.priceAsOf}, que pode ` +
-          'não ser o do fechamento do mês',
+        priceSource === SnapshotPriceSource.CAPTURE
+          ? `o preço usado é de ${composition.priceAsOf}, que pode não ser o ` +
+              'do fechamento do mês'
+          : `o preço é o do último pregão até o fechamento, em ` +
+              composition.priceAsOf,
       );
     }
 
