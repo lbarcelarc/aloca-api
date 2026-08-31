@@ -32,6 +32,7 @@ import { CreateCardPurchaseDto } from './dto/create-card-purchase.dto';
 import { isCreditCard } from '../accounts/entities/account.entity';
 import { placeCardPurchase } from '../accounts/utils/invoice.util';
 import { addMonths, normalizeToFirstOfMonth } from './utils/date.util';
+import { conflict, semCampo } from '../common/http/conflict';
 
 interface SummaryRow {
   type: TransactionKind;
@@ -759,9 +760,12 @@ export class TransactionsService {
    */
   private assertCategoryNotArchived(category: Category): void {
     if (category.archivedAt) {
-      throw new ConflictException(
+      // O cliente ESCOLHEU esta categoria: há campo culpado, e é o seletor
+      // que a tela pode destacar.
+      throw conflict(
         `A categoria "${category.name}" está arquivada e não aceita ` +
           'lançamentos novos. Desarquive-a ou escolha outra.',
+        'categoryId',
       );
     }
   }
@@ -780,9 +784,10 @@ export class TransactionsService {
    */
   private assertAccountNotArchived(account: Account): void {
     if (account.archivedAt) {
-      throw new ConflictException(
+      throw conflict(
         `A conta "${account.name}" está arquivada e não aceita lançamentos ` +
           'novos. Desarquive-a ou escolha outra.',
+        'accountId',
       );
     }
   }
@@ -824,10 +829,11 @@ export class TransactionsService {
 
   private assertNotOperationBound(tx: Transaction): void {
     if (tx.operationId) {
-      throw new ConflictException(
+      throw conflict(
         'Este lançamento pertence a uma operação de investimento e não é ' +
           `editável aqui. Altere ou exclua a operação nº ${tx.operationId} — ` +
           'o movimento de caixa segue junto.',
+        semCampo('linha-de-operacao'),
       );
     }
   }

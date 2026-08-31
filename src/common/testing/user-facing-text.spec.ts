@@ -225,9 +225,17 @@ const FORMATADO = /\b(dataBr|mesBr|MesBr|contar|concordar)\s*\(/;
  * "date" e não é data. Eles são nomeados aqui, e não deduzidos: a lista é
  * curta, e um nome novo que dê falso positivo se resolve acrescentando-o,
  * não relaxando a regra.
+ *
+ * `created`, `updated` e `isostring` entraram depois, em 31/08/2026: um 409
+ * da importação interpolava `${batch.createdAt.toISOString().slice(0, 10)}`
+ * e a varredura passou por ele. Nenhum dos radicais anteriores aparecia no
+ * nome — a data estava na CHAMADA, não no identificador. Foi encontrado ao
+ * converter os 409, não por esta guarda, que é a terceira vez que o alcance
+ * dela precisou ser alargado por um caso real.
  */
 const FALSOS_AMIGOS = /\b(candidate|update|mandate|validate|candidatos?)\b/gi;
-const RADICAL_DE_DATA = /(date|month|asof|cutoff|through|mes\b)/i;
+const RADICAL_DE_DATA =
+  /(date|month|asof|cutoff|through|mes\b|created|updated|isostring)/i;
 
 function pareceData(expressao: string): boolean {
   return RADICAL_DE_DATA.test(expressao.replace(FALSOS_AMIGOS, ''));

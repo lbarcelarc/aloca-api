@@ -27,6 +27,7 @@ import { daysElapsed } from './utils/days-elapsed.util';
 import { CdiSeriesService } from '../market-data/cdi-series.service';
 import { compoundFactor } from '../market-data/utils/compound-factor.util';
 import { addDays } from '../market-data/utils/date-window.util';
+import { conflict, semCampo } from '../common/http/conflict';
 
 @Injectable()
 export class FixedIncomeService {
@@ -221,7 +222,7 @@ export class FixedIncomeService {
     }
 
     const { coveredThrough, through } = yieldSpec.coverage;
-    throw new ConflictException(
+    throw conflict(
       // `coveredThrough` é nulo quando nada do período foi publicado —
       // interpolado direto, imprimia "null" na recusa.
       (coveredThrough
@@ -231,6 +232,7 @@ export class FixedIncomeService {
         `menor que o devido, em definitivo. Aguarde a publicação (costuma ` +
         `sair no dia útil seguinte) ou simule o resgate, que aceita ` +
         `cobertura parcial e declara até onde foi.`,
+      semCampo('serie-incompleta'),
     );
   }
 

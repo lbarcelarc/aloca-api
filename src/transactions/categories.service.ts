@@ -11,6 +11,7 @@ import { Budget } from '../budgets/entities/budget.entity';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { DEFAULT_CATEGORIES } from './default-categories';
+import { conflict, semCampo } from '../common/http/conflict';
 
 @Injectable()
 export class CategoriesService {
@@ -140,9 +141,10 @@ export class CategoriesService {
     const category = await this.findOne(id, userId);
 
     if (category.isDefault) {
-      throw new ConflictException(
+      throw conflict(
         `"${category.name}" é uma categoria padrão da conta e não pode ser ` +
           'excluída. Arquive-a para tirá-la da seleção de lançamentos.',
+        semCampo('cadastro-padrao'),
       );
     }
 
@@ -159,11 +161,12 @@ export class CategoriesService {
       if (budgetCount > 0) {
         partes.push(`${budgetCount} orçamento(s)`);
       }
-      throw new ConflictException(
+      throw conflict(
         `"${category.name}" tem ${partes.join(' e ')} e não pode ser ` +
           'excluída — o histórico deixaria de ter categoria. Arquive-a: ' +
           'ela some da seleção de lançamentos novos e continua valendo no ' +
           'que já foi lançado.',
+        semCampo('tem-historico'),
       );
     }
 
@@ -194,13 +197,15 @@ export class CategoriesService {
     if (!existing) return;
 
     if (existing.archivedAt) {
-      throw new ConflictException(
+      throw conflict(
         `Já existe uma categoria arquivada chamada "${name}" para esse ` +
           'tipo. Desarquive-a em vez de criar outra.',
+        'name',
       );
     }
-    throw new ConflictException(
+    throw conflict(
       'Já existe uma categoria com esse nome para esse tipo',
+      'name',
     );
   }
 }

@@ -42,6 +42,7 @@ import {
 } from './utils/position-calculator.util';
 import { PatrimonySnapshotService } from '../patrimony/patrimony-snapshot.service';
 import { AssetClass } from '../assets/entities/asset.entity';
+import { conflict, semCampo } from '../common/http/conflict';
 
 /**
  * Ledger de investimentos e, desde o Bloco 3c, a ponte com o caixa: uma
@@ -447,9 +448,10 @@ export class OperationsService {
     });
     if (!account) throw new NotFoundException('Conta não encontrada');
     if (account.archivedAt) {
-      throw new ConflictException(
+      throw conflict(
         `A conta "${account.name}" está arquivada e não aceita ` +
           'lançamentos novos. Desarquive-a ou escolha outra.',
+        'cashAccountId',
       );
     }
     return account;

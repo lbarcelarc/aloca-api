@@ -1,11 +1,7 @@
-import {
-  ArgumentsHost,
-  Catch,
-  ConflictException,
-  Logger,
-} from '@nestjs/common';
+import { ArgumentsHost, Catch, Logger } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import { QueryFailedError } from 'typeorm';
+import { conflict } from '../http/conflict';
 
 /** Código SQLSTATE de unique_violation no Postgres. */
 const UNIQUE_VIOLATION = '23505';
@@ -19,12 +15,26 @@ const UNIQUE_VIOLATION = '23505';
  * Constraint sem entrada aqui cai na mensagem genérica: o filtro nunca
  * depende deste mapa estar completo para transformar 500 em 409.
  */
-const MESSAGES: Record<string, string> = {
-  uq_custodians_user_name: 'Já existe uma corretora/custodiante com esse nome',
-  uq_categories_user_name_type: 'Já existe uma categoria com esse nome e tipo',
-  uq_assets_user_ticker_class: 'Já existe um ativo com esse ticker e classe',
-  uq_users_email: 'E-mail já cadastrado',
-  uq_budget_user_cat_month: 'Já existe orçamento para essa categoria nesse mês',
+const MESSAGES: Record<string, { message: string; field: string | null }> = {
+  uq_custodians_user_name: {
+    message: 'Já existe uma corretora/custodiante com esse nome',
+    field: 'name',
+  },
+  uq_categories_user_name_type: {
+    message: 'Já existe uma categoria com esse nome e tipo',
+    field: 'name',
+  },
+  uq_assets_user_ticker_class: {
+    message: 'Já existe um ativo com esse ticker e classe',
+    field: 'ticker',
+  },
+  uq_users_email: { message: 'E-mail já cadastrado', field: 'email' },
+  uq_budget_user_cat_month: {
+    message: 'Já existe orçamento para essa categoria nesse mês',
+    // A colisão é do PAR (categoria, mês), e o mês não é escolha livre:
+    // ele vem da tela que já está aberta. Sobra a categoria.
+    field: 'categoryId',
+  },
 };
 
 /**
@@ -60,8 +70,20 @@ export class UniqueViolationFilter extends BaseExceptionFilter {
     }
 
     const constraint = driverError.constraint ?? '';
+    /**
+     * CONSTRAINT DESCONHECIDA CAI EM `field: null`, e isso é a resposta
+     * honesta — não `semCampo(...)`, porque aqui não há motivo nomeado: o
+     * filtro simplesmente NÃO SABE qual campo colidiu. Chutar um levaria o
+     * erro para um input correto, que é o defeito que a convenção existe
+     * para fechar.
+     *
+     * A união `MotivoSemCampo` não cobre este caso de propósito: ela
+     * enumera decisões de PRODUTO, e isto é ausência de informação.
+     */
+    const conhecida = MESSAGES[constraint];
     const message =
-      MESSAGES[constraint] ?? 'Já existe um registro com esses dados';
+      conhecida?.message ?? 'Já existe um registro com esses dados';
+    const field = conhecida?.field ?? null;
 
     // Em log, sim: saber QUAL constraint estourou é o que permite decidir
     // se falta uma checagem no service ou se foi corrida entre requisições.
@@ -69,6 +91,6 @@ export class UniqueViolationFilter extends BaseExceptionFilter {
       `Unique violation traduzida em 409 (constraint: ${constraint || 'desconhecida'})`,
     );
 
-    super.catch(new ConflictException(message), host);
+    super.catch(conflict(message, field), host);
   }
 }

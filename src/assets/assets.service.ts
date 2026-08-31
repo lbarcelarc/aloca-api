@@ -10,6 +10,7 @@ import { Asset } from './entities/asset.entity';
 import { Operation } from '../operations/entities/operation.entity';
 import { CreateAssetDto } from './dto/create-asset.dto';
 import { UpdateAssetDto } from './dto/update-asset.dto';
+import { conflict, semCampo } from '../common/http/conflict';
 
 const UNIQUE_VIOLATION = '23505';
 
@@ -28,8 +29,9 @@ export class AssetsService {
       return await this.assets.save(asset);
     } catch (error) {
       if (isUniqueViolation(error)) {
-        throw new ConflictException(
+        throw conflict(
           'Já existe um ativo com esse ticker/classe para esse usuário',
+          'ticker',
         );
       }
       throw error;
@@ -75,11 +77,12 @@ export class AssetsService {
       where: { userId, assetId: id },
     });
     if (operationCount > 0) {
-      throw new ConflictException(
+      throw conflict(
         `"${asset.ticker}" tem ${contar(operationCount, 'operação', 'operações')} ` +
           'e não pode ser excluído — a custódia e o preço médio são calculados por ' +
           'ativo, e o histórico ficaria apontando para um ativo que não ' +
           'existe mais. Exclua as operações dele antes.',
+        semCampo('tem-historico'),
       );
     }
 

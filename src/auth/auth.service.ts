@@ -18,6 +18,7 @@ import { RegisterDto } from './dto/register.dto';
 import { CategoriesService } from '../transactions/categories.service';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { conflict } from '../common/http/conflict';
 
 const BCRYPT_ROUNDS = 12;
 
@@ -41,7 +42,7 @@ export class AuthService {
   async register(dto: RegisterDto, meta?: { userAgent?: string; ip?: string }) {
     const existing = await this.usersService.findByEmail(dto.email);
     if (existing) {
-      throw new ConflictException('E-mail já cadastrado');
+      throw conflict('E-mail já cadastrado', 'email');
     }
 
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);

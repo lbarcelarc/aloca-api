@@ -16,6 +16,7 @@ import {
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
 import { MesBr, concordar, contar, dataBr, mesBr } from '../common/text/pt-br';
+import { conflict, semCampo } from '../common/http/conflict';
 import {
   PriceHistory,
   PriceHistoryGap,
@@ -172,13 +173,14 @@ export class PatrimonySnapshotService {
         'evento corporativo',
         'eventos corporativos',
       );
-      throw new ConflictException(
+      throw conflict(
         `A série a mercado não foi gravada: ${quantos} que a bolsa ` +
           `registrou ${concordar(unregisteredSplits.length, 'não está lançado', 'não estão lançados')} ` +
           `na sua carteira — ${lista}. Cada ponto da série é a ` +
           'soma de todos os papéis, então um papel defasado erraria TODOS ' +
           'os pontos, e não só a linha dele. Lance os eventos e reconstrua ' +
           'a série depois.',
+        semCampo('evento-corporativo-faltando'),
       );
     }
 

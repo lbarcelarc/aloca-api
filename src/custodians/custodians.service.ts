@@ -10,6 +10,7 @@ import { Operation } from '../operations/entities/operation.entity';
 import { FixedIncomeApplication } from '../fixed-income/entities/fixed-income-application.entity';
 import { CreateCustodianDto } from './dto/create-custodian.dto';
 import { UpdateCustodianDto } from './dto/update-custodian.dto';
+import { conflict, semCampo } from '../common/http/conflict';
 
 const UNIQUE_VIOLATION = '23505';
 
@@ -30,8 +31,9 @@ export class CustodiansService {
       return await this.custodians.save(custodian);
     } catch (error) {
       if (isUniqueViolation(error)) {
-        throw new ConflictException(
+        throw conflict(
           'Já existe uma corretora/custodiante com esse nome',
+          'name',
         );
       }
       throw error;
@@ -60,8 +62,9 @@ export class CustodiansService {
       return await this.custodians.save(custodian);
     } catch (error) {
       if (isUniqueViolation(error)) {
-        throw new ConflictException(
+        throw conflict(
           'Já existe uma corretora/custodiante com esse nome',
+          'name',
         );
       }
       throw error;
@@ -105,11 +108,12 @@ export class CustodiansService {
       if (fixedIncomeCount > 0) {
         partes.push(`${fixedIncomeCount} aplicação(ões) de renda fixa`);
       }
-      throw new ConflictException(
+      throw conflict(
         `"${custodian.name}" tem ${partes.join(' e ')} e não pode ser ` +
           'excluída — a custódia e o preço médio são calculados por ' +
           'corretora, e o histórico ficaria apontando para uma corretora ' +
           'que não existe mais. Transfira ou exclua o que está nela antes.',
+        semCampo('tem-historico'),
       );
     }
 

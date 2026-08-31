@@ -14,6 +14,7 @@ import { AccountBalanceService } from './account-balance.service';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { AccountUpdateResult } from './dto/account-update-result.dto';
+import { conflict, semCampo } from '../common/http/conflict';
 
 @Injectable()
 export class AccountsService {
@@ -103,12 +104,16 @@ export class AccountsService {
     if (changesOpening) {
       const transactionCount = await this.countMovements(userId, id);
       if (transactionCount > 0) {
-        throw new ConflictException(
+        // Dos dois campos que o bloqueio cobre, aponta o que o cliente
+        // mandou: marcar `initialBalance` quando ele só mexeu na data poria
+        // o erro sobre um input que ele nem tocou.
+        throw conflict(
           `"${account.name}" já tem ${contar(transactionCount, 'lançamento', 'lançamentos')}: ` +
             'o saldo inicial e a data dele não podem mais ser reescritos, ' +
             'porque isso deslocaria o saldo atual inteiro sem deixar ' +
             'rastro. Para corrigir uma diferença, lance um ajuste ' +
             'explícito na conta.',
+          dto.initialBalance !== undefined ? 'initialBalance' : 'initialDate',
         );
       }
       if (dto.initialBalance !== undefined) {
@@ -258,11 +263,12 @@ export class AccountsService {
         ? 'dívida de fatura em aberto'
         : 'saldo';
 
-      throw new ConflictException(
+      throw conflict(
         `"${account.name}" tem ${oQueE} de ` +
           `${balance.currentBalance.toFixed(2)} e não pode ser arquivada — ` +
           'conta arquivada sai do saldo consolidado, e o valor sumiria do ' +
           `total sem ter sido gasto nem pago. ${saida}`,
+        semCampo('conta-com-saldo'),
       );
     }
 
@@ -299,11 +305,12 @@ export class AccountsService {
 
     const transactionCount = await this.countMovements(userId, id);
     if (transactionCount > 0) {
-      throw new ConflictException(
+      throw conflict(
         `"${account.name}" tem ${contar(transactionCount, 'lançamento', 'lançamentos')} ` +
           'e não pode ser excluída — o histórico ficaria sem conta. Arquive-a: ela ' +
           'some da seleção de lançamentos novos e continua valendo no que ' +
           'já foi lançado.',
+        semCampo('tem-historico'),
       );
     }
 
@@ -350,11 +357,12 @@ export class AccountsService {
     if (!existing) return;
 
     if (existing.archivedAt) {
-      throw new ConflictException(
+      throw conflict(
         `Já existe uma conta arquivada chamada "${name}". Desarquive-a em ` +
           'vez de criar outra.',
+        'name',
       );
     }
-    throw new ConflictException('Já existe uma conta com esse nome');
+    throw conflict('Já existe uma conta com esse nome', 'name');
   }
 }

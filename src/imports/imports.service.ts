@@ -45,6 +45,8 @@ import {
   RejectedRow,
 } from './imports.types';
 import { allocateByValue, noteKey } from './utils/note-costs.util';
+import { conflict, semCampo } from '../common/http/conflict';
+import { dataBr } from '../common/text/pt-br';
 
 export interface UploadedCsv {
   originalname: string;
@@ -123,9 +125,10 @@ export class ImportsService {
       where: { userId, fileHash: hash, undoneAt: IsNull() },
     });
     if (existingBatch) {
-      throw new ConflictException(
-        `Este arquivo já foi importado em ${existingBatch.createdAt.toISOString().slice(0, 10)} ` +
+      throw conflict(
+        `Este arquivo já foi importado em ${dataBr(existingBatch.createdAt)} ` +
           `(lote ${existingBatch.id}). Desfaça aquele lote para importá-lo de novo.`,
+        'file',
       );
     }
 
@@ -183,9 +186,10 @@ export class ImportsService {
 
     const { hash, mapping, trades, fractionalSeen } = this.parseFile(file, dto);
     if (hash !== dto.fileHash) {
-      throw new ConflictException(
+      throw conflict(
         'O arquivo enviado não é o mesmo que foi conferido no preview ' +
           '(hash diferente). Refaça o preview antes de confirmar.',
+        'file',
       );
     }
 
@@ -193,9 +197,10 @@ export class ImportsService {
       where: { userId, fileHash: hash, undoneAt: IsNull() },
     });
     if (existingBatch) {
-      throw new ConflictException(
+      throw conflict(
         `Este arquivo já foi importado (lote ${existingBatch.id}). Desfaça ` +
           'aquele lote para importá-lo de novo.',
+        'file',
       );
     }
 
@@ -300,7 +305,10 @@ export class ImportsService {
     if (!batch)
       throw new NotFoundException('Lote de importação não encontrado');
     if (batch.undoneAt) {
-      throw new ConflictException('Este lote já foi desfeito');
+      throw conflict(
+        'Este lote já foi desfeito',
+        semCampo('estado-ja-aplicado'),
+      );
     }
 
     const imported = await this.operations.find({
@@ -369,11 +377,12 @@ export class ImportsService {
         calculatePosition(remaining);
       } catch (error) {
         if (error instanceof InsufficientCustodyError) {
-          throw new ConflictException(
+          throw conflict(
             'Desfazer este lote deixaria uma venda sem custódia que a ' +
               'sustente (provavelmente lançada à mão depois da importação), ' +
               'e o cálculo de posição passaria a falhar. Remova primeiro as ' +
               'operações que dependem do histórico importado.',
+            semCampo('quebraria-o-ledger'),
           );
         }
         throw error;
