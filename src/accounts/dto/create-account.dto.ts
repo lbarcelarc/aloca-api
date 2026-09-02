@@ -18,6 +18,14 @@ import { AccountType } from '../entities/account.entity';
  */
 export const SIGNED_MONEY_REGEX = /^-?\d{1,16}(\.\d{1,2})?$/;
 
+/**
+ * Limite de cartão: monetário e SEM sinal. O CHECK do banco ainda exige
+ * `> 0`, e "0.00" passa por este regex de propósito — a recusa do zero é
+ * regra de NEGÓCIO ("não cabe nada" é diferente de "sem limite") e sai do
+ * service com a frase que explica, não de uma mensagem de formato.
+ */
+export const POSITIVE_MONEY_REGEX = /^\d{1,16}(\.\d{1,2})?$/;
+
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 export class CreateAccountDto {
@@ -89,4 +97,20 @@ export class CreateAccountDto {
   @Min(1)
   @Max(31)
   dueDay?: number;
+
+  @ApiPropertyOptional({
+    example: '5000.00',
+    nullable: true,
+    description:
+      'Limite do cartão. Só em CREDIT_CARD, e OPCIONAL nele — cartão sem ' +
+      'limite cadastrado funciona inteiro, só não tem a barra de uso. ' +
+      'Precisa ser maior que zero: limite zero não é "sem limite", é "não ' +
+      'cabe nada". É INFORMAÇÃO, nunca validação: nada recusa uma compra ' +
+      'por causa dele, e passar de 100% é estado normal.',
+  })
+  @IsOptional()
+  @Matches(POSITIVE_MONEY_REGEX, {
+    message: 'creditLimit deve ser um valor monetário positivo, ex: "5000.00"',
+  })
+  creditLimit?: string | null;
 }

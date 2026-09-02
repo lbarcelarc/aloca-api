@@ -8,6 +8,7 @@ import {
   AccountWithBalance,
   AccountsBalanceSummary,
 } from './dto/account-balance.dto';
+import { buildLimitUsage, committedOf } from './utils/card-limit.util';
 
 /**
  * Relação derivada de MOVIMENTOS, e não a tabela `transactions` direto.
@@ -48,6 +49,10 @@ interface BalanceRow {
   archivedAt: Date | null;
   closingDay: number | null;
   dueDay: number | null;
+  creditLimit: string | null;
+  cardPurchases: string;
+  cardRefunds: string;
+  cardPayments: string;
   paidIncome: string;
   paidExpense: string;
   transfersIn: string;
@@ -122,6 +127,24 @@ export class AccountBalanceService {
       .addSelect('a."archivedAt"', 'archivedAt')
       .addSelect('a."closingDay"', 'closingDay')
       .addSelect('a."dueDay"', 'dueDay')
+      .addSelect('a."creditLimit"', 'creditLimit')
+      // AS TRÊS PARCELAS DO LIMITE COMPROMETIDO, sem o corte por
+      // `initialDate` e com as regras de status da FATURA — ver o docblock
+      // de `CardLimitUsage`. Entram nesta mesma query de propósito: o join
+      // com MOVEMENTS já está montado, e uma consulta separada por cartão
+      // seria uma segunda leitura das mesmas linhas.
+      .addSelect(
+        `COALESCE(SUM(t.amount) FILTER (WHERE t.kind = 'EXPENSE' AND t.status <> 'CANCELED'), 0)`,
+        'cardPurchases',
+      )
+      .addSelect(
+        `COALESCE(SUM(t.amount) FILTER (WHERE t.kind = 'INCOME' AND t.status <> 'CANCELED'), 0)`,
+        'cardRefunds',
+      )
+      .addSelect(
+        `COALESCE(SUM(t.amount) FILTER (WHERE t.kind = 'TRANSFER_IN' AND t.status = 'PAID'), 0)`,
+        'cardPayments',
+      )
       .addSelect(
         `COALESCE(SUM(t.amount) FILTER (WHERE ${paidSince} AND t.kind = 'INCOME'), 0)`,
         'paidIncome',
@@ -152,6 +175,7 @@ export class AccountBalanceService {
       .addGroupBy('a."archivedAt"')
       .addGroupBy('a."closingDay"')
       .addGroupBy('a."dueDay"')
+      .addGroupBy('a."creditLimit"')
       .orderBy('a.name', 'ASC');
 
     if (!includeArchived) {
@@ -225,6 +249,12 @@ export class AccountBalanceService {
     balance.type = row.type;
     balance.closingDay = row.closingDay;
     balance.dueDay = row.dueDay;
+    // `?? null` e não `=== null`: a coluna é nullable e o driver devolve
+    // null, mas uma linha vinda de um SELECT que não a projete devolveria
+    // `undefined` — e `new Decimal(undefined)` estoura. Ausente e nulo são o
+    // mesmo estado aqui: não há limite cadastrado.
+    balance.creditLimit =
+      row.creditLimit == null ? null : new Decimal(row.creditLimit);
     balance.initialBalance = new Decimal(row.initialBalance);
     // A coluna é `date`, mas o driver pode devolver Date dependendo do
     // caminho da query — a resposta tem que sair 'YYYY-MM-DD' nos dois.
@@ -242,6 +272,22 @@ export class AccountBalanceService {
       .minus(balance.paidExpense)
       .minus(balance.transfersOut);
     balance.archivedAt = row.archivedAt;
+
+    // O limite é assunto de CARTÃO. Numa conta de caixa `creditLimit` é
+    // nulo pelo CHECK, então `buildLimitUsage` já devolveria null — mas a
+    // guarda por tipo fica explícita, porque "conta de caixa não tem limite"
+    // é regra de negócio e não consequência de uma constraint distante.
+    balance.limit = isCreditCard(balance)
+      ? buildLimitUsage(
+          balance.creditLimit,
+          committedOf({
+            initialBalance: balance.initialBalance,
+            purchases: new Decimal(row.cardPurchases ?? 0),
+            refunds: new Decimal(row.cardRefunds ?? 0),
+            payments: new Decimal(row.cardPayments ?? 0),
+          }),
+        )
+      : null;
 
     const disregarded = new AccountDisregardedBefore();
     disregarded.count = Number(row.disregardedCount ?? 0);

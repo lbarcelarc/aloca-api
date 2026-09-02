@@ -25,6 +25,13 @@ describe('AccountBalanceService', () => {
   let rows: RawRow[];
   let qb: Record<string, jest.Mock>;
   const selects: string[] = [];
+  /**
+   * SQL por APELIDO. Passou a existir quando o limite do cartão trouxe um
+   * `SUM(...) FILTER (WHERE t.kind = 'INCOME' ...)` que NÃO é o do saldo:
+   * procurar pelo predicado passou a casar dois selects, e o `find` devolvia
+   * o primeiro. O apelido é o que identifica cada agregado sem ambiguidade.
+   */
+  const selectByAlias = new Map<string, string>();
   const wheres: string[] = [];
 
   const userId = 1047;
@@ -50,12 +57,17 @@ describe('AccountBalanceService', () => {
   beforeEach(async () => {
     rows = [row()];
     selects.length = 0;
+    selectByAlias.clear();
     wheres.length = 0;
 
     const chain = (fn: string) =>
       jest.fn((...args: unknown[]) => {
         if (fn === 'select' || fn === 'addSelect') {
           selects.push(String(args[0]));
+          const alias = args[1];
+          if (typeof alias === 'string') {
+            selectByAlias.set(alias, String(args[0]));
+          }
         }
         if (fn === 'where' || fn === 'andWhere') wheres.push(String(args[0]));
         return qb;
@@ -136,7 +148,7 @@ describe('AccountBalanceService', () => {
   it('só conta lançamento PAGO, e a partir da data do saldo inicial', async () => {
     await service.getBalances(userId);
 
-    const income = selects.find((s) => s.includes("t.kind = 'INCOME'"));
+    const income = selectByAlias.get('paidIncome');
     expect(income).toContain("t.status = 'PAID'");
     expect(income).toContain('t."paidAt"::date >= a."initialDate"');
     // PENDING é dinheiro que ainda não se moveu, e CANCELED nunca é

@@ -69,7 +69,7 @@ export function isCreditCard(account: { type: AccountType }): boolean {
  */
 @Check(
   'chk_accounts_credit_card_shape',
-  `CASE WHEN "type" = 'CREDIT_CARD' THEN "closingDay" IS NOT NULL AND "dueDay" IS NOT NULL AND "closingDay" BETWEEN 1 AND 31 AND "dueDay" BETWEEN 1 AND 31 ELSE "closingDay" IS NULL AND "dueDay" IS NULL END`,
+  `CASE WHEN "type" = 'CREDIT_CARD' THEN "closingDay" IS NOT NULL AND "dueDay" IS NOT NULL AND "closingDay" BETWEEN 1 AND 31 AND "dueDay" BETWEEN 1 AND 31 AND ("creditLimit" IS NULL OR "creditLimit" > 0) ELSE "closingDay" IS NULL AND "dueDay" IS NULL AND "creditLimit" IS NULL END`,
 )
 @Entity('accounts')
 @Index('uq_accounts_user_name', ['userId', 'name'], {
@@ -126,6 +126,35 @@ export class Account {
    */
   @Column({ type: 'int', nullable: true })
   dueDay: number | null;
+
+  /**
+   * Limite do cartão, OPCIONAL e permanentemente opcional.
+   *
+   * `null` não é pendência nem estado a migrar: é "não cadastrado", e o
+   * cartão funciona inteiro sem ele — o que falta é só a barra de uso. Por
+   * isso não há backfill e não há aviso pedindo que se preencha.
+   *
+   * ⚠️ **É INFORMAÇÃO, NUNCA VALIDAÇÃO.** Nada neste sistema recusa uma
+   * compra por causa dele, e essa é a razão de o limite ter ficado fora do
+   * Bloco 4a: compra no cartão é fato consumado, e regra que bloqueia fato
+   * consumado faz o app discordar da realidade e o dono parar de lançar. O
+   * uso pode passar de 100% e isso é um estado NORMAL — ver
+   * `CardLimitUsage`.
+   *
+   * O CHECK exige `> 0` quando presente: limite zero não é "sem limite", é
+   * "não cabe nada", e as duas coisas precisam continuar distinguíveis.
+   * Fora de cartão é sempre nulo, na mesma simetria de `closingDay` e
+   * `dueDay` — cheque especial de conta corrente é outro conceito, e já
+   * vive no `initialBalance` negativo.
+   */
+  @Column({
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    nullable: true,
+    transformer: new DecimalTransformer(),
+  })
+  creditLimit: Decimal | null;
 
   /**
    * Saldo informado pelo dono em `initialDate` — o número que o banco

@@ -3,6 +3,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { CardInvoiceService } from './card-invoice.service';
+import { committedOf } from './utils/card-limit.util';
 import { AccountsService } from './accounts.service';
 import { Account, AccountType } from './entities/account.entity';
 import {
@@ -230,5 +231,178 @@ describe('CardInvoiceService', () => {
     expect(fatura.dueDate).toBe('2027-06-05');
     expect(fatura.total.toFixed(2)).toBe('0.00');
     expect(fatura.closed).toBe(false);
+  });
+});
+
+/**
+ * A PROPRIEDADE QUE LIGA A BARRA DE LIMITE À TELA DE FATURAS.
+ *
+ * `committedOf` replica a soma dos `remaining` de todas as faturas do cartão
+ * — e "replica" é a palavra perigosa: são DUAS implementações da mesma regra,
+ * em módulos diferentes, e nada além deste arquivo impede que uma mude sem a
+ * outra. O dia em que divergirem, a Início dirá 60% de limite usado enquanto
+ * a soma das faturas na tela ao lado dá outro número, e nenhuma das duas
+ * telas terá como acusar.
+ *
+ * Por isso o teste não repete a fórmula: ele roda o `CardInvoiceService` DE
+ * VERDADE sobre as mesmas linhas, mês a mês, soma o que ele devolve, e exige
+ * igualdade. Reescrever a conta aqui provaria só que eu sei somar.
+ *
+ * As duas assimetrias que a fatura tem de propósito estão dentro do exercício,
+ * e não em nota de rodapé: compra PENDING conta, pagamento PENDING não.
+ */
+describe('committedOf casa com a soma dos remaining das faturas', () => {
+  const userId = 1047;
+  const cartao = {
+    id: 1024,
+    userId,
+    name: 'Nubank Cartão',
+    type: AccountType.CREDIT_CARD,
+    closingDay: 25,
+    dueDay: 5,
+  } as Account;
+
+  const linha = (o: Partial<Transaction>): Transaction =>
+    ({
+      id: 1,
+      userId,
+      type: TransactionKind.EXPENSE,
+      status: TransactionStatus.PAID,
+      amount: new Decimal('100.00'),
+      description: 'x',
+      categoryNameSnapshot: 'x',
+      accountId: cartao.id,
+      destinationAccountId: null,
+      competenceDate: '2026-10-01',
+      dueDate: '2026-10-05',
+      paidAt: new Date('2026-09-26T00:00:00.000Z'),
+      installmentNumber: 1,
+      installmentTotal: 1,
+      ...o,
+    }) as Transaction;
+
+  /** Carteira que exercita todos os casos que a fórmula tem de cobrir. */
+  const LINHAS: Transaction[] = [
+    // fatura 09: compra paga e pagamento pago -> remaining 0
+    linha({
+      id: 1,
+      competenceDate: '2026-09-01',
+      amount: new Decimal('800.00'),
+    }),
+    linha({
+      id: 2,
+      competenceDate: '2026-09-01',
+      type: TransactionKind.TRANSFER,
+      accountId: 9,
+      destinationAccountId: cartao.id,
+      amount: new Decimal('800.00'),
+    }),
+    // fatura 10: duas compras, uma PENDING (conta na fatura)
+    linha({
+      id: 3,
+      competenceDate: '2026-10-01',
+      amount: new Decimal('500.00'),
+    }),
+    linha({
+      id: 4,
+      competenceDate: '2026-10-01',
+      amount: new Decimal('100.00'),
+      status: TransactionStatus.PENDING,
+    }),
+    // fatura 10: pagamento PENDING — NÃO desconta
+    linha({
+      id: 5,
+      competenceDate: '2026-10-01',
+      type: TransactionKind.TRANSFER,
+      accountId: 9,
+      destinationAccountId: cartao.id,
+      amount: new Decimal('300.00'),
+      status: TransactionStatus.PENDING,
+    }),
+    // fatura 11: estorno maior que a compra -> remaining negativo
+    linha({
+      id: 6,
+      competenceDate: '2026-11-01',
+      amount: new Decimal('100.00'),
+    }),
+    linha({
+      id: 7,
+      competenceDate: '2026-11-01',
+      type: TransactionKind.INCOME,
+      amount: new Decimal('900.00'),
+      description: 'Estorno',
+    }),
+    // fatura 12: cancelada não conta de lado nenhum
+    linha({
+      id: 8,
+      competenceDate: '2026-12-01',
+      amount: new Decimal('7000.00'),
+      status: TransactionStatus.CANCELED,
+    }),
+  ];
+
+  const MESES = ['2026-09-01', '2026-10-01', '2026-11-01', '2026-12-01'];
+
+  it('as duas contas dão o mesmo número', async () => {
+    const transactionsRepo = {
+      find: jest.fn(({ where }: { where: { competenceDate: string } }) =>
+        Promise.resolve(
+          LINHAS.filter((t) => t.competenceDate === where.competenceDate),
+        ),
+      ),
+      createQueryBuilder: jest.fn(),
+    };
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        CardInvoiceService,
+        {
+          provide: getRepositoryToken(Transaction),
+          useValue: transactionsRepo,
+        },
+        {
+          provide: AccountsService,
+          useValue: { findOne: jest.fn().mockResolvedValue(cartao) },
+        },
+      ],
+    }).compile();
+    const invoices = moduleRef.get(CardInvoiceService);
+
+    let somaDosRemaining = new Decimal(0);
+    for (const mes of MESES) {
+      const fatura = await invoices.getInvoice(cartao.id, userId, mes);
+      somaDosRemaining = somaDosRemaining.plus(fatura.remaining);
+    }
+
+    // As mesmas linhas, agregadas como o AccountBalanceService as agrega.
+    const vivas = LINHAS.filter((t) => t.status !== TransactionStatus.CANCELED);
+    const soma = (rows: Transaction[]) =>
+      rows.reduce((acc, t) => acc.plus(t.amount), new Decimal(0));
+    const comprometido = committedOf({
+      initialBalance: new Decimal(0),
+      purchases: soma(
+        vivas.filter(
+          (t) =>
+            t.type === TransactionKind.EXPENSE && t.accountId === cartao.id,
+        ),
+      ),
+      refunds: soma(
+        vivas.filter(
+          (t) => t.type === TransactionKind.INCOME && t.accountId === cartao.id,
+        ),
+      ),
+      payments: soma(
+        vivas.filter(
+          (t) =>
+            t.type === TransactionKind.TRANSFER &&
+            t.destinationAccountId === cartao.id &&
+            t.status === TransactionStatus.PAID,
+        ),
+      ),
+    });
+
+    expect(comprometido.toFixed(2)).toBe(somaDosRemaining.toFixed(2));
+    // Ancorado num número, para a igualdade não poder ser satisfeita por
+    // dois zeros: 500 + 100 (pendente conta) + 100 - 900 (estorno) = -200.
+    expect(comprometido.toFixed(2)).toBe('-200.00');
   });
 });

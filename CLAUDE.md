@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-836 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+851 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -60,11 +60,12 @@ usuário, que trouxe 5; 703 antes da suspeita de evento corporativo, que trouxe 
 741 antes da série histórica de fechamentos e da detecção de split, que trouxeram 23; e
 764 antes da procedência do preço no ponto da série, que trouxe 1; e 823 antes da
 decomposição do gasto por categoria, que trouxe 13 — o registro anterior dizia 805 e
-estava 18 atrasado, conferido em 02/09/2026),
+estava 18 atrasado, conferido em 02/09/2026; e 836 antes do limite do cartão, que trouxe
+15),
 **mais 17 testes de
 constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-836 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
+851 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — o 83º apareceu com a composição do ponto da série; este registro dizia
 722/82 e estava 19 testes atrasado, medido em 29/08/2026 antes de qualquer mudança nova). Ver "Testes de constraint" logo abaixo.
 
@@ -1818,6 +1819,115 @@ inteiro por HTTP — compra antes, NO dia e depois do fechamento, 12x caindo em 
 faturas, pagamento zerando a fatura sem mexer no caixa, estorno caindo na fatura
 seguinte, e a compra pós-mudança usando a regra nova enquanto as antigas não se moveram.
 
+
+### Limite do cartão — Fase 2 (02/09/2026)
+
+Migration `Phase13CreditCardLimit1787380000000`, **aditiva**: uma coluna nullable
+(`accounts.creditLimit`) e a substituição do `chk_accounts_credit_card_shape`, que toda
+linha existente já satisfaz. Sem backfill — não existe limite para inventar, e chutar um
+faria a barra mentir desde o primeiro dia.
+
+**É INFORMAÇÃO, NUNCA VALIDAÇÃO**, e é a mesma razão de o limite ter ficado fora do Bloco
+4a: compra no cartão é fato consumado, e regra que bloqueia fato consumado faz o app
+discordar da realidade e o dono parar de lançar. Nada recusa uma compra por causa dele.
+
+#### ⚠️ O `creditCardDebt` NÃO serve de "usado", e o erro é sempre otimista
+
+Medido em 02/09/2026 contra Postgres real, antes de escrever qualquer código: um cartão
+cadastrado hoje, com três compras anteriores, aparecia com **`creditCardDebt` de R$ 0,00 e
+R$ 1.800 em três faturas abertas**. Uma barra sobre aquele número diria 0% de limite usado.
+Num caso menos extremo (compra retroativa de 800, compra de hoje de 500, geladeira de 1.200
+em 12x), `creditCardDebt` dava 1.700 contra 2.500 de faturas.
+
+A causa é o corte `paidAt::date >= initialDate` do `AccountBalanceService`, que é
+LEGÍTIMO em conta de caixa — o `initialBalance` é o extrato de uma data, e o que veio antes
+já está embutido nele. **Em cartão essa razão não vale**: o que foi comprado antes do
+cadastro continua devendo e não está embutido em lugar nenhum. Ali o corte é subtração
+pura.
+
+O número certo é `CardLimitUsage.committed`:
+
+    committed = -initialBalance
+              + Σ compras    (EXPENSE no cartão, qualquer status menos CANCELED)
+              - Σ estornos   (INCOME  no cartão, qualquer status menos CANCELED)
+              - Σ pagamentos (TRANSFER para o cartão, só PAID)
+
+- **As regras de status são as da FATURA, copiadas e não "corrigidas".** Compra PENDING
+  conta; pagamento PENDING não — pagamento agendado que ainda não saiu da conta não libera
+  limite. A assimetria é deliberada no `CardInvoiceService` e teria que ser deliberada aqui
+  também para os dois números baterem.
+- **COM SINAL.** Um estorno maior que as compras do mês deixa aquela fatura em `remaining`
+  negativo — crédito a favor, que libera limite de verdade. Medido: estorno de R$ 900 numa
+  fatura de R$ 100 dá -800 naquele mês; somando só os positivos o cartão dá 1.600, com
+  sinal dá 800. Ignorar o crédito mostraria a barra mais cheia do que está.
+- **`-initialBalance` está aí porque a dívida inicial do cartão não vive em fatura
+  nenhuma.** As faturas são derivadas só de transações, e o campo "dívida inicial" do
+  cadastro não é uma delas. Sem o termo, quem declarasse dever R$ 2.000 ao cadastrar veria
+  0% de uso.
+
+**A propriedade que amarra as duas contas está testada, e ela é o ponto frágil do
+desenho:** `committedOf` e `CardInvoiceService.getInvoice` são DUAS implementações da mesma
+regra, em módulos diferentes, e nada além do teste impede que uma mude sem a outra. O teste
+não repete a fórmula — ele roda o `CardInvoiceService` de verdade sobre as mesmas linhas,
+mês a mês, e exige que a soma dos `remaining` seja igual ao `committed`. Reescrever a conta
+ali provaria só que eu sei somar.
+
+O `committed` entra na query que o `AccountBalanceService` já fazia (três `FILTER` a mais no
+`GROUP BY` que já existia), então **não há consulta nova** — e a Início, que já carrega
+`/accounts`, recebe o limite de graça.
+
+#### Passar de 100% é ESTADO NORMAL, e a barra trava
+
+Rotativo existe, o emissor sobe limite sem avisar, e o valor cadastrado pode estar velho.
+**As três causas dão o mesmo número e o app não distingue nenhuma delas.**
+
+- A barra **trava em 100%** (`usedPercent`), e a porcentagem crua sai ao lado
+  (`usedPercentRaw`, 117% no caso medido). Barra de 130% desenha para fora do card e afirma
+  precisão sobre um número que o app não tem; o tamanho do estouro continua legível em
+  `available`, que fica negativo.
+- O texto é **PERGUNTA, nunca diagnóstico**, na forma do `corporateEventHint`: oferece as
+  três leituras e manda conferir no banco. Nunca "você estourou o limite", que afirmaria a
+  mais provável como se fosse a única.
+- **Comprometido negativo** (crédito a favor maior que as compras) vira barra VAZIA, não
+  barra invertida: a barra mostra quanto do limite foi usado, e usar menos que nada não é
+  uma quantidade que ela saiba desenhar.
+
+#### `committed` é um PISO, e a ressalva viaja no payload
+
+`answers`/`doesNotAnswer`, na regra da série de patrimônio. O que ele não conta, e tudo
+empurra o uso **para cima**: compra ainda não lançada, juros de rotativo, IOF de fatura
+atrasada, anuidade e seguro debitados pelo emissor, e compra internacional cujo valor em
+real só fecha na conversão. A frase do estouro só aparece havendo estouro — ressalva que
+aparece sempre deixa de ser lida.
+
+#### Sem limite cadastrado, `limit` é `null` — e null não pode virar zero
+
+`null` é resposta, não ausência de dado. Zero leria "limite esgotado" e barra vazia leria
+"limite folgado": duas mentiras em direções opostas. O CHECK exige `> 0` quando presente,
+porque **"sem limite" e "não cabe nada" precisam continuar distinguíveis**, e a recusa do
+zero sai do service com a frase que explica, não de uma mensagem de formato.
+
+`creditLimit` é **sempre editável**, ao contrário do `initialBalance`: reescrever o ponto de
+partida desloca o saldo inteiro em silêncio, enquanto o limite não entra em cálculo nenhum
+— ele muda no mundo, e travá-lo depois do primeiro lançamento deixaria a barra
+permanentemente errada sem saída. `null` no PATCH é LIMPAR, na convenção do
+`PATCH /operations/:id`.
+
+#### Medido contra Postgres 16 (02/09/2026)
+
+`up` / `down` / `up` com as contas sobrevivendo ao ciclo inteiro, e o CHECK nos seis
+sentidos: aceita cartão com limite e cartão sem, recusa limite zero, limite negativo e
+conta corrente com limite, aceita conta corrente sem. Por HTTP, com a app compilada em
+`NODE_ENV=production`: o cartão das três compras saiu com **usado 2.500 contra
+`creditCardDebt` de 1.700**; o cartão com dívida inicial de 2.000 mais compra de 1.500 saiu
+com barra travada em 100%, cru 117%, disponível -500 e o texto das três leituras; e o cartão
+sem limite saiu com `limit: null`. 851 testes unitários, mais 63 de isolamento e 17 de
+constraint no mesmo banco.
+
+**Verificado por mutação (7 delas, 7 quebras):** ignorar a dívida inicial derruba 2 testes,
+somar só os positivos derruba 4, tirar a trava dos 100% derruba 2, trocar `>` por `>=` no
+estouro derruba 1, devolver zero em vez de `null` sem limite derruba 1, transformar o aviso
+em afirmação derruba 1, e fazê-lo aparecer sempre derruba 1.
 
 ### Pendência declarada: `spent` do orçamento não tem sinal
 

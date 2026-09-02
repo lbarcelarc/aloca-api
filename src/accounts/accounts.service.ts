@@ -42,7 +42,7 @@ export class AccountsService {
    */
   async create(userId: number, dto: CreateAccountDto): Promise<Account> {
     await this.assertNameAvailable(userId, dto.name);
-    this.assertCardShape(dto.type, dto.closingDay, dto.dueDay);
+    this.assertCardShape(dto.type, dto.closingDay, dto.dueDay, dto.creditLimit);
 
     const account = this.accounts.create({
       userId,
@@ -52,6 +52,8 @@ export class AccountsService {
       initialDate: dto.initialDate,
       closingDay: dto.closingDay ?? null,
       dueDay: dto.dueDay ?? null,
+      creditLimit:
+        dto.creditLimit == null ? null : new Decimal(dto.creditLimit),
     });
     return this.accounts.save(account);
   }
@@ -97,7 +99,26 @@ export class AccountsService {
     const previousDueDay = account.dueDay;
     if (dto.closingDay !== undefined) account.closingDay = dto.closingDay;
     if (dto.dueDay !== undefined) account.dueDay = dto.dueDay;
-    this.assertCardShape(account.type, account.closingDay, account.dueDay);
+    // ⚠️ O LIMITE É SEMPRE EDITÁVEL, ao contrário do saldo inicial logo
+    // abaixo. E a diferença é o que cada um faz: reescrever o ponto de
+    // partida desloca o saldo inteiro em silêncio, enquanto o limite não
+    // entra em cálculo nenhum — ele muda no mundo (o emissor sobe, o dono
+    // pede aumento), e travá-lo depois do primeiro lançamento deixaria a
+    // barra permanentemente errada sem saída.
+    //
+    // `null` é significativo aqui, na convenção do `PATCH /operations/:id`:
+    // é LIMPAR o limite, e ausente é "não mexe". Sem a distinção não haveria
+    // como desfazer um limite cadastrado por engano.
+    if (dto.creditLimit !== undefined) {
+      account.creditLimit =
+        dto.creditLimit === null ? null : new Decimal(dto.creditLimit);
+    }
+    this.assertCardShape(
+      account.type,
+      account.closingDay,
+      account.dueDay,
+      account.creditLimit == null ? null : account.creditLimit.toFixed(2),
+    );
 
     const changesOpening =
       dto.initialBalance !== undefined || dto.initialDate !== undefined;
@@ -204,6 +225,7 @@ export class AccountsService {
     type: AccountType,
     closingDay: number | null | undefined,
     dueDay: number | null | undefined,
+    creditLimit?: string | null,
   ): void {
     if (isCreditCard({ type })) {
       if (closingDay == null || dueDay == null) {
@@ -213,6 +235,20 @@ export class AccountsService {
             'a compra não teria onde nascer.',
         );
       }
+      // O limite é OPCIONAL e continua opcional: ausente e nulo são o mesmo
+      // estado, e nenhum dos dois é pendência. O que se recusa é o ZERO, e
+      // com a frase que explica — "sem limite" e "não cabe nada" são
+      // respostas diferentes, e deixar zero passar apagaria a diferença.
+      if (
+        creditLimit != null &&
+        new Decimal(creditLimit).lessThanOrEqualTo(0)
+      ) {
+        throw new BadRequestException(
+          'O limite do cartão precisa ser maior que zero. Para dizer que ' +
+            'não há limite cadastrado, deixe o campo em branco — zero ' +
+            'significaria que não cabe mais nada neste cartão.',
+        );
+      }
       return;
     }
 
@@ -220,6 +256,13 @@ export class AccountsService {
       throw new BadRequestException(
         'Dia de fechamento e de vencimento só existem em cartão de ' +
           'crédito: conta de caixa não tem fatura.',
+      );
+    }
+
+    if (creditLimit != null) {
+      throw new BadRequestException(
+        'Limite só existe em cartão de crédito. O que uma conta corrente ' +
+          'tem é cheque especial, e ele já cabe no saldo inicial negativo.',
       );
     }
   }
