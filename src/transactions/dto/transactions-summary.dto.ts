@@ -27,6 +27,19 @@ export class TransactionsSummaryQueryDto {
   @IsInt()
   @Type(() => Number)
   accountId?: number;
+
+  @ApiPropertyOptional({
+    example: 7,
+    description:
+      'Restringe o resumo a uma categoria. Sem ele, cobre todas. ' +
+      'Filtrando por categoria, `transfers` é sempre zero: transferência ' +
+      'não tem categoria (o banco a proíbe), então nenhuma sobrevive ao ' +
+      'recorte.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  categoryId?: number;
 }
 
 export class TransactionsSummaryCounts {
@@ -99,6 +112,127 @@ export class TransactionsSummaryBalance {
   total: Decimal;
 }
 
+/**
+ * Uma fatia do gasto do mês. Uma por categoria viva que teve despesa, mais
+ * uma por NOME CONGELADO de categoria órfã (ver `orphaned`).
+ */
+export class TransactionsSummaryCategorySlice {
+  @ApiProperty({
+    example: 'cat:7',
+    description:
+      'Chave estável para a tela usar como identidade da fatia. NÃO usar ' +
+      '`categoryId` para isso: ele é null em toda fatia órfã, e pode ' +
+      'haver mais de uma.',
+  })
+  key: string;
+
+  @ApiProperty({
+    example: 7,
+    nullable: true,
+    description:
+      'null quando a categoria não existe mais e o nome veio do snapshot ' +
+      'congelado no lançamento.',
+  })
+  categoryId: number | null;
+
+  @ApiProperty({ example: 'Mercado' })
+  name: string;
+
+  @ApiProperty({ example: '#E5533D', nullable: true })
+  color: string | null;
+
+  @ApiProperty({ example: 'cart', nullable: true })
+  icon: string | null;
+
+  @ApiProperty({
+    example: false,
+    description:
+      'Categoria arquivada. ENTRA no gasto do mês de qualquer jeito: ' +
+      'arquivar impede lançamento novo, não congela nem apaga o passado. ' +
+      'Omiti-la faria a barra deixar de somar o total.',
+  })
+  archived: boolean;
+
+  @ApiProperty({
+    example: false,
+    description:
+      'A categoria não existe mais e `name` é o snapshot congelado no ' +
+      'momento do lançamento. Hoje é sempre false — a exclusão de ' +
+      'categoria com lançamento é recusada —, mas o esquema permite o ' +
+      'estado, e ele é a razão de o snapshot existir.',
+  })
+  orphaned: boolean;
+
+  @ApiProperty({ type: TransactionsSummaryTotals })
+  totals: TransactionsSummaryTotals;
+}
+
+/**
+ * Decomposição do gasto do mês por categoria, com a conferência de que as
+ * partes fecham com o total.
+ *
+ * A conferência não é decoração: `sum` sai de um GROUP BY por categoria e
+ * `expenseTotal` sai do GROUP BY por tipo/status, que são DUAS agregações
+ * independentes sobre as mesmas linhas. Divergência aqui é defeito nosso,
+ * e o payload prefere declará-la a deixar a tela desenhar uma barra que
+ * não soma o total.
+ */
+export class TransactionsSummaryByCategory {
+  @ApiProperty({
+    type: [TransactionsSummaryCategorySlice],
+    description:
+      'Ordenadas por `totals.total` decrescente, desempate por nome. ' +
+      'NUNCA truncada: cortar num top-N faria as partes deixarem de ' +
+      'somar o total, que é exatamente o que este bloco existe para ' +
+      'garantir.',
+  })
+  categories: TransactionsSummaryCategorySlice[];
+
+  @ApiProperty({
+    example: '2900.00',
+    description: 'Soma de `categories[].totals.total`.',
+  })
+  @ResponseScale(MONEY_SCALE)
+  sum: Decimal;
+
+  @ApiProperty({
+    example: '2900.00',
+    description:
+      'O mesmo valor de `expense.total`, repetido aqui para a conferência.',
+  })
+  @ResponseScale(MONEY_SCALE)
+  expenseTotal: Decimal;
+
+  @ApiProperty({
+    example: '0.00',
+    description: 'expenseTotal - sum. Zero quando as partes fecham.',
+  })
+  @ResponseScale(MONEY_SCALE)
+  difference: Decimal;
+
+  @ApiProperty({
+    example: true,
+    description:
+      '`difference` é zero. Falso significa defeito de servidor: a tela ' +
+      'não deve desenhar a barra empilhada como se ela representasse o ' +
+      'total.',
+  })
+  closes: boolean;
+
+  @ApiProperty({
+    example: 'Para onde foi o gasto do mês, por categoria.',
+  })
+  answers: string;
+
+  @ApiProperty({
+    description:
+      'O que esta decomposição NÃO responde, para a tela não prometer ' +
+      'demais. Viaja no payload de propósito, no padrão do snapshot de ' +
+      'patrimônio: quem desenha o gráfico tem em mãos a ressalva.',
+  })
+  doesNotAnswer: string;
+}
+
 export class TransactionsSummary {
   @ApiProperty({
     example: '2026-08-01',
@@ -150,4 +284,13 @@ export class TransactionsSummary {
       'pontas, e é isso que se quer ver num resumo geral.',
   })
   transfersOut: TransactionsSummaryTotals;
+
+  @ApiProperty({
+    type: TransactionsSummaryByCategory,
+    description:
+      'Decomposição de `expense` por categoria, sempre presente e sempre ' +
+      'fechando com `expense.total` sob os MESMOS filtros. Só DESPESA: ' +
+      'receita não é decomposta aqui.',
+  })
+  byCategory: TransactionsSummaryByCategory;
 }

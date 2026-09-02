@@ -162,7 +162,9 @@ export class TransactionsController {
     description:
       'Agregado calculado no banco — existe para o front não precisar somar dinheiro em JS (float é proibido em valor monetário). ' +
       '`total` é PENDING + PAID: CANCELED vem no payload para a tela poder exibi-lo, mas nunca é somado. ' +
-      'Cada parcela conta como uma linha, na competência dela.',
+      'Cada parcela conta como uma linha, na competência dela. ' +
+      '`byCategory` decompõe `expense` por categoria e fecha com `expense.total` sob os mesmos filtros — a conferência vem no próprio bloco. ' +
+      'Os filtros `accountId` e `categoryId` valem para o resumo INTEIRO, byCategory incluído: com eles, os totais são do recorte, não do mês.',
   })
   @ApiOkResponse({
     description:
@@ -173,11 +175,7 @@ export class TransactionsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: TransactionsSummaryQueryDto,
   ) {
-    return this.transactionsService.getSummary(
-      user.userId,
-      query.month,
-      query.accountId,
-    );
+    return this.transactionsService.getSummary(user.userId, query);
   }
 
   @Get(':id')

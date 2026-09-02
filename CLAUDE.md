@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-805 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+836 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -58,11 +58,13 @@ usuário, que trouxeram 8 unitários; e 669 antes da correção da corrida do re
 anual, que trouxe 3; 672 antes da cotação de ação, que trouxe 26; 698 antes da varredura de texto de
 usuário, que trouxe 5; 703 antes da suspeita de evento corporativo, que trouxe 19; e
 741 antes da série histórica de fechamentos e da detecção de split, que trouxeram 23; e
-764 antes da procedência do preço no ponto da série, que trouxe 1),
+764 antes da procedência do preço no ponto da série, que trouxe 1; e 823 antes da
+decomposição do gasto por categoria, que trouxe 13 — o registro anterior dizia 805 e
+estava 18 atrasado, conferido em 02/09/2026),
 **mais 17 testes de
 constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-805 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
+836 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — o 83º apareceu com a composição do ponto da série; este registro dizia
 722/82 e estava 19 testes atrasado, medido em 29/08/2026 antes de qualquer mudança nova). Ver "Testes de constraint" logo abaixo.
 
@@ -1833,6 +1835,168 @@ Ficou FORA do Bloco 4a de propósito: é mudança de comportamento em rota exist
 provável é o `spent` somar com sinal por tipo, o que exige também decidir se orçamento
 em categoria de receita passa a ser recusado.
 
+#### A pendência ganhou um SEGUNDO consumidor, e agora ela é uma DIVERGÊNCIA (02/09/2026)
+
+Enquanto o `spent` era o único a decompor gasto por categoria, esta lacuna era um número
+possivelmente errado. Com o `byCategory` do resumo de transações, passaram a existir
+**dois números que respondem a mesma pergunta e discordam**:
+
+- `BudgetsService.findForMonth` agrupa por `categoryId` **sem filtrar `type`**, e soma
+  tudo que não é CANCELED;
+- `TransactionsService.buildByCategory` seleciona `type = EXPENSE` por construção.
+
+Num mês com estorno (INCOME numa categoria em que houve despesa), o `spent` do orçamento
+soma o estorno como se fosse gasto e a fatia do `byCategory` não o vê. Os dois aparecem
+na mesma tela para o mesmo mês e para a mesma categoria.
+
+**Só um lado declara a lacuna.** O `byCategory` diz no `doesNotAnswer` que é só despesa e
+que a fatia fica superestimada quando há estorno; o `spent` continua calado. Isso é pior
+que os dois estarem errados juntos: quem confiar no campo que declara vai concluir que o
+outro está certo.
+
+**A escolha de fazer o `byCategory` filtrar `type` não foi para "empatar" com o `spent`,
+e não é ela que precisa mudar**: gasto por categoria é despesa, e somar receita ali é o
+defeito. O conserto é do lado do orçamento — e continua sendo decisão própria, porque
+muda comportamento de `GET /budgets`. O que mudou é que agora ela tem prazo prático: os
+dois cards convivem na tela.
+
+## Decomposição do gasto por categoria e recortes do resumo (02/09/2026)
+
+`GET /transactions/summary` aceitava só `month` e devolvia income/expense/balance/
+transfers. Ganhou **`byCategory`** e os filtros **`accountId`** e **`categoryId`**.
+
+**SEM MIGRATION, e isso foi conferido, não assumido**: `migration:generate` contra o
+banco medido propõe só o desvio já conhecido (`fk_transactions_operation`). Tudo aqui é
+agregação na leitura sobre colunas que já existiam.
+
+### O bloco carrega a própria conferência, e ela não é tautologia
+
+Barra empilhada que não soma o total é número mentindo com aparência de rigor. `sum`,
+`expenseTotal`, `difference` e `closes` saem no payload.
+
+O que os torna uma verificação de verdade é serem **duas agregações INDEPENDENTES sobre
+as mesmas linhas**: `sum` vem de um `GROUP BY categoryId`, `expenseTotal` do
+`GROUP BY type, status` que já existia. Calcular os dois da mesma query faria `closes`
+ser sempre true por construção — decoração. Do jeito que está, um filtro acrescentado a
+uma das queries e esquecido na outra APARECE, em vez de a tela desenhar uma barra que
+promete somar o total e não soma.
+
+Duas agregações custam uma consulta a mais. Acrescentar `categoryId` ao `GROUP BY` da
+query principal não era alternativa: multiplicaria as linhas de receita e de
+transferência e quebraria os `FILTER` de direção de `transfersIn`/`transfersOut`.
+
+**Nunca truncada.** Não há top-N, e a ausência é a decisão: cortar a lista é o caminho
+mais fácil de fazer as partes deixarem de somar o total, que é exatamente o que este
+bloco existe para garantir.
+
+### As três formas de categoria, e por que o agrupamento é por `categoryId`
+
+- **Renomeada**: UMA fatia, com o nome ATUAL. O agrupamento é por `categoryId`; agrupar
+  pelo `categoryNameSnapshot` partiria uma categoria renomeada em duas barras, porque o
+  snapshot congela o nome do dia do lançamento. Medido: renomeando Moradia para Casa, a
+  fatia sai "Casa" com as linhas ainda gravadas com "Moradia".
+- **Arquivada**: entra normalmente, com `archived: true`. Arquivar impede lançamento
+  novo, não apaga o mês passado — e omiti-la faria as partes deixarem de somar o total.
+- **Sem categoria** (`categoryId` nulo, possível pelo `ON DELETE SET NULL`): fatia
+  própria com o nome CONGELADO, **uma por nome distinto**. O `GROUP BY` leva
+  `CASE WHEN "categoryId" IS NULL THEN "categoryNameSnapshot" END` junto justamente para
+  que duas órfãs diferentes não colapsem num "Sem categoria" que perderia qual categoria
+  era cada uma. O CHECK garante snapshot em toda não-transferência, então a fatia órfã
+  nunca nasce anônima.
+
+O estado órfão é **inalcançável pela API hoje** (a guarda de 24/08 recusa excluir
+categoria com lançamento, e `softDelete` nem dispara FK), mas o esquema o permite e é a
+razão de o snapshot existir. Foi medido forçando o `UPDATE` no SQL — único caminho.
+
+**Consequência de contrato: a identidade da fatia é `key`, não `categoryId`.**
+`categoryId` é null em TODA fatia órfã, e pode haver mais de uma. `key` é `cat:<id>` ou
+`orphan:<nome>`.
+
+O cadastro é carregado com `withDeleted: true`, mesma lição do `listPositions`: leitura
+de coleção não pode perder o nome de uma linha por causa de um cadastro apagado. E se a
+categoria não aparecer nem assim — estado impossível —, o nome cai no snapshot em vez de
+a fatia sair anônima.
+
+### TRANSFER fica fora por CONSTRUÇÃO, de novo
+
+A seleção é `type = EXPENSE`, então transferência nunca entra. Não é filtro de exclusão
+que alguém possa esquecer ao mexer na query — é a mesma escolha que `income` e `expense`
+já faziam. Medido: com uma transferência de 700 no mês, `transfers` mostra 700 e o
+`byCategory` fecha em 3.700 sem ela.
+
+### Os filtros valem para o resumo INTEIRO
+
+`accountId` e `categoryId` recortam income, expense, balance, transfers e byCategory
+juntos. Um total do mês inteiro acima de uma lista recortada é o defeito que eles existem
+para fechar.
+
+- **`categoryId` zera `transfers` sempre**, e não é bug: transferência não tem categoria,
+  por CHECK, então nenhuma sobrevive ao recorte.
+- **Em `byCategory`, o filtro de conta casa só a ORIGEM**, ao contrário do resumo geral,
+  que casa origem OU destino. Despesa nunca tem conta de destino (o CHECK a proíbe), e o
+  outro lado não teria o que casar.
+- **`byCategory` com `categoryId` devolve UMA fatia e continua fechando.** A alternativa
+  — devolver `null` — foi recusada: campo condicional obriga o front a ramificar em "por
+  que isso sumiu", e quebraria a promessa de que o bloco sempre fecha com `expense.total`
+  sob os mesmos filtros. O que o payload faz é DIZER que degenerou, numa frase a mais no
+  `doesNotAnswer`: a fatia vale 100% do recorte e não diz nada sobre o mês. A tela não
+  deve desenhar o card nesse estado.
+
+### `byCategory` é sempre presente, e isso CONTRARIA a letra da regra do caminho caro
+
+A regra do "Não fazer" diz que o default de um parâmetro não cai no caminho caro
+(`SWAGGER_ENABLED` é o exemplo). Um `includeByCategory=true` seguiria a letra. **Foi
+recusado de propósito, e o registro existe para ninguém "corrigir" isto achando que foi
+descuido.**
+
+A regra existe para o caso em que os dois caminhos estão em LIGAS diferentes de custo: o
+`includeInsight` que ela nomeia disparava um LLM a cada carregamento de dashboard.
+Aqui o caro é uma segunda agregação sobre linhas já indexadas por
+(`userId`, `competenceDate`), mais um `find` de categorias limitado aos ids que
+apareceram. Não é ordem de grandeza nenhuma.
+
+Do outro lado há dois custos reais de tornar opcional: o card da Início precisa do bloco
+em TODO carregamento, então o parâmetro seria obrigatório na prática e só daria uma forma
+a mais de errar; e a conferência (`closes`) deixaria de ser garantia de toda resposta
+para virar algo que só existe quando alguém pediu — um resumo sem ela é um resumo em que
+a divergência volta a ser silenciosa.
+
+**A fronteira em que isto se inverte, e aí é para mudar:** se `byCategory` passar a
+exigir consulta a serviço externo, replay de ledger, ou algo que cresça com o histórico
+em vez de com o mês. Nenhum é o caso hoje.
+
+### Medido contra Postgres 16 real (02/09/2026)
+
+Container, app compilada, `NODE_ENV=production`, por HTTP, com o processo subido de um
+cwd FORA do projeto para que o `.env` (que aponta para o Neon) não fosse lido. Mês com
+duas contas, transferência de 700, categoria arquivada, despesa cancelada, receita e
+categoria renomeada:
+
+| recorte | expense.total | sum | closes |
+| --- | --- | --- | --- |
+| mês | 3.700,00 | 3.700,00 | sim |
+| accountId=1 | 3.400,00 | 3.400,00 | sim |
+| accountId=2 | 300,00 | 300,00 | sim |
+| categoryId=2 | 950,00 | 950,00 | sim |
+| sem `month` | 3.700,00 | 3.700,00 | sim |
+
+3.400 + 300 = 3.700. As duas formas que só o SQL alcança saíram como desenhadas: a
+renomeada em fatia única com o nome novo, e as duas órfãs em fatias separadas com os
+nomes congelados, `categoryId` nulo e o total ainda fechando. Os 63 testes de isolamento,
+17 de constraint e 54 de fiscal passaram no mesmo banco, mais a varredura de texto de
+usuário.
+
+**Uma fatia pode sair com `total` zero e `canceled` preenchido** — categoria cujo único
+lançamento do mês foi cancelado. Segmento invisível na barra; o dado fica no payload
+porque escondê-lo seria a tela decidir por conta própria que aquele cancelamento não
+aconteceu.
+
+**Verificado por mutação (7 delas, 7 quebras):** omitir a categoria arquivada derruba 1
+teste, colapsar as órfãs numa fatia só derruba 3, somar CANCELED no total da fatia
+derruba 1, aplicar o filtro de categoria em só uma das agregações derruba 1, tirar a
+seleção por `type` derruba 1, fixar `closes` em true derruba 1, e tirar o desempate da
+ordenação derruba 1.
+
 ## Próximo passo
 
 **Ajustar o `aloca-web` às contas, cadastrar a carteira REAL, e fechar as lacunas que o
@@ -1960,7 +2124,11 @@ src/
 - Transferência não tem categoria e não entra em nenhum total de receita/despesa nem no
   gasto por categoria. Ao mexer em agregado de transações, conferir que a exclusão
   continua por construção (seleção por tipo, agrupamento por categoria) — não
-  acrescentar filtro de tipo que possa ser esquecido.
+  acrescentar filtro de tipo que possa ser esquecido. Vale também para o `byCategory` do
+  resumo, que seleciona `type = EXPENSE`.
+- Filtro de recorte no resumo (`accountId`, `categoryId`) vale para o resumo INTEIRO,
+  `byCategory` incluído. Aplicá-lo a uma das duas agregações e não à outra faz o total e
+  as partes serem de recortes diferentes — e é exatamente o que `closes` denuncia.
 - Corrigir ou excluir lançamento PAGO é `PATCH /:id/unpay` seguido de edição/exclusão.
   Não afrouxar `assertEditable` para permitir edição direta de PAID.
 - Editar operação é `PATCH /operations/:id`, e o escopo é estreito de propósito:
@@ -2328,7 +2496,17 @@ Estado do schema em produção (Neon), a CONFERIR com `migration:show` antes de 
   `users/dto/update-profile.dto.ts`).
 - Não fazer o default de um parâmetro cair no caminho CARO. `SWAGGER_ENABLED` é o
   exemplo que sobrou: a omissão escolhe o lado fechado, e só a string exata `true`
-  liga. (O `includeInsight` seguia a mesma regra e saiu com o `ai-insights`.)
+  liga. (O `includeInsight` seguia a mesma regra e saiu com o `ai-insights`.) **A regra
+  vale quando os dois caminhos estão em LIGAS diferentes de custo** — um LLM, um serviço
+  externo, um replay que cresce com o histórico. O `byCategory` do resumo de transações
+  é a exceção declarada: uma segunda agregação sobre linhas indexadas não é outra liga, e
+  torná-lo opcional faria a conferência de fechamento deixar de valer para toda resposta.
+  A razão inteira está em "Decomposição do gasto por categoria" — não "corrigir" aquilo
+  achando que foi descuido.
+- **Não decompor gasto por categoria sem devolver a conferência de que as partes somam o
+  total.** Barra empilhada que não fecha é número mentindo com aparência de rigor, e um
+  top-N silencioso é o jeito mais fácil de quebrar isso. Se a soma puder divergir por
+  qualquer caminho, a divergência vai no payload.
 - **Não citar rota, verbo HTTP ou nome de endpoint em texto que chega ao usuário.** As
   mensagens desta API são renderizadas na tela como vieram; "Rode POST /..." é instrução
   impossível para quem não tem terminal. Diga a AÇÃO ("reconstrua a série de

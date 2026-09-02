@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import {
   matchesCategoryType,
@@ -24,7 +24,10 @@ import { FindTransactionsQueryDto } from './dto/find-transactions-query.dto';
 import {
   TransactionsSummary,
   TransactionsSummaryBalance,
+  TransactionsSummaryByCategory,
+  TransactionsSummaryCategorySlice,
   TransactionsSummaryCounts,
+  TransactionsSummaryQueryDto,
   TransactionsSummaryTotals,
 } from './dto/transactions-summary.dto';
 import { splitInstallments } from './utils/installment.util';
@@ -48,6 +51,30 @@ interface SummaryRow {
 interface SummaryColumns {
   sum: 'sum' | 'sumIn' | 'sumOut';
   count: 'count' | 'countIn' | 'countOut';
+}
+
+/** Uma linha do GROUP BY por categoria (a segunda agregação do resumo). */
+interface CategoryRow {
+  categoryId: number | null;
+  /**
+   * Nome congelado, e só preenchido no grupo ÓRFÃO. Está no GROUP BY para
+   * que duas despesas de categorias excluídas diferentes não colapsem numa
+   * fatia só — informação que o snapshot existe justamente para preservar.
+   */
+  orphanName: string | null;
+  /**
+   * Snapshot de qualquer linha do grupo, usado só como último recurso de
+   * nome quando a categoria não é encontrada nem com `withDeleted`. Estado
+   * impossível hoje; patrimônio e gasto não somem em silêncio nem no
+   * caminho impossível.
+   */
+  fallbackName: string | null;
+  pending: string | null;
+  paid: string | null;
+  canceled: string | null;
+  pendingCount: string;
+  paidCount: string;
+  canceledCount: string;
 }
 
 const ROW_COLUMNS: SummaryColumns = { sum: 'sum', count: 'count' };
@@ -407,9 +434,9 @@ export class TransactionsService {
    */
   async getSummary(
     userId: number,
-    month?: string,
-    accountId?: number,
+    query: TransactionsSummaryQueryDto = {},
   ): Promise<TransactionsSummary> {
+    const { month, accountId, categoryId } = query;
     const referenceMonth = month ? normalizeToFirstOfMonth(month) : null;
 
     // Direção da transferência EM RELAÇÃO ao recorte pedido. Filtrando por
@@ -454,6 +481,10 @@ export class TransactionsService {
       );
     }
 
+    if (categoryId) {
+      qb.andWhere('t."categoryId" = :categoryId', { categoryId });
+    }
+
     const rows = await qb.getRawMany<SummaryRow>();
 
     const summary = new TransactionsSummary();
@@ -488,7 +519,183 @@ export class TransactionsService {
     summary.balance.paid = summary.income.paid.minus(summary.expense.paid);
     summary.balance.total = summary.income.total.minus(summary.expense.total);
 
+    summary.byCategory = await this.buildByCategory(userId, summary.expense, {
+      referenceMonth,
+      accountId,
+      categoryId,
+    });
+
     return summary;
+  }
+
+  /**
+   * Decomposição de `expense` por categoria, para a barra empilhada da tela
+   * Início. Barra que não soma o total é número mentindo com aparência de
+   * rigor, então o bloco carrega a própria conferência.
+   *
+   * SEGUNDA agregação, e de propósito: acrescentar `categoryId` ao GROUP BY
+   * da query principal multiplicaria as linhas de receita e transferência e
+   * quebraria os FILTER de direção. Duas agregações independentes sobre as
+   * mesmas linhas também é o que torna `difference` um cruzamento de
+   * verdade, e não uma tautologia.
+   *
+   * As três decisões de conteúdo:
+   *
+   * 1. TRANSFER não aparece e não precisa de filtro para isso: a seleção é
+   *    por `type = EXPENSE`, então quem não é despesa nunca entra. Mesma
+   *    construção do resto do resumo.
+   * 2. Categoria ARQUIVADA entra normalmente, marcada. Arquivar impede
+   *    lançamento novo; não apaga o mês passado. Omiti-la faria as partes
+   *    deixarem de somar o total, que é o defeito que este bloco existe
+   *    para não ter.
+   * 3. Despesa SEM categoria (`categoryId` nulo, possível pelo
+   *    `ON DELETE SET NULL`) vira fatia própria com o nome congelado em
+   *    `categoryNameSnapshot`, uma por nome distinto. O CHECK garante que
+   *    toda não-transferência tem snapshot, então essa fatia nunca nasce
+   *    anônima.
+   */
+  private async buildByCategory(
+    userId: number,
+    expense: TransactionsSummaryTotals,
+    filters: {
+      referenceMonth: string | null;
+      accountId?: number;
+      categoryId?: number;
+    },
+  ): Promise<TransactionsSummaryByCategory> {
+    const qb = this.transactions
+      .createQueryBuilder('t')
+      .select('t."categoryId"', 'categoryId')
+      .addSelect(
+        `CASE WHEN t."categoryId" IS NULL THEN t."categoryNameSnapshot" END`,
+        'orphanName',
+      )
+      .addSelect('MIN(t."categoryNameSnapshot")', 'fallbackName')
+      .addSelect(
+        `COALESCE(SUM(t.amount) FILTER (WHERE t.status = 'PENDING'), 0)`,
+        'pending',
+      )
+      .addSelect(
+        `COALESCE(SUM(t.amount) FILTER (WHERE t.status = 'PAID'), 0)`,
+        'paid',
+      )
+      .addSelect(
+        `COALESCE(SUM(t.amount) FILTER (WHERE t.status = 'CANCELED'), 0)`,
+        'canceled',
+      )
+      .addSelect(`COUNT(*) FILTER (WHERE t.status = 'PENDING')`, 'pendingCount')
+      .addSelect(`COUNT(*) FILTER (WHERE t.status = 'PAID')`, 'paidCount')
+      .addSelect(
+        `COUNT(*) FILTER (WHERE t.status = 'CANCELED')`,
+        'canceledCount',
+      )
+      .where('t.userId = :userId', { userId })
+      .andWhere('t.type = :expenseType', {
+        expenseType: TransactionKind.EXPENSE,
+      })
+      .groupBy('t."categoryId"')
+      .addGroupBy(
+        `CASE WHEN t."categoryId" IS NULL THEN t."categoryNameSnapshot" END`,
+      );
+
+    if (filters.referenceMonth) {
+      qb.andWhere('t.competenceDate = :referenceMonth', {
+        referenceMonth: filters.referenceMonth,
+      });
+    }
+    if (filters.accountId) {
+      // Só a origem, ao contrário do resumo geral: despesa nunca tem
+      // conta de destino (o CHECK a proíbe), então o OR dos dois lados
+      // não teria o que casar do outro lado.
+      qb.andWhere('t."accountId" = :accountId', {
+        accountId: filters.accountId,
+      });
+    }
+    if (filters.categoryId) {
+      qb.andWhere('t."categoryId" = :categoryId', {
+        categoryId: filters.categoryId,
+      });
+    }
+
+    const rows = await qb.getRawMany<CategoryRow>();
+
+    // `withDeleted`: a mesma lição do `listPositions` — leitura de coleção
+    // não pode morrer, nem perder o nome de uma linha, por causa de um
+    // cadastro apagado. A guarda de exclusão impede o caso novo; ela não
+    // desfaz o que já foi apagado.
+    const ids = rows
+      .map((r) => r.categoryId)
+      .filter((id): id is number => id !== null);
+    const categories = ids.length
+      ? await this.categories.find({
+          where: { id: In(ids), userId },
+          withDeleted: true,
+        })
+      : [];
+    const byId = new Map(categories.map((c) => [c.id, c]));
+
+    const slices = rows.map((row) => {
+      const slice = new TransactionsSummaryCategorySlice();
+      const category =
+        row.categoryId !== null ? byId.get(row.categoryId) : undefined;
+
+      slice.categoryId = category ? row.categoryId : null;
+      slice.orphaned = !category;
+      slice.name =
+        category?.name ?? row.orphanName ?? row.fallbackName ?? 'Sem categoria';
+      slice.key = category ? `cat:${category.id}` : `orphan:${slice.name}`;
+      slice.color = category?.color ?? null;
+      slice.icon = category?.icon ?? null;
+      slice.archived = category?.archivedAt != null;
+
+      const totals = new TransactionsSummaryTotals();
+      totals.pending = new Decimal(row.pending ?? 0);
+      totals.paid = new Decimal(row.paid ?? 0);
+      totals.canceled = new Decimal(row.canceled ?? 0);
+      totals.total = totals.pending.plus(totals.paid);
+      totals.count = new TransactionsSummaryCounts();
+      totals.count.pending = Number(row.pendingCount ?? 0);
+      totals.count.paid = Number(row.paidCount ?? 0);
+      totals.count.canceled = Number(row.canceledCount ?? 0);
+      slice.totals = totals;
+
+      return slice;
+    });
+
+    // Maior primeiro (é a ordem em que a barra empilhada se lê), com
+    // desempate por nome para a ordem ser determinística — sem ele, dois
+    // valores iguais trocariam de lugar entre carregamentos.
+    slices.sort(
+      (a, b) =>
+        b.totals.total.comparedTo(a.totals.total) ||
+        a.name.localeCompare(b.name, 'pt-BR'),
+    );
+
+    const byCategory = new TransactionsSummaryByCategory();
+    byCategory.categories = slices;
+    byCategory.sum = slices.reduce(
+      (acc, s) => acc.plus(s.totals.total),
+      new Decimal(0),
+    );
+    byCategory.expenseTotal = expense.total;
+    byCategory.difference = expense.total.minus(byCategory.sum);
+    byCategory.closes = byCategory.difference.isZero();
+
+    byCategory.answers = 'Para onde foi o gasto do mês, por categoria.';
+    byCategory.doesNotAnswer = [
+      'Só DESPESA. Um estorno lançado como receita não reduz a categoria ' +
+        'em que a compra entrou, então a fatia dela fica superestimada.',
+      'Cancelados ficam de fora de `total`, como no resto do resumo.',
+      'Transferência não aparece: ela não é gasto, e não tem categoria.',
+      filters.categoryId
+        ? 'Filtrando por uma categoria, a decomposição tem uma fatia só e ' +
+          'vale 100% do recorte — ela não diz nada sobre o mês inteiro.'
+        : null,
+    ]
+      .filter((line): line is string => line !== null)
+      .join(' ');
+
+    return byCategory;
   }
 
   private buildTotals(

@@ -23,7 +23,7 @@ describe('TransactionsService', () => {
     softRemove: jest.Mock;
     createQueryBuilder: jest.Mock;
   };
-  let categoriesRepo: { findOne: jest.Mock };
+  let categoriesRepo: { findOne: jest.Mock; find: jest.Mock };
   let accountsRepo: { findOne: jest.Mock };
 
   const userId = 1047;
@@ -74,7 +74,10 @@ describe('TransactionsService', () => {
       softRemove: jest.fn(),
       createQueryBuilder: jest.fn(),
     };
-    categoriesRepo = { findOne: jest.fn().mockResolvedValue(category) };
+    categoriesRepo = {
+      findOne: jest.fn().mockResolvedValue(category),
+      find: jest.fn().mockResolvedValue([]),
+    };
     accountsRepo = { findOne: jest.fn().mockResolvedValue(account) };
 
     const moduleRef = await Test.createTestingModule({
@@ -237,7 +240,21 @@ describe('TransactionsService', () => {
         sumOut?: string | null;
         countOut?: string;
       }>,
+      categoryRows: Array<{
+        categoryId: number | null;
+        orphanName: string | null;
+        fallbackName: string | null;
+        pending: string;
+        paid: string;
+        canceled: string;
+        pendingCount: string;
+        paidCount: string;
+        canceledCount: string;
+      }> = [],
     ) => {
+      // getSummary faz DUAS agregações: a de tipo/status e a de categoria.
+      // Devolver as mesmas linhas nas duas faria a segunda ler campo que
+      // não existe; o mock separa os dois query builders.
       const qb = {
         select: jest.fn().mockReturnThis(),
         addSelect: jest.fn().mockReturnThis(),
@@ -247,8 +264,19 @@ describe('TransactionsService', () => {
         addGroupBy: jest.fn().mockReturnThis(),
         getRawMany: jest.fn().mockResolvedValue(rows),
       };
-      transactionsRepo.createQueryBuilder.mockReturnValue(qb);
-      return qb;
+      const categoryQb = {
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        groupBy: jest.fn().mockReturnThis(),
+        addGroupBy: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn().mockResolvedValue(categoryRows),
+      };
+      transactionsRepo.createQueryBuilder
+        .mockReturnValueOnce(qb)
+        .mockReturnValueOnce(categoryQb);
+      return { qb, categoryQb };
     };
 
     it('soma receitas e despesas por status e calcula o saldo', async () => {
@@ -279,7 +307,7 @@ describe('TransactionsService', () => {
         },
       ]);
 
-      const result = await service.getSummary(userId, '2026-08-15');
+      const result = await service.getSummary(userId, { month: '2026-08-15' });
 
       expect(result.referenceMonth).toBe('2026-08-01');
       expect(result.income.paid.toFixed(2)).toBe('3500.00');
@@ -314,7 +342,7 @@ describe('TransactionsService', () => {
         },
       ]);
 
-      const result = await service.getSummary(userId, '2026-08-01');
+      const result = await service.getSummary(userId, { month: '2026-08-01' });
 
       // Transferência infla receita e despesa quando é lançada como par
       // de receita/despesa — era exatamente o problema que o tipo próprio
@@ -329,9 +357,12 @@ describe('TransactionsService', () => {
 
     describe('recorte por conta enxerga os DOIS lados da transferência', () => {
       it('filtra por origem OU destino, nunca só pela origem', async () => {
-        const qb = mockRawRows([]);
+        const { qb } = mockRawRows([]);
 
-        await service.getSummary(userId, '2026-08-01', 1005);
+        await service.getSummary(userId, {
+          month: '2026-08-01',
+          accountId: 1005,
+        });
 
         // Só por `accountId`, a transferência RECEBIDA sumia do resumo, e
         // o crédito de uma venda de ativo — que tem accountId nulo e a
@@ -362,7 +393,10 @@ describe('TransactionsService', () => {
           },
         ]);
 
-        const result = await service.getSummary(userId, '2026-08-01', 1005);
+        const result = await service.getSummary(userId, {
+          month: '2026-08-01',
+          accountId: 1005,
+        });
 
         // Um total que mistura entrada e saída não significa nada: R$ 0
         // tanto pode ser "não houve movimento" quanto "entrou e saiu o
@@ -393,7 +427,10 @@ describe('TransactionsService', () => {
           },
         ]);
 
-        const result = await service.getSummary(userId, '2026-08-01', 1005);
+        const result = await service.getSummary(userId, {
+          month: '2026-08-01',
+          accountId: 1005,
+        });
 
         expect(result.expense.paid.toFixed(2)).toBe('2100.00');
         expect(result.transfersIn.paid.toFixed(2)).toBe('0.00');
@@ -417,7 +454,7 @@ describe('TransactionsService', () => {
         },
       ]);
 
-      const result = await service.getSummary(userId, '2026-08-01');
+      const result = await service.getSummary(userId, { month: '2026-08-01' });
 
       expect(result.expense.canceled.toFixed(2)).toBe('999.00');
       expect(result.expense.count.canceled).toBe(4);
@@ -428,7 +465,7 @@ describe('TransactionsService', () => {
     it('mês sem movimento devolve zeros, nunca null', async () => {
       mockRawRows([]);
 
-      const result = await service.getSummary(userId, '2026-08-01');
+      const result = await service.getSummary(userId, { month: '2026-08-01' });
 
       expect(result.income.total.toFixed(2)).toBe('0.00');
       expect(result.expense.pending.toFixed(2)).toBe('0.00');
@@ -437,7 +474,7 @@ describe('TransactionsService', () => {
     });
 
     it('sem month: não filtra por competência e referenceMonth é null', async () => {
-      const qb = mockRawRows([]);
+      const { qb } = mockRawRows([]);
 
       const result = await service.getSummary(userId);
 
@@ -446,9 +483,9 @@ describe('TransactionsService', () => {
     });
 
     it('normaliza qualquer dia do mês para o primeiro dia na consulta', async () => {
-      const qb = mockRawRows([]);
+      const { qb } = mockRawRows([]);
 
-      await service.getSummary(userId, '2026-08-27');
+      await service.getSummary(userId, { month: '2026-08-27' });
 
       expect(qb.andWhere).toHaveBeenCalledWith(
         't.competenceDate = :referenceMonth',
@@ -472,10 +509,280 @@ describe('TransactionsService', () => {
         },
       ]);
 
-      const result = await service.getSummary(userId, '2026-08-01');
+      const result = await service.getSummary(userId, { month: '2026-08-01' });
 
       // Em float, 0.10 - 0.20 daria -0.09999999999999998.
       expect(result.balance.paid.toFixed(2)).toBe('-0.10');
+    });
+
+    describe('byCategory', () => {
+      const catRow = (
+        over: Partial<{
+          categoryId: number | null;
+          orphanName: string | null;
+          fallbackName: string | null;
+          pending: string;
+          paid: string;
+          canceled: string;
+          pendingCount: string;
+          paidCount: string;
+          canceledCount: string;
+        }>,
+      ) => ({
+        categoryId: null,
+        orphanName: null,
+        fallbackName: 'Mercado',
+        pending: '0',
+        paid: '0',
+        canceled: '0',
+        pendingCount: '0',
+        paidCount: '0',
+        canceledCount: '0',
+        ...over,
+      });
+
+      const expenseRows = (paid: string, pending = '0') => [
+        {
+          type: TransactionType.EXPENSE,
+          status: TransactionStatus.PAID,
+          sum: paid,
+          count: '1',
+        },
+        {
+          type: TransactionType.EXPENSE,
+          status: TransactionStatus.PENDING,
+          sum: pending,
+          count: '1',
+        },
+      ];
+
+      it('decompõe a despesa e FECHA com expense.total', async () => {
+        mockRawRows(expenseRows('2100.00', '800.00'), [
+          catRow({
+            categoryId: 1025,
+            paid: '2100.00',
+            pending: '800.00',
+            paidCount: '7',
+            pendingCount: '3',
+          }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([category]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.sum.toFixed(2)).toBe('2900.00');
+        expect(r.byCategory.expenseTotal.toFixed(2)).toBe('2900.00');
+        expect(r.byCategory.difference.toFixed(2)).toBe('0.00');
+        expect(r.byCategory.closes).toBe(true);
+        expect(r.byCategory.categories[0].name).toBe('Mercado');
+        expect(r.byCategory.categories[0].key).toBe('cat:1025');
+        expect(r.byCategory.categories[0].totals.count.paid).toBe(7);
+      });
+
+      it('CANCELED fica fora do total da fatia, como no resto do resumo', async () => {
+        mockRawRows(expenseRows('100.00'), [
+          catRow({
+            categoryId: 1025,
+            paid: '100.00',
+            canceled: '999.00',
+            canceledCount: '2',
+          }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([category]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.categories[0].totals.canceled.toFixed(2)).toBe(
+          '999.00',
+        );
+        expect(r.byCategory.categories[0].totals.total.toFixed(2)).toBe(
+          '100.00',
+        );
+        expect(r.byCategory.closes).toBe(true);
+      });
+
+      it('categoria ARQUIVADA entra na decomposição, marcada', async () => {
+        // Omiti-la faria as partes deixarem de somar o total. Arquivar
+        // impede lançamento novo; não apaga o mês passado.
+        const arquivada = {
+          ...category,
+          archivedAt: new Date('2026-07-01T00:00:00.000Z'),
+        } as Category;
+        mockRawRows(expenseRows('500.00'), [
+          catRow({ categoryId: 1025, paid: '500.00' }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([arquivada]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.categories).toHaveLength(1);
+        expect(r.byCategory.categories[0].archived).toBe(true);
+        expect(r.byCategory.closes).toBe(true);
+      });
+
+      it('despesa sem categoria vira fatia com o NOME CONGELADO, uma por nome', async () => {
+        // O CHECK garante snapshot em toda não-transferência: a fatia
+        // órfã nunca nasce anônima, e duas órfãs distintas não colapsam.
+        mockRawRows(expenseRows('300.00'), [
+          catRow({ orphanName: 'Mercado', paid: '200.00' }),
+          catRow({ orphanName: 'Transporte', paid: '100.00' }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.categories.map((c) => c.name)).toEqual([
+          'Mercado',
+          'Transporte',
+        ]);
+        expect(r.byCategory.categories.map((c) => c.key)).toEqual([
+          'orphan:Mercado',
+          'orphan:Transporte',
+        ]);
+        expect(r.byCategory.categories.every((c) => c.orphaned)).toBe(true);
+        expect(
+          r.byCategory.categories.every((c) => c.categoryId === null),
+        ).toBe(true);
+        expect(r.byCategory.closes).toBe(true);
+      });
+
+      it('cadastro apagado é carregado com withDeleted, e a fatia mantém o nome', async () => {
+        const apagada = {
+          ...category,
+          deletedAt: new Date('2026-07-01T00:00:00.000Z'),
+        } as Category;
+        mockRawRows(expenseRows('400.00'), [
+          catRow({ categoryId: 1025, paid: '400.00' }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([apagada]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(categoriesRepo.find).toHaveBeenCalledWith(
+          expect.objectContaining({ withDeleted: true }),
+        );
+        expect(r.byCategory.categories[0].name).toBe('Mercado');
+      });
+
+      it('categoria que nem com withDeleted aparece cai no snapshot, nunca anônima', async () => {
+        mockRawRows(expenseRows('400.00'), [
+          catRow({
+            categoryId: 1025,
+            fallbackName: 'Farmácia',
+            paid: '400.00',
+          }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.categories[0].name).toBe('Farmácia');
+        expect(r.byCategory.categories[0].orphaned).toBe(true);
+        expect(r.byCategory.categories[0].categoryId).toBeNull();
+      });
+
+      it('DIVERGÊNCIA sai no payload em vez de ficar implícita', async () => {
+        // As duas agregações são independentes: se uma ganhar filtro que a
+        // outra não tem, é aqui que aparece — e não numa barra que a tela
+        // desenha como se somasse o total.
+        mockRawRows(expenseRows('1000.00'), [
+          catRow({ categoryId: 1025, paid: '900.00' }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([category]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.closes).toBe(false);
+        expect(r.byCategory.difference.toFixed(2)).toBe('100.00');
+      });
+
+      it('ordena por total decrescente, com desempate determinístico por nome', async () => {
+        mockRawRows(expenseRows('300.00'), [
+          catRow({ orphanName: 'Zoo', paid: '100.00' }),
+          catRow({ orphanName: 'Aluguel', paid: '100.00' }),
+          catRow({ orphanName: 'Mercado', paid: '100.00' }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.categories.map((c) => c.name)).toEqual([
+          'Aluguel',
+          'Mercado',
+          'Zoo',
+        ]);
+      });
+
+      it('seleciona por type = EXPENSE: transferência nunca entra, sem filtro para esquecer', async () => {
+        const { categoryQb } = mockRawRows([]);
+
+        await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(categoryQb.andWhere).toHaveBeenCalledWith(
+          't.type = :expenseType',
+          {
+            expenseType: TransactionKind.EXPENSE,
+          },
+        );
+      });
+
+      it('o filtro de categoria chega nas DUAS agregações', async () => {
+        // Numa só, o total e as partes seriam de recortes diferentes e o
+        // bloco deixaria de fechar.
+        const { qb, categoryQb } = mockRawRows([]);
+
+        await service.getSummary(userId, {
+          month: '2026-08-01',
+          categoryId: 1025,
+        });
+
+        const args = { categoryId: 1025 };
+        expect(qb.andWhere).toHaveBeenCalledWith(
+          't."categoryId" = :categoryId',
+          args,
+        );
+        expect(categoryQb.andWhere).toHaveBeenCalledWith(
+          't."categoryId" = :categoryId',
+          args,
+        );
+      });
+
+      it('filtrando por categoria, o payload declara que a decomposição degenerou', async () => {
+        mockRawRows(expenseRows('100.00'), [
+          catRow({ categoryId: 1025, paid: '100.00' }),
+        ]);
+        categoriesRepo.find.mockResolvedValueOnce([category]);
+
+        const r = await service.getSummary(userId, {
+          month: '2026-08-01',
+          categoryId: 1025,
+        });
+
+        expect(r.byCategory.categories).toHaveLength(1);
+        expect(r.byCategory.closes).toBe(true);
+        expect(r.byCategory.doesNotAnswer).toContain('uma fatia só');
+      });
+
+      it('a ressalva do estorno viaja no payload, sempre', async () => {
+        // O `spent` do orçamento tem a mesma lacuna e não a declara; aqui
+        // a tela recebe a ressalva junto com o número.
+        mockRawRows([]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.doesNotAnswer).toContain('estorno');
+        expect(r.byCategory.answers).toContain('categoria');
+      });
+
+      it('mês sem despesa devolve lista vazia que fecha, não bloco ausente', async () => {
+        mockRawRows([]);
+
+        const r = await service.getSummary(userId, { month: '2026-08-01' });
+
+        expect(r.byCategory.categories).toEqual([]);
+        expect(r.byCategory.sum.toFixed(2)).toBe('0.00');
+        expect(r.byCategory.closes).toBe(true);
+      });
     });
   });
 
