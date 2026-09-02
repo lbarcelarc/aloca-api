@@ -682,10 +682,15 @@ export class TransactionsService {
     byCategory.closes = byCategory.difference.isZero();
 
     byCategory.answers = 'Para onde foi o gasto do mês, por categoria.';
+    // ⚠️ SEM CRASE E SEM NOME DE CAMPO. Este texto é RENDERIZADO NA TELA como
+    // veio — a mesma razão pela qual nenhuma mensagem daqui cita rota. Visto
+    // na tela em 02/09/2026: "Cancelados ficam de fora de `total`" saiu com as
+    // crases desenhadas e com o nome de uma chave de JSON, para quem só quer
+    // saber que cancelado não conta.
     byCategory.doesNotAnswer = [
-      'Só DESPESA. Um estorno lançado como receita não reduz a categoria ' +
+      'Só despesa: um estorno lançado como receita não reduz a categoria ' +
         'em que a compra entrou, então a fatia dela fica superestimada.',
-      'Cancelados ficam de fora de `total`, como no resto do resumo.',
+      'Lançamentos cancelados não entram na soma.',
       'Transferência não aparece: ela não é gasto, e não tem categoria.',
       filters.categoryId
         ? 'Filtrando por uma categoria, a decomposição tem uma fatia só e ' +

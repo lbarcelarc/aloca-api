@@ -772,6 +772,9 @@ describe('TransactionsService', () => {
 
         expect(r.byCategory.doesNotAnswer).toContain('estorno');
         expect(r.byCategory.answers).toContain('categoria');
+        // O texto é RENDERIZADO NA TELA como veio: crase de markdown sairia
+        // desenhada, e nome de campo não diz nada a quem lê.
+        expect(r.byCategory.doesNotAnswer).not.toContain('`');
       });
 
       it('mês sem despesa devolve lista vazia que fecha, não bloco ausente', async () => {
