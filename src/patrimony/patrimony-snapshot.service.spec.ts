@@ -957,6 +957,20 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     capturedAt: new Date('2026-08-23T12:00:00.000Z'),
   });
 
+  /**
+   * Um `find` que separa as duas consultas pelo OPERADOR do `where`:
+   * `LessThan` é a busca do ponto anterior, qualquer outra coisa é a série.
+   */
+  const anteriorDe =
+    (
+      anterior: ReturnType<typeof linha>[],
+      serieLinhas: ReturnType<typeof linha>[],
+    ) =>
+    ({ where }: { where: { referenceMonth?: { type?: string } } }) =>
+      Promise.resolve(
+        where.referenceMonth?.type === 'lessThan' ? anterior : serieLinhas,
+      );
+
   const serie = async (
     linhas: ReturnType<typeof linha>[],
     fluxos: Record<string, string> = {},
@@ -1164,5 +1178,170 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
 
     expect(pontos[0].monthlyGain).toBeUndefined();
     expect(patrimony.getNetFlowsByMonth).not.toHaveBeenCalled();
+  });
+
+  /**
+   * ⚠️ "PRIMEIRO MÊS DA SÉRIE" AFIRMAVA UMA COISA QUE PODIA SER FALSA.
+   *
+   * `pointBefore` procurava o mês EXATAMENTE anterior, e devolver `null`
+   * significava duas coisas incompatíveis: não existe ponto nenhum antes
+   * deste (aí a frase está certa), ou existe, mas com um buraco no meio (aí
+   * ela está errada).
+   *
+   * Com a série tendo maio e pulando junho, um recorte a partir de julho
+   * respondia "este é o primeiro mês da série a mercado" — e maio estava lá.
+   * A recusa continua sendo a certa; a RAZÃO é que estava errada, e razão
+   * errada manda a pessoa reconstruir a coisa errada.
+   */
+  it('mês anterior FALTANDO não é "primeiro da série": a razão nomeia o buraco', async () => {
+    // ⚠️ O FAKE HONRA O OPERADOR. `findSeries` e `pointBefore` chamam o
+    // MESMO `find`, e o que os separa é o operador do `where`: `Between`
+    // para o recorte, `LessThan` para o ponto anterior. Um mock que devolve
+    // as mesmas linhas para os dois faz o ponto anterior "achar" o próprio
+    // mês consultado — e o teste passa a medir o mock.
+    repo.find.mockImplementation(
+      anteriorDe([linha('2026-05-01', '9000')], [linha('2026-07-01', '11000')]),
+    );
+    patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+
+    const pontos = await service.findSeries(userId, {
+      basis: PatrimonyBasis.MARKET,
+      from: '2026-07',
+    });
+
+    const julho = pontos[0].monthlyGain!;
+    expect(julho.value).toBeNull();
+    expect(julho.refusedBecause).toMatch(/maio de 2026/);
+    expect(julho.refusedBecause).not.toMatch(/primeiro mês/);
+  });
+
+  it('sem NENHUM ponto anterior, a frase do primeiro mês continua valendo', async () => {
+    repo.find.mockImplementation(
+      anteriorDe([], [linha('2026-07-01', '11000')]),
+    );
+    patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+
+    const pontos = await service.findSeries(userId, {
+      basis: PatrimonyBasis.MARKET,
+      from: '2026-07',
+    });
+
+    expect(pontos[0].monthlyGain!.refusedBecause).toMatch(/primeiro mês/);
+  });
+
+  /**
+   * O GANHO DO ÚLTIMO MÊS, que é o que a tela Início consome.
+   *
+   * Testado aqui, e não só pelo dashboard: lá o método é MOCKADO, então
+   * nenhum teste daquele arquivo exercita a conta. Medido — com estes testes
+   * ausentes, trocar `DESC` por `ASC` na busca e zerar o fluxo passavam os
+   * dois sem derrubar nada.
+   */
+  describe('getLatestMarketGain', () => {
+    /** `find` que separa a busca do último mês da busca do ponto anterior. */
+    const banco = (linhas: ReturnType<typeof linha>[]) =>
+      ({ where, order }: {
+        where: { referenceMonth?: { type?: string; value?: unknown } };
+        order?: { referenceMonth?: string };
+      }) => {
+        const alvo = where.referenceMonth;
+        if (alvo?.type === 'lessThan') {
+          const limite = String(alvo.value);
+          const antes = linhas.filter((l) => l.referenceMonth < limite);
+          return Promise.resolve(
+            [...antes].sort((a, b) =>
+              b.referenceMonth.localeCompare(a.referenceMonth),
+            ),
+          );
+        }
+        const ordenado = [...linhas].sort((a, b) =>
+          order?.referenceMonth === 'DESC'
+            ? b.referenceMonth.localeCompare(a.referenceMonth)
+            : a.referenceMonth.localeCompare(b.referenceMonth),
+        );
+        return Promise.resolve(ordenado);
+      };
+
+    it('usa o ÚLTIMO mês da série, não o primeiro', async () => {
+      repo.find.mockImplementation(
+        banco([
+          linha('2026-05-01', '5000'),
+          linha('2026-06-01', '10000'),
+          linha('2026-07-01', '11500'),
+        ]),
+      );
+      patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+
+      const ultimo = await service.getLatestMarketGain(userId);
+
+      expect(ultimo!.referenceMonth).toBe('2026-07-01');
+      expect(ultimo!.gain.previousMonth).toBe('2026-06-01');
+      expect(ultimo!.gain.endValue.toFixed(2)).toBe('11500.00');
+    });
+
+    it('DESCONTA O FLUXO: subir com dinheiro novo não é ganho', async () => {
+      repo.find.mockImplementation(
+        banco([linha('2026-06-01', '10000'), linha('2026-07-01', '11500')]),
+      );
+      patrimony.getNetFlowsByMonth.mockResolvedValue(
+        new Map([['2026-07-01', new Decimal('1000')]]),
+      );
+
+      const ultimo = await service.getLatestMarketGain(userId);
+
+      // 11.500 − 10.000 − 1.000 aportados = 500, não 1.500.
+      expect(ultimo!.gain.value!.toFixed(2)).toBe('500.00');
+      expect(ultimo!.gain.netFlow.toFixed(2)).toBe('1000.00');
+    });
+
+    it('pede o fluxo SÓ do mês do ponto, não da série inteira', async () => {
+      repo.find.mockImplementation(
+        banco([linha('2026-01-01', '1000'), linha('2026-07-01', '11500')]),
+      );
+      patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+
+      await service.getLatestMarketGain(userId);
+
+      expect(patrimony.getNetFlowsByMonth).toHaveBeenCalledWith(
+        userId,
+        '2026-07-01',
+        '2026-07-01',
+      );
+    });
+
+    it('a recusa viaja inteira: composição diferente entre os dois meses', async () => {
+      repo.find.mockImplementation(
+        banco([
+          linha('2026-06-01', '10000', { positionsAtCost: 1 }),
+          linha('2026-07-01', '11500'),
+        ]),
+      );
+      patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+
+      const ultimo = await service.getLatestMarketGain(userId);
+
+      expect(ultimo!.gain.value).toBeNull();
+      expect(ultimo!.gain.refusedBecause).toBeTruthy();
+      // A ressalva do provento sai MESMO na recusa.
+      expect(ultimo!.gain.doesNotAnswer).toMatch(/dividendo|JCP/i);
+    });
+
+    it('sem série a mercado devolve null, e isso não é erro', async () => {
+      repo.find.mockResolvedValue([]);
+
+      expect(await service.getLatestMarketGain(userId)).toBeNull();
+    });
+
+    it('mês anterior faltando: recusa nomeando o mês achado', async () => {
+      repo.find.mockImplementation(
+        banco([linha('2026-05-01', '9000'), linha('2026-07-01', '11500')]),
+      );
+      patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+
+      const ultimo = await service.getLatestMarketGain(userId);
+
+      expect(ultimo!.gain.value).toBeNull();
+      expect(ultimo!.gain.refusedBecause).toMatch(/maio de 2026/);
+    });
   });
 });

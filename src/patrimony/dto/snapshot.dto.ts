@@ -458,3 +458,20 @@ export class RemoveSnapshotResult {
   })
   consequence: string;
 }
+
+/**
+ * O ganho do último mês da série a mercado, com o mês a que ele se refere.
+ *
+ * O mês vem JUNTO porque o último ponto pode não ser o mês passado: a série
+ * a mercado é reconstruída sob demanda, e quem não reconstruiu há três meses
+ * tem o último ponto três meses atrás. Uma tela que mostrasse o ganho sem
+ * dizer de quando ele é afirmaria "seu mês rendeu X" sobre um mês que já
+ * passou — e o número estaria certo com a frase errada.
+ */
+export class LatestMarketGain {
+  @ApiProperty({ example: '2026-07-01' })
+  referenceMonth: string;
+
+  @ApiProperty({ type: SnapshotMonthlyGain })
+  gain: SnapshotMonthlyGain;
+}

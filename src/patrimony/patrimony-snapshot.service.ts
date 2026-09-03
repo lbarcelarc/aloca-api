@@ -5,7 +5,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
+import {
+  Between,
+  LessThan,
+  MoreThan,
+  MoreThanOrEqual,
+  Repository,
+} from 'typeorm';
 import Decimal from 'decimal.js';
 import { AssetClass } from '../assets/entities/asset.entity';
 import {
@@ -22,6 +28,7 @@ import {
   PriceHistoryGap,
 } from '../market-data/price-history.service';
 import {
+  LatestMarketGain,
   BackfillResult,
   CaptureSnapshotDto,
   CaptureSnapshotResult,
@@ -335,19 +342,92 @@ export class PatrimonySnapshotService {
     }
   }
 
-  /** O ponto do mês imediatamente anterior, mesmo fora do recorte pedido. */
+  /**
+   * O ganho do ÚLTIMO mês da série a mercado, para a tela Início.
+   *
+   * ⚠️ **Existe para não haver uma segunda fonte de verdade.** O front tem
+   * como pedir a série inteira e pegar o último ponto — e aí a Início
+   * passaria a depender de o consumidor reproduzir a regra de "qual é o
+   * último", enquanto as quatro recusas continuam vivendo aqui. O número da
+   * tela e o número do gráfico têm que sair do MESMO cálculo, e saem: este
+   * método monta o ponto e chama o mesmo `gainBetween` que a série usa.
+   *
+   * Não reusa `findSeries` de propósito: aquele carrega a série inteira, e a
+   * Início precisa de UM ponto. Numa carteira com anos de histórico seriam
+   * dezenas de meses lidos e descartados a cada abertura da tela mais
+   * visitada do app.
+   *
+   * `null` quando não existe série a mercado nenhuma — que é o estado de
+   * quem ainda não reconstruiu o histórico, e não um erro.
+   */
+  async getLatestMarketGain(userId: number): Promise<LatestMarketGain | null> {
+    const rows = await this.snapshots.find({
+      where: { userId, basis: PatrimonyBasis.MARKET },
+      order: { referenceMonth: 'DESC', assetClass: 'ASC' },
+      take: 4,
+    });
+    if (rows.length === 0) return null;
+
+    const referenceMonth = this.toIsoDate(rows[0].referenceMonth);
+    const doMes = rows.filter(
+      (row) => this.toIsoDate(row.referenceMonth) === referenceMonth,
+    );
+    const point = this.toPoint(referenceMonth, PatrimonyBasis.MARKET, doMes);
+
+    const before = await this.pointBefore(userId, referenceMonth);
+    const flows = await this.patrimony.getNetFlowsByMonth(
+      userId,
+      referenceMonth,
+      referenceMonth,
+    );
+
+    return {
+      referenceMonth,
+      gain: this.gainBetween(
+        before,
+        point,
+        flows.get(referenceMonth) ?? new Decimal(0),
+      ),
+    };
+  }
+
+  /**
+   * O ponto ANTERIOR mais recente, mesmo fora do recorte pedido.
+   *
+   * ⚠️ **Procura o último mês ANTES deste, e não o mês exatamente
+   * anterior** — a diferença é o que torna a recusa honesta. Buscando só o
+   * mês exato, `null` significava duas coisas incompatíveis: não existe
+   * ponto nenhum antes deste (e aí "primeiro mês da série" é verdade), ou
+   * existe com um buraco no meio (e aí é mentira). Com a série tendo maio e
+   * pulando junho, um recorte a partir de julho respondia "este é o primeiro
+   * mês da série a mercado" com maio no banco.
+   *
+   * Devolvendo o mais recente anterior, `null` volta a significar uma coisa
+   * só, e a checagem de adjacência que já existia em `gainBetween` passa a
+   * pegar o buraco e a NOMEAR o mês encontrado — que é o que diz à pessoa o
+   * que reconstruir.
+   */
   private async pointBefore(
     userId: number,
     month: string,
   ): Promise<PatrimonySnapshotPoint | null> {
-    const referenceMonth = previousMonthTo(month);
     const rows = await this.snapshots.find({
-      where: { userId, basis: PatrimonyBasis.MARKET, referenceMonth },
-      order: { assetClass: 'ASC' },
+      where: {
+        userId,
+        basis: PatrimonyBasis.MARKET,
+        referenceMonth: LessThan(firstDayOf(month)),
+      },
+      order: { referenceMonth: 'DESC', assetClass: 'ASC' },
     });
-    return rows.length === 0
-      ? null
-      : this.toPoint(referenceMonth, PatrimonyBasis.MARKET, rows);
+    if (rows.length === 0) return null;
+
+    // O `find` traz todos os meses anteriores; o ponto é montado só com as
+    // linhas do mais recente deles.
+    const referenceMonth = this.toIsoDate(rows[0].referenceMonth);
+    const doMes = rows.filter(
+      (row) => this.toIsoDate(row.referenceMonth) === referenceMonth,
+    );
+    return this.toPoint(referenceMonth, PatrimonyBasis.MARKET, doMes);
   }
 
   /**

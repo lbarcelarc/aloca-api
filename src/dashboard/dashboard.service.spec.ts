@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { DashboardService } from './dashboard.service';
 import { PatrimonyService } from '../patrimony/patrimony.service';
+import { PatrimonySnapshotService } from '../patrimony/patrimony-snapshot.service';
 import { TaxReportService } from '../tax/tax-report.service';
 import { AssetClass } from '../assets/entities/asset.entity';
 
@@ -13,6 +14,7 @@ describe('DashboardService', () => {
     getCompositionByClass: jest.Mock;
     getFixedIncomeValuation: jest.Mock;
   };
+  let snapshotService: { getLatestMarketGain: jest.Mock };
   let taxReportService: { getMonthlyReport: jest.Mock };
 
   const userId = 1047;
@@ -61,6 +63,9 @@ describe('DashboardService', () => {
         coverageWarning: null,
       }),
     };
+    snapshotService = {
+      getLatestMarketGain: jest.fn().mockResolvedValue(null),
+    };
     taxReportService = {
       getMonthlyReport: jest.fn().mockResolvedValue(monthlyReport),
     };
@@ -69,6 +74,7 @@ describe('DashboardService', () => {
       providers: [
         DashboardService,
         { provide: PatrimonyService, useValue: patrimonyService },
+        { provide: PatrimonySnapshotService, useValue: snapshotService },
         { provide: TaxReportService, useValue: taxReportService },
       ],
     }).compile();
@@ -172,6 +178,7 @@ describe('DashboardService', () => {
       'compositionByClass',
       'fixedIncomeCoverageWarning',
       'generatedAt',
+      'monthlyGain',
       'patrimonyBasis',
       'patrimonyComposition',
       'taxLastMonth',
@@ -207,6 +214,99 @@ describe('DashboardService', () => {
 
       expect(summary.totalPatrimony).toBe('10000.00');
       expect(summary.fixedIncomeCoverageWarning).toContain('21/08/2026');
+    });
+  });
+
+  /**
+   * O GANHO DO MÊS NA INÍCIO.
+   *
+   * Ele não é calculado aqui, e é essa a garantia: o `DashboardModule` só
+   * compõe resultados prontos. Derivá-lo do último ponto da série criaria uma
+   * segunda fonte de verdade para o mesmo número que o gráfico mostra — e as
+   * quatro recusas continuariam vivendo só do outro lado.
+   */
+  describe('ganho do mês', () => {
+    const ganho = (over: Record<string, unknown> = {}) => ({
+      referenceMonth: '2026-07-01',
+      gain: {
+        previousMonth: '2026-06-01',
+        startValue: new Decimal('10000.00'),
+        endValue: new Decimal('11500.00'),
+        netFlow: new Decimal('1000.00'),
+        value: new Decimal('500.00'),
+        refusedBecause: null,
+        doesNotAnswer: 'O ganho não inclui dividendos e JCP.',
+        ...over,
+      },
+    });
+
+    it('repassa o ganho COMO VEIO, sem recalcular nada', async () => {
+      snapshotService.getLatestMarketGain.mockResolvedValue(ganho());
+
+      const result = await service.getSummary(userId);
+
+      expect(result.monthlyGain!.referenceMonth).toBe('2026-07-01');
+      expect(result.monthlyGain!.gain.value!.toFixed(2)).toBe('500.00');
+      // O total do patrimônio é outro número, de outra fonte: o ganho não
+      // pode ser derivado dele.
+      expect(snapshotService.getLatestMarketGain).toHaveBeenCalledWith(userId);
+    });
+
+    it('a RECUSA viaja inteira, com o bloco presente e o valor nulo', async () => {
+      // Bloco ausente e bloco com valor nulo são estados diferentes: o
+      // primeiro é "não há série a mercado", o segundo é "há, e a comparação
+      // não é honesta" — e só o segundo tem uma frase a mostrar.
+      snapshotService.getLatestMarketGain.mockResolvedValue(
+        ganho({
+          value: null,
+          refusedBecause: 'A composição mudou entre os pontos.',
+        }),
+      );
+
+      const result = await service.getSummary(userId);
+
+      expect(result.monthlyGain).not.toBeNull();
+      expect(result.monthlyGain!.gain.value).toBeNull();
+      expect(result.monthlyGain!.gain.refusedBecause).toMatch(/composição/);
+    });
+
+    it('a ressalva do provento sai mesmo quando HÁ ganho', async () => {
+      snapshotService.getLatestMarketGain.mockResolvedValue(ganho());
+
+      const result = await service.getSummary(userId);
+
+      expect(result.monthlyGain!.gain.doesNotAnswer).toMatch(/dividendos/);
+    });
+
+    it('sem série a mercado o campo é null, e isso não é erro', async () => {
+      const result = await service.getSummary(userId);
+      expect(result.monthlyGain).toBeNull();
+    });
+
+    /**
+     * A MESMA POLÍTICA do resumo fiscal: o ganho é UM bloco, e derrubar a
+     * primeira tela do app porque ele falhou seria trocar um defeito pequeno
+     * por um grande.
+     */
+    it('falha no ganho NÃO derruba o dashboard', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      snapshotService.getLatestMarketGain.mockRejectedValue(new Error('boom'));
+
+      const result = await service.getSummary(userId);
+
+      expect(result.monthlyGain).toBeNull();
+      expect(result.totalPatrimony).toBe('10000.00');
+      expect(result.compositionByClass).toHaveLength(2);
+    });
+
+    it('NÃO devolve porcentagem: rentabilidade é outra conta', async () => {
+      // A razão entre início e fim tem os mesmos vazamentos do ganho,
+      // escondidos atrás de um número que parece exato.
+      snapshotService.getLatestMarketGain.mockResolvedValue(ganho());
+
+      const result = await service.getSummary(userId);
+
+      expect(JSON.stringify(result.monthlyGain)).not.toMatch(/percent|Percent/);
     });
   });
 });

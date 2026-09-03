@@ -46,7 +46,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-851 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+865 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -61,11 +61,11 @@ usuário, que trouxe 5; 703 antes da suspeita de evento corporativo, que trouxe 
 764 antes da procedência do preço no ponto da série, que trouxe 1; e 823 antes da
 decomposição do gasto por categoria, que trouxe 13 — o registro anterior dizia 805 e
 estava 18 atrasado, conferido em 02/09/2026; e 836 antes do limite do cartão, que trouxe
-15),
+15; e 851 antes do ganho do mês na Início, que trouxe 14),
 **mais 17 testes de
 constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-851 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
+865 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — o 83º apareceu com a composição do ponto da série; este registro dizia
 722/82 e estava 19 testes atrasado, medido em 29/08/2026 antes de qualquer mudança nova). Ver "Testes de constraint" logo abaixo.
 
@@ -1563,6 +1563,71 @@ Carteira: PETR4 comprada em 05/2026 (100 @ 30,00 + 9,90), reforço em 07/2026 (5
 troca de base derruba 3; tirar a de adjacência derruba 1; tirar o vazamento do provento da
 frase derruba 1; somar as taxas na venda em vez de subtrair derruba 1; e fazer resgate sem
 valor gravado virar zero subtraído derruba 1.
+
+## O ganho do mês na tela Início (02/09/2026)
+
+`GET /dashboard/summary` ganhou `monthlyGain`. **Sem migration** — é leitura derivada, e
+`migration:generate` contra o banco medido segue propondo só o desvio conhecido da FK de
+`operationId`.
+
+**O número NÃO é calculado no dashboard**, e é essa a garantia: `DashboardModule` só compõe
+resultados prontos, e `PatrimonySnapshotService.getLatestMarketGain` chama o MESMO
+`gainBetween` que a série usa. O front tinha como pedir a série inteira e pegar o último
+ponto — e aí a Início passaria a reproduzir a regra de "qual é o último" enquanto as quatro
+recusas continuariam vivendo só do outro lado. Medido por HTTP: o `monthlyGain` do dashboard
+(240,00 em 08/2026) é dígito a dígito o do último ponto da série.
+
+**Não reusa `findSeries`**, que carrega a série inteira: a Início precisa de UM ponto, e
+numa carteira com anos de histórico seriam dezenas de meses lidos e descartados a cada
+abertura da tela mais visitada.
+
+**O mês vai JUNTO do ganho** (`LatestMarketGain.referenceMonth`). A série a mercado é
+reconstruída sob demanda, então o último ponto pode não ser o mês passado — quem não
+reconstruiu há três meses tem o último ponto três meses atrás. Sem o mês, a tela afirmaria
+"seu mês rendeu X" sobre um mês que já passou: número certo, frase errada.
+
+**`gain.value` nulo COM o bloco presente não é ausência de dado, é RECUSA**, e
+`refusedBecause` traz a frase pronta. Bloco ausente (`monthlyGain: null`) é outra coisa: não
+existe série a mercado nenhuma — estado de quem ainda não reconstruiu, e não erro. Medido as
+duas: sem série, `null`; com um papel sem cotação entrando em agosto, o dashboard passou a
+responder *"A composição mudou entre julho de 2026 e agosto de 2026: o mês anterior foi
+apurado como MARKET e este como MISTA."*
+
+**`doesNotAnswer` sai sempre, inclusive quando HÁ ganho** — o vazamento do provento é o mais
+caro deste cálculo e o único que a carteira brasileira média sofre todo mês.
+
+**SEM porcentagem, de propósito.** A razão entre início e fim é rentabilidade: cálculo
+financeiro, com os mesmos vazamentos escondidos atrás de um número que parece exato. Há
+teste pelo negativo que falha se um campo com `percent` no nome aparecer no payload.
+
+**Falha no ganho vira `null` + warn, nunca exceção**, na mesma política de `getTaxLastMonth`
+e do `fixedIncomeCoverageWarning`: o ganho é um bloco, e derrubar a primeira tela do app
+porque a decomposição falhou trocaria um defeito pequeno por um grande.
+
+### ⚠️ "Primeiro mês da série" podia ser mentira — corrigido no caminho
+
+`pointBefore` procurava o mês EXATAMENTE anterior, e `null` significava duas coisas
+incompatíveis: não existe ponto nenhum antes deste (a frase está certa), ou existe com um
+buraco no meio (a frase está errada). Com a série tendo maio e pulando junho, um recorte a
+partir de julho respondia *"este é o primeiro mês da série a mercado"* com maio no banco. A
+recusa continuava sendo a certa; a RAZÃO estava errada — e razão errada manda reconstruir a
+coisa errada.
+
+Agora ele devolve o ponto anterior MAIS RECENTE, então `null` volta a significar uma coisa
+só e a checagem de adjacência que já existia passa a NOMEAR o mês encontrado.
+
+**O teste que expôs isso quase mediu o próprio mock**: `findSeries` e `pointBefore` chamam o
+MESMO `find`, e o que os separa é o operador do `where` (`Between` contra `LessThan`). Um
+fake que devolve as mesmas linhas para os dois faz o ponto anterior "achar" o próprio mês
+consultado. É a sexta aparição da família de teste vazio que este arquivo cataloga, e a
+saída foi a mesma: o fake honra o operador.
+
+### Os dois testes que faltavam, e como se soube que faltavam
+
+`getLatestMarketGain` nasceu sem teste próprio — o dashboard o MOCKA, então nenhum teste
+daquele arquivo exercita a conta. **Descoberto por mutação**: trocar `DESC` por `ASC` na
+busca do último mês e zerar o fluxo passavam os dois sem derrubar nada. Com os testes
+escritos, as sete mutações da rodada derrubam de 1 a 4 testes cada.
 
 ## CDI indexado — market-data, bloco A (26/08/2026)
 
