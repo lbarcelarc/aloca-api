@@ -1239,8 +1239,12 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
    */
   describe('getLatestMarketGain', () => {
     /** `find` que separa a busca do último mês da busca do ponto anterior. */
-    const banco = (linhas: ReturnType<typeof linha>[]) =>
-      ({ where, order }: {
+    const banco =
+      (linhas: ReturnType<typeof linha>[]) =>
+      ({
+        where,
+        order,
+      }: {
         where: { referenceMonth?: { type?: string; value?: unknown } };
         order?: { referenceMonth?: string };
       }) => {
