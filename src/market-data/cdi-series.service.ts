@@ -193,15 +193,39 @@ export class CdiSeriesService {
       return null;
     }
 
-    await this.coverage.save(
-      this.coverage.create({
+    // `upsert`, e NUNCA `save(create(...))` — a mesma razão do
+    // `syncAssessments` do fiscal, e a mesma forma de defeito.
+    //
+    // O `findOne` lá em cima e a gravação aqui embaixo não são atômicos.
+    // Duas leituras simultâneas com a tabela FRIA (dashboard e renda fixa
+    // ao mesmo tempo, num banco recém-criado) não acham a linha, ambas
+    // decidem inserir, e a segunda bate na PK: o Postgres recusa com
+    // `23505` e o `UniqueViolationFilter` global traduz para 409 — numa
+    // rota de LEITURA. Com `ON CONFLICT`, a decisão de inserir ou
+    // atualizar é do BANCO, dentro da mesma instrução, e não há janela.
+    //
+    // Só aparece com a tabela fria, que é o estado de todo banco novo e de
+    // nenhum ambiente já usado — foi assim que o `GET /tax/report/annual`
+    // respondia 409 na primeira chamada.
+    //
+    // RESSALVA de concorrência que fica, e ela é segura por direção: dois
+    // processos que buscaram janelas diferentes gravam cada um a SUA
+    // união, então o último a escrever pode registrar uma janela mais
+    // ESTREITA do que o total de linhas já presentes em `index_rates`. O
+    // efeito é uma busca a mais na próxima leitura, que reconstrói a
+    // janela — nunca uma janela mais LARGA do que o que foi baixado, que
+    // seria declarar cobertura inexistente. Estreitar se conserta sozinho;
+    // alargar mentiria no `SeriesCoverage`.
+    await this.coverage.upsert(
+      {
         indexType: MarketIndexType.CDI,
         coveredFrom: existing
           ? minDate(fetchFrom, existing.coveredFrom)
           : fetchFrom,
         coveredThrough,
         fetchedAt: new Date(),
-      }),
+      },
+      ['indexType'],
     );
 
     return coveredThrough;

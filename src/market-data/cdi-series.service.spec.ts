@@ -66,11 +66,30 @@ function fakeCoverageRepo(seed?: Partial<IndexRateCoverage>) {
       return row;
     },
     findOne: jest.fn(() => Promise.resolve(row)),
-    create: jest.fn((value: IndexRateCoverage) => value),
-    save: jest.fn((value: IndexRateCoverage) => {
-      row = value;
-      return Promise.resolve(value);
-    }),
+
+    /**
+     * SEM `create`/`save`: o service grava a cobertura por `upsert`, e um
+     * fake que ainda oferecesse os dois deixaria uma volta silenciosa ao
+     * `save(create(...))` — o ler-depois-gravar que produz 409 com a
+     * tabela fria — passar em todos os testes. Faltando, a volta estoura.
+     *
+     * O alvo do conflito é CONFERIDO, não aceito: um fake que trocasse a
+     * linha qualquer que fosse a chave passaria igual com a chave errada,
+     * que é a família de teste vazio que este projeto já catalogou cinco
+     * vezes. `indexType` é a PK da tabela.
+     */
+    upsert: jest.fn(
+      (value: IndexRateCoverage, conflictPaths: string[]): Promise<unknown> => {
+        if (conflictPaths.length !== 1 || conflictPaths[0] !== 'indexType') {
+          throw new Error(
+            `upsert de cobertura precisa entrar em conflito pela PK ` +
+              `('indexType'), e veio [${conflictPaths.join(', ')}]`,
+          );
+        }
+        row = { ...value };
+        return Promise.resolve({ identifiers: [], generatedMaps: [], raw: [] });
+      },
+    ),
   };
 }
 
