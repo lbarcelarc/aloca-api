@@ -358,8 +358,9 @@ contra valores inventados que não estão mais lá.
     refresh tokens são revogados, e um par novo é emitido **depois** da revogação e
     devolvido na resposta: as outras sessões caem, quem trocou não é deslogado. Emitir
     antes faria o par novo nascer revogado junto.
-- **6h — Exclusão de conta (`DELETE /users/me`): SÓ ANÁLISE, nada implementado.** Dois
-  achados que precisam de decisão antes de qualquer código:
+- **6h — Exclusão de conta (`DELETE /users/me`): CONCLUÍDA em 04/09/2026.** A seção
+  "Exclusão de conta" mais abaixo tem o desenho; abaixo ficam os dois achados da análise
+  que o motivaram, porque eles explicam por que a rota é como é:
   1. **`JwtStrategy.validate` não toca no banco.** Soft delete, portanto, não desloga
      ninguém: um usuário "excluído" segue com acesso total até o token expirar, e
      nenhum repositório filtra `deletedAt` do usuário. Qualquer opção baseada em marcar
@@ -371,9 +372,12 @@ contra valores inventados que não estão mais lá.
      `Custodian` antes da `Operation` que o referencia e derrubar o delete inteiro.
      **Testar contra o banco antes de assumir que é uma linha de código.**
 
-  Recomendação registrada: hard delete imediato, exigindo a senha atual, em transação.
-  Soft delete + purga foi descartado porque a purga dependeria de CRON externo que não
-  existe — viraria "nunca apagado" com aparência de apagado.
+  Recomendação registrada, e **implementada exatamente assim**: hard delete imediato,
+  exigindo a senha atual, em transação. Soft delete + purga foi descartado porque a purga
+  dependeria de CRON externo que não existe — viraria "nunca apagado" com aparência de
+  apagado. O achado (1) deixou de ser bloqueio pelo mesmo motivo: com hard delete não há
+  linha marcada para o `JwtStrategy` deixar de checar — a linha some, e a ressalva do
+  token que sobrevive até expirar viaja no `doesNotAnswer` do recibo.
 - **6i — Categorias semeadas e arquivamento: CONCLUÍDA.** Usuário novo caía numa tela de
   categorias vazia e tinha que inventar a própria taxonomia antes de lançar a primeira
   despesa.
@@ -1825,6 +1829,93 @@ preço médio são calculados POR ativo e POR corretora.
   `custodians` nem em `assets` (as duas tabelas estão com zero linhas). Se
   aparecer, o conserto é reviver a linha que tem operações e apagar a duplicata
   vazia — não migration.
+
+## Exclusão de conta — `DELETE /users/me` (04/09/2026)
+
+**SEM MIGRATION, e isso foi CONFERIDO, não deduzido**: `migration:generate` contra o
+banco propõe só o desvio já conhecido (`fk_transactions_operation`). Hard delete não
+precisa de coluna nenhuma, e as FKs que existem já bastam.
+
+### A ordem é explícita porque o cascade é uma APOSTA
+
+`DELETE FROM users` sozinho tende a falhar. Das 24 FKs do schema, as 12 que apontam para
+`users` são CASCADE — mas **quatro são RESTRICT entre tabelas IRMÃS**:
+`operations.assetId`, `operations.custodianId`, `budgets.categoryId` e
+`fixed_income_applications.custodianId`. O Postgres apagaria `assets` e `operations` no
+mesmo comando, **a ordem entre os ramos de um cascade não é especificada**, e RESTRICT é
+checado IMEDIATAMENTE, não no fim do statement. Se `assets` cair primeiro, o delete
+inteiro morre.
+
+Não é "falha às vezes": é depender da ordem interna do planejador, que pode mudar de
+versão sem nada no nosso código mudar. `DELETION_ORDER` (`users/account-deletion.ts`)
+tira a aposta, com a razão de cada posição escrita ao lado. `SET CONSTRAINTS ALL
+DEFERRED` não serviria — RESTRICT não é adiável.
+
+`delete` por critério aqui é exceção DECLARADA à convenção da escrita pela entity, como
+o `upsert` do CDI: não há hook a disparar quando as linhas vão embora com o dono, e
+carregar dezenas de milhares de linhas para removê-las uma a uma seria a versão cara do
+mesmo resultado. É também o que garante que **linha soft-deletada saia** — DELETE de
+verdade não enxerga `deletedAt`, e uma soft-deletada que ficasse seguraria a FK e
+derrubaria o delete do usuário.
+
+### As 17 categorias semeadas: a guarda avulsa NÃO foi afrouxada
+
+`CategoriesService.remove` recusa com 409 em três casos, `isDefault` entre eles. Ao
+apagar a conta inteira elas vão junto — e a saída **não é um parâmetro `force`**.
+
+A exclusão de conta **não passa pelo `remove` de service nenhum**. A guarda existe para
+impedir que um cadastro referenciado suma **enquanto a conta continua existindo**,
+deixando histórico órfão numa conta viva. Aqui não sobra conta, nem histórico, nem tela
+onde o órfão apareceria: o predicado da guarda não é satisfeito — ele **deixa de ter
+sujeito**.
+
+**Um `force: true` no `remove` é que seria o afrouxamento**, e por isso foi recusado:
+nasceria como forma permanente de burlar a guarda a partir de qualquer lugar, e a
+proteção passaria a valer só enquanto ninguém o passasse. A mesma lógica vale para as
+guardas de conta, corretora e ativo, que também não são consultadas aqui.
+
+### Duas provas, porque cobrem falhas DIFERENTES
+
+- **`currentPassword` prova IDENTIDADE.** Mesma razão da troca de senha: sem ela, um
+  access token vazado viraria destruição permanente — e aqui não há nem o consolo de
+  trocar a senha de volta.
+- **`confirmation` prova INTENÇÃO**, e é o e-mail da conta DIGITADO, conferido contra a
+  linha do banco. Um booleano `confirmado: true` seria a versão fraca: um front mal
+  ligado o manda sem nenhuma tela de confirmação ter aparecido, e o servidor não distingue
+  isso de um usuário decidido. Ninguém digita o próprio endereço por engano.
+
+O corpo vai no DELETE (e não em query string) porque senha em URL cai em log de acesso.
+
+### O recibo é o ÚNICO registro que sobra
+
+Responde **200 com corpo, não 204**. O 204 é o default de um DELETE, e aqui seria a
+resposta errada: sem lixeira e sem desfazer, o que a resposta não disser ninguém consegue
+perguntar depois — o usuário e as linhas já não existem. O corpo traz `deletedAt`, o
+`user` ecoado (id, e-mail, nome), `deleted` com a contagem **por tabela** vinda do
+`affected` de cada DELETE, `totalRows`, e o par `answers`/`doesNotAnswer`.
+
+**O `doesNotAnswer` declara o que a exclusão NÃO faz**: o token de acesso já emitido
+continua valendo até expirar, porque a validação do JWT não consulta o banco. Não é falha
+— os ids são sequenciais e nunca reaproveitados, então o token órfão não passa a valer
+para ninguém e só encontra 404. Mas sem a frase, o app parecendo "logado" por alguns
+minutos leria como exclusão que não funcionou.
+
+### O meta-teste que lê o DISCO, e o teste vazio que ele substituiu
+
+A primeira versão do teste de completude comparava `DELETION_ORDER` **com ela mesma** —
+passaria com qualquer tabela faltando. Foi pego por mutação: tirar `budgets` da lista
+derrubava 1 teste em vez de 2. É a sétima aparição da família de teste vazio que este
+arquivo cataloga.
+
+A substituição lê os `*.entity.ts` do disco, junta as que declaram `userId` e exige que
+`DELETION_ORDER` seja exatamente esse conjunto — no padrão do meta-teste que lê os
+controllers na suíte de isolamento. **Entity nova com `userId` que não entre na ordem
+deixa linha órfã segurando a FK, e o delete estoura em PRODUÇÃO, na operação que não tem
+desfazer.** Agora estoura antes.
+
+Verificado por mutação em 04/09/2026: pôr `operations` depois de `assets` derruba 1
+teste, tirar `budgets` da lista derruba 2, dispensar a confirmação de e-mail derruba 2, e
+apagar o usuário antes das filhas derruba 1.
 
 ## Cartão de crédito por fatura — Bloco 4a (24/08/2026)
 

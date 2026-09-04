@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import {
   BadRequestException,
@@ -35,6 +36,7 @@ describe('UsersService.updateProfile', () => {
       providers: [
         UsersService,
         { provide: getRepositoryToken(User), useValue: usersRepo },
+        { provide: DataSource, useValue: { transaction: jest.fn() } },
       ],
     }).compile();
 
