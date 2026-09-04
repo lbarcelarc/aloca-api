@@ -1917,6 +1917,44 @@ Verificado por mutação em 04/09/2026: pôr `operations` depois de `assets` der
 teste, tirar `budgets` da lista derruba 2, dispensar a confirmação de e-mail derruba 2, e
 apagar o usuário antes das filhas derruba 1.
 
+### ⚠️ A ROTA NASCEU SEM USO REAL, e quem for mexer nela precisa saber disso
+
+**A cobertura é de TESTE, não de produção.** Os 14 testes rodam contra mock de
+repositório e provam o CONTRATO — a ordem relativa das tabelas, as duas provas, o formato
+do recibo. **Nenhuma linha jamais saiu do Postgres por esta rota.** Em particular, o que
+os testes NÃO podem provar é justamente o que motivou a ordem explícita: que o Postgres
+aceita o delete sem estourar num RESTRICT. Mock aceita qualquer ordem.
+
+**Por que nasceu assim, e por que isso foi a escolha certa.** Havia seis usuários
+descartáveis (`@aloca.test`, ids 8–13) sobrando das validações visuais do `aloca-web`, e
+eles seriam o primeiro uso. Só que a rota é **self-service e protegida por senha por
+desenho**: `DELETE /users/me` apaga a conta de QUEM CHAMA, e exige a senha dela. Nenhuma
+credencial daqueles usuários foi registrada em lugar nenhum dos dois repositórios — o
+`aloca-web/CLAUDE.md` documenta os usuários e nunca a senha.
+
+A saída disponível era reescrever o hash de senha deles direto no banco de produção para
+poder logar. **Foi RECUSADA pelo dono, e a razão é boa o bastante para ficar escrita:**
+um primeiro uso forjado com credencial reescrita prova menos que nenhum. Ele exercitaria
+um caminho que nunca vai acontecer de verdade (ninguém apaga a própria conta depois de
+alguém reescrever a senha dela) e daria a sensação de rota validada em produção sem que
+ela tivesse sido.
+
+Os seis foram apagados **por SQL**, seguindo a MESMA ordem de `DELETION_ORDER` — o mesmo
+caminho, executado à mão. Isso confirma a ordem contra o Postgres real, que é a parte que
+o mock não alcança, mas **não** exercita a rota: nem as duas provas, nem a transação do
+service, nem o recibo.
+
+**O primeiro uso real acontece sozinho no próximo usuário descartável**, cuja senha quem
+o criar conhece. Até lá, tratar esta rota como não exercitada em produção: é a operação
+mais destrutiva da API e a única sem uma medição por HTTP contra Postgres, que é o padrão
+de validação de todo o resto deste arquivo.
+
+Estado dos usuários em 04/09/2026, depois da limpeza: ficam os três de e-mail real —
+`lbarcelarc@gmail.com` (o dono), e `lucadevictor@gmail.com` e
+`arthurgodoybezerra@gmail.com`, os dois pendentes de verificação antes de qualquer
+decisão. **Nenhum deles é descartável, e nenhum deve ser apagado sem confirmação
+explícita.**
+
 ## Cartão de crédito por fatura — Bloco 4a (24/08/2026)
 
 Antecipado do Bloco 4. Compra no cartão não é dinheiro saindo da conta hoje: é
