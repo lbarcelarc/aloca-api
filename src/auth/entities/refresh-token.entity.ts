@@ -11,6 +11,10 @@ import { User } from '../../users/entities/user.entity';
 
 @Entity('refresh_tokens')
 @Index('ix_refresh_tokens_user', ['userId'])
+@Index('ix_refresh_tokens_expires_at', ['expiresAt'])
+@Index('ix_refresh_tokens_revoked_at', ['revokedAt'], {
+  where: '"revokedAt" IS NOT NULL',
+})
 export class RefreshToken {
   @PrimaryGeneratedColumn()
   id: number;
