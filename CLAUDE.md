@@ -220,13 +220,16 @@ saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema: **26 migrations no repositório**, a última sendo
+Schema: **27 migrations no repositório**, a última sendo
+`Phase13CreditCardLimit1787380000000` (limite do cartão, 02/09/2026) e as anteriores
 `Phase12SnapshotPriceSource1787370000000` (procedência do preço no ponto da série,
-29/08/2026) e as anteriores `Phase11SnapshotComposition1787360000000`,
+29/08/2026), `Phase11SnapshotComposition1787360000000`,
 `Phase10AssetQuotes1787350000000`, `Phase9IntegerIds1787340000000` e
 `Phase8bCdiIndexedRates1787330000000` (CDI indexado, 26/08/2026), com
 `Phase8aCreditCards1787320000000` (Bloco 4a) antes delas. (Este registro dizia 22 e parou
-no CDI indexado; conferido em 29/08/2026 que são 26 arquivos.) **Quantas dessas o Neon já tem é para
+no CDI indexado; corrigido para 26 em 29/08/2026 e para **27 em 04/09/2026** — a
+`Phase13CreditCardLimit` tinha ficado de fora da contagem, embora o bloco que a criou
+esteja documentado mais abaixo. Contar com `ls`, não de cabeça.) **Quantas dessas o Neon já tem é para
 CONFERIR, não para assumir** — este registro dizia 20 aplicadas com a última sendo a do
 Bloco 3e, e as duas seguintes foram validadas contra Postgres em container, não contra
 produção. O sentido da janela é o seguro (código à frente do schema) e o `start:render`
@@ -1728,6 +1731,40 @@ BCB: 269 dias úteis de 08/2025 a 08/2026, fator de 1,15725792 a 100% do CDI e 1
 a 115%, com o último dia publicado sendo a VÉSPERA — que é exatamente o estado que a
 cobertura existe para declarar.
 
+### ⚠️ A cobertura gravava por ler-depois-gravar — corrigido em 04/09/2026
+
+`ensureWindow` gravava a linha de cobertura com `save(create(...))`, **enquanto as taxas
+logo ao lado já iam por `upsert`**. É a MESMA forma do defeito que fazia
+`GET /tax/report/annual` responder 409 na primeira chamada, e pela mesma razão: o
+`findOne` do começo do método e a gravação do fim não são atômicos.
+
+Com `index_rate_coverage` FRIA — o estado de todo banco novo e de nenhum ambiente já
+usado — duas leituras simultâneas (o dashboard e a renda fixa abrindo juntos) não acham a
+linha, ambas decidem inserir, e a segunda bate na PK. O Postgres recusa com `23505`, o
+`UniqueViolationFilter` global traduz para **409 numa rota de LEITURA**, e da terceira
+chamada em diante o defeito some porque a linha passou a existir — que é o que o faz
+parecer intermitente. Latente desde que o filtro de unique existe (6g); antes dele teria
+sido um 500.
+
+A correção é a que o vizinho já usava: `upsert` com conflito em `indexType`, que é a PK.
+A decisão de inserir ou atualizar passa a ser do BANCO, dentro da mesma instrução.
+
+**A ressalva de concorrência que FICA, e ela é segura por direção:** dois processos que
+buscaram janelas diferentes gravam cada um a sua união, então o último a escrever pode
+registrar uma janela mais ESTREITA do que o total de linhas já presentes em
+`index_rates`. O efeito é uma busca a mais na leitura seguinte, que reconstrói a janela.
+O que nunca acontece é o contrário — janela mais LARGA do que o que foi baixado —, que
+seria declarar cobertura inexistente e mentir no `SeriesCoverage`. Estreitar se conserta
+sozinho; alargar não.
+
+**O fake do spec perdeu `create` e `save` de propósito.** Mantê-los deixaria uma volta
+silenciosa ao `save(create(...))` passar em todos os testes; faltando, a volta estoura. E
+ele **CONFERE o alvo do conflito** em vez de aceitá-lo: um fake que trocasse a linha
+qualquer que fosse a chave passaria igual com a chave errada — a família de teste vazio
+que este arquivo já catalogou seis vezes. Verificado por mutação em 04/09/2026: voltar
+para `save(create(...))` derruba 3 testes, e trocar a chave de conflito derruba os mesmos
+3.
+
 ## Exclusão de cadastro com vínculo — 24/08/2026
 
 Achado ao preparar a carga do histórico real. `DELETE /custodians/:id` e
@@ -2533,6 +2570,17 @@ lista as 20 migrations aplicadas a partir do build.
 - **Swagger fica FECHADO por default em produção**, e só abre com
   `SWAGGER_ENABLED=true` — expor a superfície da API tem que ser ato deliberado, não
   omissão. Fora de produção o default é aberto.
+- **`connectionTimeoutMillis: 10_000` no pool** (04/09/2026). O default do
+  `node-postgres` é **0, que significa esperar PARA SEMPRE**: um Neon lento, hibernado ou
+  inalcançável não devolvia erro nenhum — a requisição ficava pendurada, o cliente sem
+  resposta e sem causa, e a conexão ocupando um slot do pool (que tem 10 por default)
+  enquanto isso. Falhar em 10s com a causa é melhor que não falhar nunca.
+  **10s, e não menos, porque o Neon HIBERNA no plano gratuito**: a primeira conexão depois
+  da ociosidade acorda o compute, e um teto curto transformaria o despertar normal em
+  erro. O número precisa caber o cold start do banco sem caber o banco fora do ar.
+  Fica em `typeorm.config.ts` (a aplicação); o `data-source.ts` do CLI de migration
+  seguiu sem teto de propósito — lá o pendurado acontece no `start:render`, onde o
+  sintoma é o serviço não subir, que já é visível.
 
 ### Quando o build falha com `npm error code EUSAGE`
 
@@ -2606,9 +2654,165 @@ Não é para reabrir sem decisão: expor a superfície da API é ato deliberado,
 default fechado existe para que continue sendo.
 
 Estado do schema em produção (Neon), a CONFERIR com `migration:show` antes de assumir:
-22 migrations no repositório; a última confirmada como aplicada aqui era
-`Phase7ePatrimonySnapshots1787310000000` (Bloco 3e). Conferir com
+**27** migrations no repositório (conferido com `ls` em 04/09/2026); a última confirmada
+como aplicada aqui era `Phase7ePatrimonySnapshots1787310000000` (Bloco 3e). Conferir com
 `npm run typeorm -- migration:show` antes de assumir.
+
+## Migrar para a Vercel — desenho feito, decisão de NÃO migrar (04/09/2026)
+
+**Nada foi implementado, e não há `vercel.json` nem `api/` no repositório.** Este bloco é
+o desenho, com o custo levantado, para quando a pressão que o motivou voltar. Ler como
+"o que aconteceria", não como "o que a API faz".
+
+**A motivação era a COTA, não a performance:** o Render dá 750 horas de instância por
+workspace por mês, e um mês tem 720 a 744. Manter o serviço acordado 24h consome
+praticamente tudo, sem folga para um segundo serviço grátis.
+
+**A decisão foi ficar no Render com PING EM JANELA** — o gatilho externo já previsto na
+arquitetura (cron-job.org) batendo em `/health`, que já é o alvo certo por ser sem auth e
+sem banco. As contas, para um mês de 31 dias:
+
+| Janela | Horas/mês | Folga sobre 750 |
+| --- | --- | --- |
+| 24 h | 744 | 6 h |
+| 07:00–00:00 (17 h) | 527 | 223 h |
+| 08:00–23:00 (15 h) | 465 | 285 h |
+
+Custo: **um cold start por abertura de janela — ~50 s, uma vez por dia, de manhã.** Dentro
+da janela o comportamento é idêntico ao de hoje, e o `aloca-web` já tolera cold start com
+estado de carregamento. Ressalva que vale fazer antes de comemorar: 223 h **não** compram
+um segundo serviço sempre acordado (esse quer 744 h) — compram um segundo serviço em
+janela. Se o que se quiser for 24/7 de duas coisas, a janela não resolve e migrar uma
+delas é inevitável.
+
+### Os três achados que valem por si, independentemente de migrar ou não
+
+- **A janela do build serve o deployment ANTIGO.** Rodar a migration no `buildCommand` da
+  Vercel parece o substituto natural do `start:render`, e é a pior opção: durante o build
+  e até a promoção, o deployment anterior continua atendendo. Isso produz **schema à
+  frente do código** — a direção exata que quebrou `POST /transactions` em produção em
+  20/08 — e alarga a janela de ~0 para os minutos do build. No Render isso não acontece
+  porque o free tier derruba a instância antiga antes de subir a nova: lá a janela é
+  indisponibilidade, não incompatibilidade. **Plataforma com deploy sem downtime torna
+  migration-no-build mais perigosa, não menos.**
+- **O Neon está em `us-east-1` e o Render em `oregon` (us-west-2).** Toda consulta desta
+  API atravessa o país hoje. A região default de função da Vercel é `iad1`, que é
+  us-east-1: a co-locação sairia de graça, por default. Isso não foi corrigido aqui
+  porque mudar a região do Render é recriar o serviço, mas **é a explicação mais provável
+  para qualquer lentidão que pareça do banco e não seja.**
+- **O ganho real da Vercel seria latência do BACKFILL, não cold start.** O cold start é o
+  que se nota (1-3 s contra 30-60 s), mas o que muda de ordem de grandeza é outro:
+  `patrimony-snapshot.service.ts` percorre os meses **sequencialmente**, `await` por mês,
+  ~5-6 consultas em COST e ~7-8 em MARKET. Na medição de 29/08 foram 69 meses — **350-550
+  round-trips em SÉRIE**. A ~70 ms de RTT Oregon→us-east-1 isso é ~30 s; a ~3 ms em
+  `iad1`, ~2 s. O formato da carga (muitas idas e voltas pequenas em série) é o pior
+  possível para latência e o melhor possível para co-locação.
+
+### Migration: a garantia "API de pé prova migration aplicada" MORRE, e não tem substituto estrutural
+
+`start:render` é `migration:run:prod && start:prod`, e a garantia é estrutural: o processo
+não escuta a porta se a migration falhar. Na Vercel não há boot — `app.listen` some, cada
+invocação é uma função, e **nada se recusa a servir por causa do schema**. As opções:
+
+| Caminho | Ordem que produz | Veredito |
+| --- | --- | --- |
+| Migration no `buildCommand` | schema à frente do código | ❌ direção proibida (ver acima) |
+| CLI local no mesmo ciclo do push | a que se escolher | ✅ é a disciplina já escrita em Deploy |
+| Endpoint protegido que roda migration | código à frente do schema | ✅ direção segura, mas é código novo |
+| Cron da Vercel | — | ❌ Hobby só permite **uma vez por dia**, ±59 min |
+
+O substituto honesto é trocar checagem-no-boot por **checagem CONTÍNUA**: `GET /health`
+compara as migrations do bundle com as da tabela `migrations` e devolve a divergência
+nomeada, no padrão do `answers`/`doesNotAnswer`. Hoje a garantia vale no instante do boot
+e depois é fé; assim passaria a valer a cada consulta. **É o único ponto em que a mudança
+melhoraria alguma coisa.**
+
+Ressalva para o caminho do endpoint: `migration:run` **não pega lock**, então duas
+invocações concorrentes aplicam a mesma migration duas vezes. Exigiria
+`pg_advisory_lock` — que **não funciona no pooler** e obrigaria a usar a URL direta.
+
+### Caches: a premissa estava errada, e o risco real é o oposto
+
+**`CacheRegistry` e `refreshOnWrite` NÃO existem nesta API.** Estão no `aloca-web`
+(`core/cache/server-cache.ts`, `core/interceptors/refresh-on-write.interceptor.ts`): são
+estado do NAVEGADOR, num serviço Angular `providedIn: 'root'`. Onde a API roda não os
+afeta.
+
+E os dois TTLs que pareciam de memória **já vivem no Postgres**:
+
+- **cotação, 15 min** — `quote.service.ts` é só o limiar; o relógio é `asset_quotes.fetchedAt`;
+- **CDI, 3h** — `TAIL_REFRESH_TTL_MS` compara contra `index_rate_coverage.fetchedAt`.
+
+Os dois sobrevivem a restart e são compartilhados entre processos. O **único** estado de
+memória entre requisições no projeto inteiro é `DecimalScaleResolver.cache`, um `Map` de
+`Entidade.campo → escala` lido da metadata do TypeORM: derivado do schema, idêntico em
+todo processo, incapaz de ficar velho. Zero `static`, zero `let` de escopo de módulo, zero
+`Scope.REQUEST`, zero `setInterval`, zero `@Cron`, zero BullMQ/Redis no código (só na
+prosa deste arquivo). E sob **fluid compute**, ligado por default, instâncias são
+reaproveitadas entre invocações — até esse `Map` normalmente sobrevive.
+
+**O que serverless pioraria é CONCORRÊNCIA, não amnésia** — e o alvo era o
+`save(create(...))` da cobertura do CDI, corrigido em 04/09/2026 antes de qualquer
+migração, porque vale nos dois mundos. Ver a subseção do bloco A.
+
+### Conexões: pooler sim, driver serverless não
+
+`typeorm.config.ts` não definia opção de pool nenhuma, então valem os defaults do
+`node-postgres`: `max: 10`, `idleTimeoutMillis: 10000` e `connectionTimeoutMillis: 0`
+(esperar para sempre) — este último corrigido em 04/09/2026, ver Deploy.
+
+- **Pooler: SIM.** Custa acrescentar `-pooler` ao host. É compatível e isso foi
+  verificado, não assumido: o `pg` não usa `PREPARE` de SQL, e **não há um único
+  `.query()` cru fora de migrations**, nenhum `LISTEN/NOTIFY`, nenhum `SET` de sessão e
+  nenhum advisory lock em runtime. O transaction mode não incomoda nada aqui.
+- **Driver serverless (`@neondatabase/serverless`): NÃO.** Ele existe para runtime Edge,
+  que não tem TCP. O runtime Node tem. Adotá-lo significaria trocar o driver do TypeORM:
+  custo alto, ganho zero.
+- **Migration pela URL DIRETA**, nunca pela pooled.
+
+### O que mais quebraria
+
+- **`bcrypt` é módulo nativo.** A v6 traz prebuilds (`prebuilds/linux-x64`) resolvidos por
+  `node-gyp-build` em RUNTIME, e o tracer de arquivos da Vercel às vezes não segue
+  resolução dinâmica de `.node`. Verificável antes de migrar; conserto é `includeFiles` ou
+  trocar por `bcryptjs`. **Bundle não é problema**: ~110 MB de deps de produção contra o
+  teto de 250 MB.
+- **`main.ts` inteiro muda de forma.** Sai `app.listen()`, entra `app.init()` +
+  `getHttpAdapter().getInstance()` exportado, com a promessa de bootstrap MEMOIZADA —
+  senão cada cold start reconstrói o Nest e reabre o pool. Os dois `app.get()`
+  (`DataSource` para o interceptor, `HttpAdapterHost` para o filtro) continuam valendo.
+- **Limite de 4,5 MB por corpo de requisição E de resposta.** O teto de import é 2 MB,
+  então passa — mas o limite deixa de ser nosso (413 com a mensagem que diz a saída) e
+  passa a ser da plataforma (`FUNCTION_PAYLOAD_TOO_LARGE`, genérico).
+- **`GET /health` devolve `process.uptime()`**, que viraria ~0 sempre. Não quebra nada,
+  mas é justamente onde a checagem de migration acima iria morar.
+- **Log de runtime dura 1 hora no Hobby** (1 dia no Pro). Este projeto depura MEDINDO
+  contra o ambiente real; é perda concreta.
+- **`swagger-ui-express` lê assets do disco.** Inerte enquanto `SWAGGER_ENABLED` estiver
+  fechado, mas é onde falharia se voltasse.
+- **Duas restrições administrativas do Hobby**: uso não-comercial pessoal apenas (este
+  caso está dentro), e **não conecta a repositório de organização do GitHub**.
+
+Não há `fs`, arquivo temporário nem sessão em memória: o multer bufferiza em memória com
+teto de 2 MB e o fluxo preview/confirm é stateless por desenho. Esse lado está limpo.
+
+### Por que NÃO migrar agora
+
+1. **O problema que motivou tem conserto mais barato.** A cota é o sintoma; a causa é
+   manter acordado 24h um serviço que ninguém usa de madrugada.
+2. **A garantia da migration se perde de verdade**, e o substituto é código novo num
+   projeto cuja disciplina de deploy foi construída sobre garantias estruturais, não sobre
+   checagens que alguém precisa lembrar de ler.
+3. **A dívida documental é grande.** Parte da seção Deploy sobrevive (a regra do lock com
+   npm 10 vale igual — a Vercel com Node 22 também usa npm 10), mas a parte que sustenta o
+   "por quê" da ordem código-antes-de-schema muda de mundo.
+
+O que **NÃO** é razão contra, ao contrário do que se esperaria: cold start, caches e
+backfill. Nos três a Vercel é melhor. **Custo em dinheiro seria $0** — alguns milhares de
+invocações contra 1 M incluídas, e a carga é dominada por I/O, que não conta como Active
+CPU.
+
+**O gatilho para reabrir esta decisão:** um segundo serviço precisar das horas de verdade.
 
 ## Não fazer
 
