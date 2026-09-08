@@ -385,19 +385,200 @@ describe('OperationsService', () => {
       await expect(comprar()).rejects.toThrow(NotFoundException);
     });
 
-    it('recusa caixa em dividendo/JCP nesta versão', async () => {
-      // Provento é dinheiro NOVO, não o mesmo dinheiro mudando de lugar:
-      // seria INCOME, não TRANSFER, e essa decisão é de outra rodada.
-      await expect(
+    it.each([
+      OperationType.SPLIT,
+      OperationType.REVERSE_SPLIT,
+      OperationType.BONUS,
+    ])(
+      'recusa caixa em %s, que muda cotas e não move dinheiro',
+      async (type) => {
+        await expect(
+          service.create(userId, {
+            type,
+            assetId: asset.id,
+            custodianId: custodian.id,
+            operationDate: '2026-01-05',
+            splitRatioFrom: 1,
+            splitRatioTo: 2,
+            bonusQuantity: '10',
+            cashAccountId: account.id,
+          }),
+        ).rejects.toThrow(BadRequestException);
+      },
+    );
+
+    describe('provento (Bloco 4b)', () => {
+      const receber = (extra: Record<string, unknown> = {}) =>
         service.create(userId, {
           type: OperationType.DIVIDEND,
           assetId: asset.id,
           custodianId: custodian.id,
-          operationDate: '2026-01-05',
-          totalAmount: '150.00',
+          operationDate: '2026-07-20',
+          totalAmount: '180.00',
           cashAccountId: account.id,
-        }),
-      ).rejects.toThrow(BadRequestException);
+          ...extra,
+        });
+
+      const comprado = () => [
+        {
+          id: 1040,
+          userId,
+          assetId: asset.id,
+          custodianId: custodian.id,
+          type: OperationType.BUY,
+          operationDate: '2026-01-01',
+          quantity: new Decimal('100'),
+          unitPrice: new Decimal('30.00'),
+          fees: null,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        } as Operation,
+      ];
+
+      it('a linha é INCOME, não TRANSFER — e essa é a decisão do bloco', async () => {
+        operationsRepo.find.mockResolvedValueOnce(comprado());
+
+        const operation = await receber();
+
+        // TRANSFER também caberia no CHECK e não teria exigido migration
+        // nenhuma. Foi recusada: TRANSFER significa o mesmo dinheiro
+        // mudando de lugar DENTRO do patrimônio, e o caixa está fora
+        // dele. Como TRANSFER, o provento nunca apareceria em `income` do
+        // resumo do mês nem na tela Início.
+        const movement = savedMovement();
+        expect(movement.type).toBe(TransactionKind.INCOME);
+        expect(movement.amount.toFixed(2)).toBe('180.00');
+        expect(operation.cashMovement?.kind).toBe(TransactionKind.INCOME);
+      });
+
+      it('credita a conta com a conta na ORIGEM, e a direção é CREDIT', async () => {
+        operationsRepo.find.mockResolvedValueOnce(comprado());
+
+        const operation = await receber();
+
+        // Em receita o CHECK exige `accountId` preenchido e destino nulo.
+        // A direção NÃO pode sair da coluna preenchida — daria DEBIT num
+        // crédito.
+        const movement = savedMovement();
+        expect(movement.accountId).toBe(account.id);
+        expect(movement.destinationAccountId).toBeNull();
+        expect(operation.cashMovement?.direction).toBe('CREDIT');
+      });
+
+      it('não tem categoria: a classificação é o ativo, e ela mora na operação', async () => {
+        operationsRepo.find.mockResolvedValueOnce(comprado());
+
+        await receber();
+
+        // O CHECK exige as duas nulas na forma vinculada — e semear uma
+        // categoria "Dividendos" é proibido pelo projeto, porque convida
+        // a relançar como receita o que o patrimônio já contabiliza.
+        const movement = savedMovement();
+        expect(movement.categoryId).toBeNull();
+        expect(movement.categoryNameSnapshot).toBeNull();
+      });
+
+      it('AS DUAS DATAS: data-ex na operação, pagamento na linha de caixa', async () => {
+        operationsRepo.find.mockResolvedValueOnce(comprado());
+
+        await receber({ paymentDate: '2026-08-14' });
+
+        // A data-ex fica na operação (é ela que conta no ganho do mês);
+        // as três datas da linha de caixa são a de PAGAMENTO, porque o
+        // saldo só pode mudar quando o dinheiro existe. Os dois meses são
+        // diferentes de propósito.
+        const movement = savedMovement();
+        expect(movement.dueDate).toBe('2026-08-14');
+        expect(movement.competenceDate).toBe('2026-08-01');
+        expect(movement.paidAt?.toISOString()).toBe('2026-08-14T12:00:00.000Z');
+      });
+
+      it('sem data de pagamento, o dinheiro anda na data-ex', async () => {
+        operationsRepo.find.mockResolvedValueOnce(comprado());
+
+        await receber();
+
+        expect(savedMovement().dueDate).toBe('2026-07-20');
+      });
+
+      it('recusa data de pagamento em compra, onde a liquidação não é modelada', async () => {
+        // Aceitar e ignorar faria o usuário acreditar que informou o dia
+        // em que o dinheiro andou.
+        await expect(
+          service.create(userId, {
+            type: OperationType.BUY,
+            assetId: asset.id,
+            custodianId: custodian.id,
+            operationDate: '2026-01-05',
+            quantity: '100',
+            unitPrice: '34.90',
+            paymentDate: '2026-01-07',
+          }),
+        ).rejects.toThrow(BadRequestException);
+      });
+
+      it('custódia zerada na data-ex vira PERGUNTA, nunca recusa', async () => {
+        // Vendeu tudo em junho e lançou um provento com data-ex em julho:
+        // acontece por data-ex digitada errada, e acontece de verdade
+        // quando o papel estava em outra corretora. Recusar erraria o
+        // segundo caso; calar fabricaria ganho no primeiro.
+        operationsRepo.find.mockResolvedValueOnce([
+          ...comprado(),
+          {
+            id: 1041,
+            userId,
+            assetId: asset.id,
+            custodianId: custodian.id,
+            type: OperationType.SELL,
+            operationDate: '2026-06-30',
+            quantity: new Decimal('100'),
+            unitPrice: new Decimal('35.00'),
+            fees: null,
+            createdAt: new Date('2026-06-30T00:00:00.000Z'),
+          } as Operation,
+        ]);
+
+        const operation = await receber();
+
+        expect(operation.custodyHint).toMatch(/data-ex/);
+        expect(operation.custodyHint).toMatch(/outra corretora/);
+        // PERGUNTA, não diagnóstico: os dois casos dão o mesmo número.
+        expect(operation.custodyHint).toMatch(/[Cc]onfira/);
+        expect(operation.custodyHint).not.toMatch(/está errada|você errou/);
+      });
+
+      it('com custódia na data-ex, a chave é OMITIDA — não vem null', async () => {
+        operationsRepo.find.mockResolvedValueOnce(comprado());
+
+        const operation = await receber();
+
+        // Ausente é "nada a conferir". Um null fixo treinaria a ignorar.
+        expect('custodyHint' in operation).toBe(false);
+      });
+
+      it('vendeu DEPOIS da data-ex: não pergunta nada', async () => {
+        // O caso legítimo mais comum — passou a ex, vendeu, recebeu
+        // semanas depois. A posição de HOJE está zerada e o fato é
+        // válido: quem responde é a posição NA data-ex.
+        operationsRepo.find.mockResolvedValueOnce([
+          ...comprado(),
+          {
+            id: 1041,
+            userId,
+            assetId: asset.id,
+            custodianId: custodian.id,
+            type: OperationType.SELL,
+            operationDate: '2026-07-25',
+            quantity: new Decimal('100'),
+            unitPrice: new Decimal('35.00'),
+            fees: null,
+            createdAt: new Date('2026-07-25T00:00:00.000Z'),
+          } as Operation,
+        ]);
+
+        const operation = await receber();
+
+        expect('custodyHint' in operation).toBe(false);
+      });
     });
 
     it('recusa venda cujas taxas superam o produto', async () => {
@@ -489,6 +670,88 @@ describe('OperationsService', () => {
       expect(movement.competenceDate).toBe('2026-03-01');
       expect(movement.dueDate).toBe('2026-03-05');
       expect(movement.paidAt!.toISOString()).toBe('2026-03-05T12:00:00.000Z');
+    });
+
+    describe('as DUAS datas do provento na edição (Bloco 4b)', () => {
+      const dividend = (over: Partial<Operation> = {}): Operation =>
+        buy({
+          type: OperationType.DIVIDEND,
+          operationDate: '2026-07-20',
+          quantity: null,
+          unitPrice: null,
+          fees: null,
+          totalAmount: new Decimal('180.00'),
+          ...over,
+        } as Partial<Operation>);
+
+      const proventoMovement = () =>
+        movementOf({
+          type: TransactionKind.INCOME,
+          amount: new Decimal('180.00'),
+          competenceDate: '2026-08-01',
+          dueDate: '2026-08-14',
+          paidAt: new Date('2026-08-14T12:00:00.000Z'),
+        });
+
+      it('corrigir a DATA-EX não move o crédito na conta', async () => {
+        // A regra que separa provento de compra. Em compra, mover a data
+        // MOVE o dinheiro (caso 2 do aviso de writeCashMovement). Aqui não:
+        // corrigir a data-ex diz em que dia o direito nasceu, e o dinheiro
+        // entrou no dia em que entrou. Movê-lo junto reescreveria o saldo
+        // de um mês por causa de uma correção que não é sobre ele.
+        const movement = proventoMovement();
+        operationsRepo.findOne.mockResolvedValue(dividend());
+        operationsRepo.find.mockResolvedValue([dividend()]);
+        transactionsRepo.find.mockResolvedValue([movement]);
+
+        const result = await service.update(1037, userId, {
+          operationDate: '2026-07-22',
+        });
+
+        expect(movement.dueDate).toBe('2026-08-14');
+        expect(movement.competenceDate).toBe('2026-08-01');
+        expect(movement.paidAt!.toISOString()).toBe('2026-08-14T12:00:00.000Z');
+        expect(result.cashMovementChange).toBe(CashMovementChange.UNCHANGED);
+      });
+
+      it('informar a data de pagamento MOVE as três datas do crédito', async () => {
+        const movement = proventoMovement();
+        operationsRepo.findOne.mockResolvedValue(dividend());
+        operationsRepo.find.mockResolvedValue([dividend()]);
+        transactionsRepo.find.mockResolvedValue([movement]);
+
+        const result = await service.update(1037, userId, {
+          paymentDate: '2026-09-03',
+        });
+
+        expect(movement.dueDate).toBe('2026-09-03');
+        expect(movement.competenceDate).toBe('2026-09-01');
+        expect(movement.paidAt!.toISOString()).toBe('2026-09-03T12:00:00.000Z');
+        expect(result.cashMovementChange).toBe(CashMovementChange.UPDATED);
+      });
+
+      it('em COMPRA, mover a data MOVE o crédito — a regra oposta', async () => {
+        // O mesmo `targetPaymentDate` serve os dois casos, e trocá-los
+        // deixaria o saldo de dois meses errado sem nada acusar.
+        const movement = movementOf();
+        operationsRepo.findOne.mockResolvedValue(buy());
+        operationsRepo.find.mockResolvedValue([buy()]);
+        transactionsRepo.find.mockResolvedValue([movement]);
+
+        await service.update(1037, userId, { operationDate: '2026-03-05' });
+
+        expect(movement.dueDate).toBe('2026-03-05');
+      });
+
+      it('recusa data de pagamento em compra também na edição', async () => {
+        operationsRepo.findOne.mockResolvedValue(buy());
+        operationsRepo.find.mockResolvedValue([buy()]);
+        transactionsRepo.find.mockResolvedValue([movementOf()]);
+
+        await expect(
+          service.update(1037, userId, { paymentDate: '2026-03-05' }),
+        ).rejects.toThrow(BadRequestException);
+      });
     });
 
     it('cria o movimento quando a operação GANHA cashAccountId', async () => {

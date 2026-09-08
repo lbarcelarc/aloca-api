@@ -57,6 +57,18 @@ export class UpdateOperationResult {
   snapshotStaleWarning?: string;
 
   @ApiPropertyOptional({
+    example:
+      'Na data-ex 05/07/2026 não havia PETR4 em custódia em XP. Isso é ' +
+      'compatível com duas coisas, e as duas dão o mesmo número...',
+    description:
+      'Só em dividendo e JCP, e OMITIDO quando não há o que conferir. ' +
+      'PERGUNTA, nunca recusa: a data-ex pode ser a data de pagamento ' +
+      'digitada no lugar errado, ou o papel podia estar em outra ' +
+      'corretora naquele dia. Data-ex errada FABRICA ganho no mês.',
+  })
+  custodyHint?: string;
+
+  @ApiPropertyOptional({
     example: 'A apuração de ações/BDR mudou a partir de 2026-03...',
     description:
       'Presente quando a operação editada pode alterar a apuração fiscal. ' +

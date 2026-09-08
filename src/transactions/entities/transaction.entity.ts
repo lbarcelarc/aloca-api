@@ -59,10 +59,26 @@ export enum TransactionStatus {
   CANCELED = 'CANCELED',
 }
 
-/** Ver a nota do CHECK em `account.entity.ts`: declarado na entity para não sumir numa recriação de schema. */
+/**
+ * Ver a nota do CHECK em `account.entity.ts`: declarado na entity para não
+ * sumir numa recriação de schema.
+ *
+ * TRÊS formas de linha, e o CASE é o que as mantém exclusivas:
+ *
+ *   - TRANSFER sem operação: as duas contas, diferentes, sem categoria.
+ *   - TRANSFER com operação (Bloco 3c): exatamente UM lado em conta — o
+ *     outro é o investimento, que não é conta nenhuma.
+ *   - não-transferência: conta preenchida, sem destino, e aí ou é
+ *     receita/despesa comum (sem operação, com snapshot de categoria) ou é
+ *     o PROVENTO vinculado (Bloco 4b): `INCOME` com `operationId`, sem
+ *     categoria.
+ *
+ * `EXPENSE` com `operationId` é impossível de propósito: não há evento de
+ * ledger que tire dinheiro do caixa e não seja compra, e compra é TRANSFER.
+ */
 @Check(
   'chk_transactions_transfer_shape',
-  `CASE WHEN "type" = 'TRANSFER' THEN "categoryId" IS NULL AND "categoryNameSnapshot" IS NULL AND (("operationId" IS NULL AND "accountId" IS NOT NULL AND "destinationAccountId" IS NOT NULL AND "destinationAccountId" <> "accountId") OR ("operationId" IS NOT NULL AND (("accountId" IS NULL) <> ("destinationAccountId" IS NULL)))) ELSE "destinationAccountId" IS NULL AND "operationId" IS NULL AND "accountId" IS NOT NULL AND "categoryNameSnapshot" IS NOT NULL END`,
+  `CASE WHEN "type" = 'TRANSFER' THEN "categoryId" IS NULL AND "categoryNameSnapshot" IS NULL AND (("operationId" IS NULL AND "accountId" IS NOT NULL AND "destinationAccountId" IS NOT NULL AND "destinationAccountId" <> "accountId") OR ("operationId" IS NOT NULL AND (("accountId" IS NULL) <> ("destinationAccountId" IS NULL)))) ELSE "destinationAccountId" IS NULL AND "accountId" IS NOT NULL AND (("operationId" IS NULL AND "categoryNameSnapshot" IS NOT NULL) OR ("operationId" IS NOT NULL AND "type" = 'INCOME' AND "categoryId" IS NULL AND "categoryNameSnapshot" IS NULL)) END`,
 )
 @Entity('transactions')
 @Index('ix_tx_user_competence', ['userId', 'competenceDate'])
@@ -114,9 +130,16 @@ export class Transaction {
   category: Category | null;
 
   /**
-   * Nulo APENAS em transferência, que não tem categoria para congelar.
-   * Em receita e despesa continua sempre preenchido — o CHECK
-   * `chk_transactions_transfer_shape` é quem garante os dois casos.
+   * Nulo em transferência, que não tem categoria para congelar, e no
+   * PROVENTO vinculado (Bloco 4b), que também não tem — a classificação
+   * dele é o ativo que pagou, e ela mora na operação.
+   *
+   * Em receita e despesa lançadas à mão continua sempre preenchido, e o
+   * CHECK `chk_transactions_transfer_shape` garante os três casos.
+   *
+   * **Consequência de contrato**: `GET /transactions` passou a devolver
+   * linhas `INCOME` com `categoryId` E `categoryNameSnapshot` nulos. Quem
+   * assumir que toda receita tem categoria quebra nelas.
    */
   @Column({ type: 'varchar', length: 80, nullable: true })
   categoryNameSnapshot: string | null;
@@ -188,7 +211,7 @@ export class Transaction {
    * não debitava nada do caixa: o dinheiro aparecia parado na conta e
    * aplicado ao mesmo tempo. Esta coluna é a ponte entre os dois lados.
    *
-   * Quando preenchida, a linha é uma TRANSFER com EXATAMENTE UM lado em
+   * Em COMPRA e VENDA a linha é uma TRANSFER com EXATAMENTE UM lado em
    * conta — o outro lado é o investimento:
    *
    *     Compra:  accountId = conta,  destinationAccountId = null
@@ -197,6 +220,29 @@ export class Transaction {
    * É TRANSFER e nunca EXPENSE: aportar não é gastar. Se aparecesse como
    * despesa, o relatório de gasto por categoria ficaria inutilizável em
    * qualquer mês com aporte.
+   *
+   * ---
+   * EM PROVENTO É `INCOME`, E A DIFERENÇA NÃO É ESTILO (Bloco 4b)
+   *
+   *     Dividendo/JCP:  accountId = conta,  destinationAccountId = null
+   *
+   * Compra e venda são o MESMO dinheiro mudando de lugar dentro do
+   * patrimônio, e é isso que `TRANSFER` significa aqui. O provento não:
+   * `PatrimonyService.getCurrentTotal` soma posições e renda fixa e nunca
+   * `accounts`, então o caixa está FORA do patrimônio e o provento
+   * atravessa a fronteira da carteira para dentro dele. Dinheiro que
+   * atravessa para dentro do caixa é receita.
+   *
+   * A forma `TRANSFER` também caberia no CHECK e não exigiria migration
+   * nenhuma — foi recusada de propósito: daria o saldo certo com o
+   * significado errado, e o provento nunca apareceria em `income` do
+   * resumo do mês nem na tela Início.
+   *
+   * Não há contagem dupla justamente porque o caixa não está em `V`: o
+   * provento sai do patrimônio (entra em `netFlow` como saída, na DATA-EX)
+   * e entra na receita do mês (na data de PAGAMENTO). São dois lados de um
+   * evento, não duas contagens — e as duas datas são diferentes de
+   * propósito, ver `OperationsService.cashMovementFields`.
    *
    * A linha PERTENCE À OPERAÇÃO, não ao usuário: nasce, muda e morre na
    * mesma transação de banco da operação, dentro do `OperationsService`, e

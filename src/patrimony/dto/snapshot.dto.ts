@@ -210,8 +210,13 @@ export class SnapshotMonthlyGain {
 
   @ApiProperty({
     example:
-      'O ganho não inclui dividendos e JCP: eles não são registrados como saída da carteira, então na data-ex o preço cai, a posição não muda e o ganho sai menor exatamente pelo valor do provento.',
-    description: 'Os vazamentos conhecidos desta conta. Sempre presente.',
+      'O ganho já desconta 2 proventos registrados neste mês, somando R$ 180.00 — mas só o que foi registrado: dividendo ou JCP que você não lançou continua saindo da carteira sem ser contado, e faz o ganho parecer menor do que foi.',
+    description:
+      'Os vazamentos conhecidos desta conta. SEMPRE presente, inclusive ' +
+      'quando há ganho. Desde o Bloco 4b o provento LANÇADO é descontado, ' +
+      'então esta frase mudou de texto: ela agora diz quantos entraram no ' +
+      'mês e admite que o não lançado continua vazando. O texto varia mês ' +
+      'a mês — renderize como veio, nunca compare com uma constante.',
   })
   doesNotAnswer: string;
 }

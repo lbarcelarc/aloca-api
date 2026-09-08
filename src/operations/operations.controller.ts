@@ -37,7 +37,8 @@ export class OperationsController {
       'Registra um evento no ledger (compra, venda, split, bonificação, dividendo/JCP)',
     description:
       'SELL é validado contra a custódia disponível NAQUELA corretora específica — nunca agregada entre corretoras. ' +
-      'Informe cashAccountId (opcional, só BUY/SELL) para a operação debitar ou creditar uma conta de caixa: nasce uma TRANSFER vinculada, com o valor financeiro efetivo (quantidade × preço + taxas na compra, − taxas na venda), na mesma transação de banco. Esse lançamento pertence à operação e é imutável na tela de Lançamentos.',
+      'Informe cashAccountId (opcional) para a operação mexer numa conta de caixa, na mesma transação de banco. Em BUY/SELL nasce uma TRANSFER vinculada, com o valor financeiro efetivo (quantidade × preço + taxas na compra, − taxas na venda). Em DIVIDEND/JCP nasce uma INCOME vinculada, creditando a conta pelo valor recebido: provento é dinheiro que atravessa a fronteira da carteira para dentro do caixa, e o caixa está fora do patrimônio. Split, grupamento e bonificação recusam cashAccountId com 400. Esse lançamento pertence à operação e é imutável na tela de Lançamentos. ' +
+      'ATENÇÃO em provento: operationDate é a DATA-EX (o dia em que o preço caiu), e paymentDate é quando o dinheiro entrou. O ganho do mês usa a data-ex; o saldo da conta usa a de pagamento; as duas podem cair em meses diferentes. A resposta pode trazer custodyHint quando não havia custódia do papel na data-ex informada.',
   })
   @ApiResponse({ status: 201, description: 'Operação registrada.' })
   @ApiResponse({
@@ -48,7 +49,7 @@ export class OperationsController {
   @ApiResponse({
     status: 400,
     description:
-      'Venda excede a custódia disponível nessa corretora, quantidade/valor <= 0, splitRatioFrom igual a splitRatioTo, cashAccountId em operação que não é BUY/SELL, ou taxas maiores que o produto da venda.',
+      'Venda excede a custódia disponível nessa corretora, quantidade/valor <= 0, splitRatioFrom igual a splitRatioTo, cashAccountId em split/grupamento/bonificação, paymentDate em operação que não é provento, ou taxas maiores que o produto da venda.',
   })
   @ApiResponse({
     status: 409,
@@ -91,10 +92,11 @@ export class OperationsController {
   @ApiOperation({
     summary: 'Corrige uma operação já registrada (escopo estreito)',
     description:
-      'Editável: quantity, unitPrice, fees, operationDate, notes e cashAccountId. ' +
+      'Editável: quantity, unitPrice, fees, operationDate, notes, cashAccountId e — só em provento — paymentDate. ' +
       'Ativo, corretora e tipo são RECUSADOS com 400 e a razão escrita — trocar o par (ativo, corretora) reescreveria dois ledgers de uma vez; corretora errada se corrige com DELETE + POST. ' +
       'A custódia é revalidada sobre a SÉRIE INTEIRA com a operação já substituída, e a recusa NOMEIA a venda futura que ficaria sem lastro. ' +
       'O movimento de caixa vinculado é sincronizado nos quatro casos (valor, data, ganhou conta, perdeu conta) na MESMA transação — `cashAccountId: null` remove a ponte, omitir mantém. ' +
+      'Em provento, corrigir operationDate move a DATA-EX e NÃO move o crédito na conta: o dinheiro entrou no dia em que entrou. Para mover o crédito, informe paymentDate. ' +
       'A resposta traz `cashMovementChange`, `detachedFromImportBatch` e, quando o ledger mudou, `snapshotStaleWarning` e `taxAssessmentWarning`: nenhum snapshot é regravado sozinho.',
   })
   @ApiResponse({ status: 200, description: 'Operação corrigida.' })

@@ -38,6 +38,7 @@ describe('PatrimonySnapshotService', () => {
     getMarketCompositionAt: jest.Mock;
     getFirstMovementDate: jest.Mock;
     getNetFlowsByMonth: jest.Mock;
+    getProventoCountsByMonth: jest.Mock;
     loadMarketHistory: jest.Mock;
   };
 
@@ -90,6 +91,7 @@ describe('PatrimonySnapshotService', () => {
       getMarketCompositionAt: jest.fn().mockResolvedValue(composition('1300')),
       getFirstMovementDate: jest.fn().mockResolvedValue(null),
       getNetFlowsByMonth: jest.fn().mockResolvedValue(new Map()),
+      getProventoCountsByMonth: jest.fn().mockResolvedValue(new Map()),
       loadMarketHistory: jest.fn().mockResolvedValue({
         history: new PriceHistory(new Map(), []),
         unregisteredSplits: [],
@@ -928,6 +930,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     getMarketCompositionAt: jest.Mock;
     getFirstMovementDate: jest.Mock;
     getNetFlowsByMonth: jest.Mock;
+    getProventoCountsByMonth: jest.Mock;
     loadMarketHistory: jest.Mock;
   };
 
@@ -975,10 +978,19 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     linhas: ReturnType<typeof linha>[],
     fluxos: Record<string, string> = {},
     query: Record<string, string> = {},
+    proventos: Record<string, { count: number; total: string }> = {},
   ) => {
     repo.find.mockResolvedValue(linhas);
     patrimony.getNetFlowsByMonth.mockResolvedValue(
       new Map(Object.entries(fluxos).map(([mes, v]) => [mes, new Decimal(v)])),
+    );
+    patrimony.getProventoCountsByMonth.mockResolvedValue(
+      new Map(
+        Object.entries(proventos).map(([mes, p]) => [
+          mes,
+          { count: p.count, total: new Decimal(p.total) },
+        ]),
+      ),
     );
     return service.findSeries(userId, {
       basis: PatrimonyBasis.MARKET,
@@ -998,6 +1010,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
       getMarketCompositionAt: jest.fn(),
       getFirstMovementDate: jest.fn(),
       getNetFlowsByMonth: jest.fn().mockResolvedValue(new Map()),
+      getProventoCountsByMonth: jest.fn().mockResolvedValue(new Map()),
       loadMarketHistory: jest.fn(),
     };
 
@@ -1125,21 +1138,77 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     expect(pontos[0].monthlyGain!.previousMonth).toBe('2026-06-01');
   });
 
-  it('o VAZAMENTO DO PROVENTO sai em todo ponto, inclusive nos que têm ganho', async () => {
-    // Provento não é registrado como saída da carteira: na data-ex o preço
-    // cai, a posição não muda, e o ganho sai menor pelo valor do dividendo.
-    // No Brasil isso é quase toda carteira.
-    const pontos = await serie(
-      [linha('2026-06-01', '10000'), linha('2026-07-01', '11500')],
-      { '2026-07-01': '1000' },
-    );
+  describe('a ressalva do provento MUDA de texto, e nunca some', () => {
+    // ⚠️ O ponto mais delicado do Bloco 4b. Antes dele o provento não era
+    // descontado, e a frase dizia isso. Agora o provento LANÇADO entra em
+    // `netFlow` — e apagar a frase teria trocado um vazamento declarado
+    // por um NÃO declarado: quem não lança o provento continua com o
+    // ganho subestimado, do mesmo jeito e pelo mesmo valor.
 
-    for (const ponto of pontos) {
-      expect(ponto.monthlyGain!.doesNotAnswer).toMatch(/dividendos e JCP/);
-      expect(ponto.monthlyGain!.doesNotAnswer).toMatch(/data-ex/);
-    }
-    // E o ponto que TEM ganho também carrega a ressalva.
-    expect(pontos[1].monthlyGain!.value).not.toBeNull();
+    it('sem provento lançado: a ressalva inteira de antes', async () => {
+      const pontos = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '11500')],
+        { '2026-07-01': '1000' },
+      );
+
+      for (const ponto of pontos) {
+        expect(ponto.monthlyGain!.doesNotAnswer).toMatch(/dividendos e JCP/);
+        expect(ponto.monthlyGain!.doesNotAnswer).toMatch(/data-ex/);
+        expect(ponto.monthlyGain!.doesNotAnswer).toMatch(
+          /nenhum foi registrado/,
+        );
+      }
+      // E o ponto que TEM ganho também carrega a ressalva.
+      expect(pontos[1].monthlyGain!.value).not.toBeNull();
+    });
+
+    it('com provento lançado: diz quantos, e AINDA declara o que falta', async () => {
+      const pontos = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '11500')],
+        { '2026-07-01': '1000' },
+        {},
+        { '2026-07-01': { count: 2, total: '180.00' } },
+      );
+
+      const texto = pontos[1].monthlyGain!.doesNotAnswer;
+      expect(texto).toMatch(/já desconta 2 proventos/);
+      // Vírgula decimal e ponto de milhar: a frase chega à TELA, ao lado
+      // de um valor que o front escreve "R$ 180,00". O `toFixed` é o
+      // formato do contrato, e não pode vazar para dentro de frase.
+      expect(texto).toMatch(/R\$ 180,00/);
+      expect(texto).not.toMatch(/180\.00/);
+      // A metade que não pode sumir: o que NÃO foi lançado continua fora.
+      expect(texto).toMatch(/não lançou|não lançado/);
+      expect(texto).toMatch(/15% retidos na fonte/);
+    });
+
+    it('a ressalva sai TAMBÉM no ponto que tem ganho, nos dois estados', async () => {
+      const [, comProvento] = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '11500')],
+        { '2026-07-01': '1000' },
+        {},
+        { '2026-07-01': { count: 1, total: '90.00' } },
+      );
+
+      expect(comProvento.monthlyGain!.value).not.toBeNull();
+      expect(comProvento.monthlyGain!.doesNotAnswer.length).toBeGreaterThan(0);
+    });
+
+    it('mês SEM provento numa série que tem: cada ponto fala de si', async () => {
+      // O tally é por mês. Um único texto para a série inteira diria
+      // "já desconta 2 proventos" num mês que não teve nenhum.
+      const pontos = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '11500')],
+        { '2026-07-01': '1000' },
+        {},
+        { '2026-07-01': { count: 2, total: '180.00' } },
+      );
+
+      expect(pontos[0].monthlyGain!.doesNotAnswer).toMatch(
+        /nenhum foi registrado/,
+      );
+      expect(pontos[1].monthlyGain!.doesNotAnswer).toMatch(/já desconta/);
+    });
   });
 
   it('a parte a CUSTO estável não recusa, mas é declarada', async () => {

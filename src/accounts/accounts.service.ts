@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { concordar, contar } from '../common/text/pt-br';
+import { concordar, contar, dinheiroBr } from '../common/text/pt-br';
 import { IsNull, Not, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import { Account, AccountType, isCreditCard } from './entities/account.entity';
@@ -308,7 +308,7 @@ export class AccountsService {
 
       throw conflict(
         `"${account.name}" tem ${oQueE} de ` +
-          `${balance.currentBalance.toFixed(2)} e não pode ser arquivada — ` +
+          `R$ ${dinheiroBr(balance.currentBalance)} e não pode ser arquivada — ` +
           'conta arquivada sai do saldo consolidado, e o valor sumiria do ' +
           `total sem ter sido gasto nem pago. ${saida}`,
         semCampo('conta-com-saldo'),

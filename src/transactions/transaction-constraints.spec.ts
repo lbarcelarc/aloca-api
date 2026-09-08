@@ -317,6 +317,89 @@ describeDb('Constraints de transação no banco', () => {
     });
   });
 
+  describe('forma do PROVENTO vinculado (Bloco 4b)', () => {
+    // Este grupo é o que a migration Phase15 tornou possível. ANTES dela,
+    // medido contra Postgres 16, uma INCOME com `operationId` era
+    // RECUSADA com e sem categoria: o ramo ELSE exigia `operationId` nulo,
+    // e provento vinculado à operação era impossível, não improvável.
+    const provento = (overrides: Record<string, unknown> = {}) =>
+      insertTransaction({
+        type: 'INCOME',
+        status: 'PAID',
+        amount: '180.00',
+        description: 'Dividendo de PETR4',
+        categoryId: null,
+        categoryNameSnapshot: null,
+        accountId: ids.accountA,
+        destinationAccountId: null,
+        operationId: ids.operationId,
+        ...overrides,
+      });
+
+    it('aceita INCOME vinculada à operação, sem categoria', async () => {
+      await expect(provento()).resolves.toBeDefined();
+    });
+
+    it('recusa provento com categoria: a classificação é o ativo', async () => {
+      // Semear uma categoria "Dividendos" convida a relançar como receita
+      // o que o patrimônio já contabiliza — o mesmo dinheiro apareceria
+      // duas vezes. O CHECK impede que a linha nasça assim.
+      await expect(
+        provento({
+          categoryId: ids.categoryId,
+          categoryNameSnapshot: 'Mercado',
+        }),
+      ).rejects.toMatchObject({ code: CHECK_VIOLATION, constraint: SHAPE });
+    });
+
+    it('recusa provento com snapshot de categoria e sem categoria', async () => {
+      await expect(
+        provento({ categoryNameSnapshot: 'Mercado' }),
+      ).rejects.toMatchObject({ code: CHECK_VIOLATION, constraint: SHAPE });
+    });
+
+    it('recusa DESPESA vinculada a operação: não existe evento assim', async () => {
+      // Não há evento de ledger que tire dinheiro do caixa e não seja
+      // compra — e compra é TRANSFER. Afrouxar o CHECK para "qualquer
+      // não-transferência com operação" abriria essa forma sem que nada
+      // no código a produzisse.
+      await expect(provento({ type: 'EXPENSE' })).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: SHAPE,
+      });
+    });
+
+    it('recusa provento sem conta: receita exige onde o dinheiro entrou', async () => {
+      await expect(provento({ accountId: null })).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: SHAPE,
+      });
+    });
+
+    it('recusa provento com conta de DESTINO, a forma da venda', async () => {
+      // O erro que a analogia induz: "dinheiro entrando, logo destino".
+      // Em receita o destino tem que ser nulo — a conta vai na origem.
+      await expect(
+        provento({ accountId: null, destinationAccountId: ids.accountA }),
+      ).rejects.toMatchObject({ code: CHECK_VIOLATION, constraint: SHAPE });
+    });
+
+    it('a forma ANTIGA de receita continua válida, e é o que a migration promete', async () => {
+      // Toda linha existente satisfaz o CHECK novo porque a forma 1 do
+      // ramo ELSE é literalmente o predicado de antes.
+      await expect(
+        insertTransaction({ type: 'INCOME', status: 'PAID' }),
+      ).resolves.toBeDefined();
+    });
+
+    it('o índice único vale para provento também: uma operação, um movimento', async () => {
+      await provento();
+      await expect(provento()).rejects.toMatchObject({
+        code: UNIQUE_VIOLATION,
+      });
+    });
+  });
+
   describe('invariantes que continuam sendo da coluna, não do CHECK', () => {
     it('recusa transação sem usuário', async () => {
       await expect(insertTransaction({ userId: null })).rejects.toMatchObject({

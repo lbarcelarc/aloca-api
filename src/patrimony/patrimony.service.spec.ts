@@ -784,16 +784,16 @@ describe('PatrimonyService.getNetFlowsByMonth', () => {
     expect(operationsRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
   });
 
-  it('PEDE ao banco só BUY e SELL — evento corporativo e provento ficam fora', async () => {
+  it('PEDE ao banco compra, venda e provento — evento corporativo fica fora', async () => {
     // O teste afirma que o service PEDE o filtro, que é o que um mock pode
     // provar; que a linha não volta, só o banco prova — e isso está medido
-    // contra Postgres real, com um dividendo lançado no mês.
+    // contra Postgres real.
     //
-    // As duas exclusões têm razões distintas: desdobramento não move
-    // dinheiro (muda quantidade, não o valor a mercado), e dividendo move
-    // mas não é registrado como saída — é o vazamento que o `doesNotAnswer`
-    // declara. Contá-lo aqui exigiria saber se `totalAmount` é bruto ou
-    // líquido (o JCP tem 15% retido), e o número seria inventado.
+    // Split, grupamento e bonificação ficam fora porque não movem
+    // dinheiro: mudam a quantidade de cotas, e o valor a mercado da
+    // posição não muda por causa deles. Dividendo e JCP entram desde o
+    // Bloco 4b — o caixa não faz parte de `V`, então o provento atravessa
+    // a fronteira da carteira para fora, igual ao dinheiro de uma venda.
     await build([]);
     const builder = operationsRepo.createQueryBuilder.mock.results[0].value as {
       andWhere: jest.Mock;
@@ -802,7 +802,76 @@ describe('PatrimonyService.getNetFlowsByMonth', () => {
     const tipos = calls.find(([sql]) => sql.includes('o.type'));
 
     expect(tipos?.[1]).toEqual({
-      types: [OperationType.BUY, OperationType.SELL],
+      types: [
+        OperationType.BUY,
+        OperationType.SELL,
+        OperationType.DIVIDEND,
+        OperationType.JCP,
+      ],
+    });
+    // Explícito em vez de `arrayContaining`: os tipos que mudam a
+    // quantidade de cotas não podem entrar por descuido num `IN` que já
+    // cresceu uma vez.
+    const pedidos = (tipos?.[1] as { types: OperationType[] }).types;
+    expect(pedidos).not.toContain(OperationType.SPLIT);
+    expect(pedidos).not.toContain(OperationType.REVERSE_SPLIT);
+    expect(pedidos).not.toContain(OperationType.BONUS);
+  });
+
+  describe('provento (Bloco 4b)', () => {
+    it('SAI da carteira, com o sinal da venda', async () => {
+      const flows = await build([
+        op({
+          type: OperationType.DIVIDEND,
+          operationDate: '2026-07-20',
+          quantity: null,
+          unitPrice: null,
+          fees: null,
+          totalAmount: dec('180'),
+        }),
+      ]);
+
+      // Negativo: o dinheiro atravessou a fronteira da carteira para o
+      // caixa, que está fora do patrimônio. Somar em vez de subtrair faria
+      // o ganho do mês cair pelo DOBRO do provento.
+      expect(flows.get('2026-07-01')?.toFixed(2)).toBe('-180.00');
+    });
+
+    it('usa a DATA-EX, não a de pagamento — que nem é consultada aqui', async () => {
+      // A queda de preço acontece na data-ex, e é ela que os dois pontos da
+      // série já enxergam pelo fechamento. Atribuir na data de pagamento
+      // moveria o vazamento e o dobraria quando as duas cruzam a virada do
+      // mês, que é o caso comum.
+      const flows = await build([
+        op({
+          type: OperationType.JCP,
+          operationDate: '2026-07-28',
+          quantity: null,
+          unitPrice: null,
+          fees: null,
+          totalAmount: dec('90'),
+        }),
+      ]);
+
+      expect(flows.get('2026-07-01')?.toFixed(2)).toBe('-90.00');
+      expect(flows.get('2026-08-01')).toBeUndefined();
+    });
+
+    it('não soma taxas: totalAmount já é o líquido creditado', async () => {
+      const flows = await build([
+        op({
+          type: OperationType.DIVIDEND,
+          operationDate: '2026-07-10',
+          quantity: dec('999'),
+          unitPrice: dec('999'),
+          fees: dec('999'),
+          totalAmount: dec('50'),
+        }),
+      ]);
+
+      // Se a fórmula da compra escapasse para o provento, o valor viria de
+      // quantidade × preço — número enorme e sem relação com o recebido.
+      expect(flows.get('2026-07-01')?.toFixed(2)).toBe('-50.00');
     });
   });
 

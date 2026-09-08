@@ -630,17 +630,83 @@ export class PatrimonyService {
    * - **Desdobramento, grupamento e bonificação** não movem dinheiro:
    *   mudam a quantidade (e, na bonificação, o custo por cota), e o valor a
    *   mercado da posição não muda por causa deles.
-   * - **Dividendo e JCP** também não entram — e AQUI está o vazamento que a
-   *   série declara em `doesNotAnswer`. Eles não são modelados como saída
-   *   para o caixa, então na data-ex o preço cai, a posição não muda, e o
-   *   ganho sai subestimado exatamente pelo valor do provento. Tratá-los
-   *   como fluxo de saída seria pior: `operations.totalAmount` não declara
-   *   se é bruto ou líquido, e o JCP tem 15% retido na fonte — o número
-   *   seria inventado.
+   * - **Dividendo e JCP ENTRAM, e é o Bloco 4b** — desde 08/09/2026 eles
+   *   são saída, com o sinal da venda. O caixa não faz parte de `V`
+   *   (`getCurrentTotal` soma posições e renda fixa e nunca `accounts`),
+   *   então o provento ATRAVESSA a fronteira da carteira para fora, igual
+   *   ao dinheiro de uma venda. Sem isso, na data-ex o preço caía, a
+   *   posição não mudava, e o ganho saía subestimado exatamente pelo
+   *   valor do provento — a maior lacuna que o app admitia ter.
+   *
+   *   **A data usada é a DATA-EX** (`operationDate`), NUNCA a de
+   *   pagamento. É na data-ex que o preço cai, e é essa queda que os dois
+   *   pontos da série já enxergam pelo fechamento. Atribuir na data de
+   *   pagamento moveria o vazamento e o DOBRARIA quando as duas cruzam a
+   *   virada do mês (ex em 28/07, pagamento em 15/08 — o caso comum):
+   *   julho subestimado pelo valor cheio, agosto superestimado pelo mesmo
+   *   valor. A data de pagamento vive na linha de caixa vinculada e não é
+   *   consultada aqui.
+   *
+   *   **O que NÃO fecha, e continua declarado**: provento que o usuário
+   *   não registrou vaza igual, em silêncio. O vazamento deixou de ser
+   *   estrutural e passou a ser condicional ao lançamento — e é por isso
+   *   que a frase do `doesNotAnswer` MUDOU em vez de sair. No JCP,
+   *   `totalAmount` é o valor líquido, então os 15% retidos na fonte
+   *   também seguem de fora.
    * - **Resgate de renda fixa sai pelo valor BRUTO**, que é como a
    *   aplicação estava dentro de `V`. O IR e o IOF retidos viram, por
    *   construção, mais um vazamento do mesmo tipo — declarado junto.
    */
+  /**
+   * Quantos proventos foram REGISTRADOS em cada mês, e quanto somam.
+   *
+   * Existe para o `doesNotAnswer` do ganho poder dizer a verdade sobre si
+   * mesmo. Desde o Bloco 4b o provento entra em `F`, então a frase antiga
+   * ("o ganho NÃO inclui dividendos e JCP") passou a ser falsa nos meses em
+   * que ele foi lançado — e continua VERDADEIRA para o que não foi.
+   *
+   * Apagar a frase teria trocado um vazamento declarado por um NÃO
+   * declarado, que é pior: quem não lança o provento continua com o ganho
+   * subestimado, e passaria a não ter nada na tela dizendo isso. Por isso a
+   * frase muda de texto em vez de sair, e por isso ela precisa deste
+   * número.
+   *
+   * UMA consulta agregada para a série inteira, no mesmo desenho de
+   * `getNetFlowsByMonth`: uma por ponto seriam dezenas contra o Neon a cada
+   * abertura do gráfico.
+   */
+  async getProventoCountsByMonth(
+    userId: number,
+    fromMonth: string,
+    toMonth: string,
+  ): Promise<Map<string, { count: number; total: Decimal }>> {
+    const rows = await this.operations
+      .createQueryBuilder('o')
+      .select(
+        "to_char(date_trunc('month', o.operationDate), 'YYYY-MM-DD')",
+        'month',
+      )
+      .addSelect('count(*)::int', 'count')
+      .addSelect('coalesce(sum(o.totalAmount), 0)', 'total')
+      .where('o.userId = :userId', { userId })
+      .andWhere('o.operationDate BETWEEN :from AND :to', {
+        from: firstDayOf(fromMonth),
+        to: lastDayOf(toMonth),
+      })
+      .andWhere('o.type IN (:...types)', {
+        types: [OperationType.DIVIDEND, OperationType.JCP],
+      })
+      .groupBy("date_trunc('month', o.operationDate)")
+      .getRawMany<{ month: string; count: number; total: string }>();
+
+    return new Map(
+      rows.map((row) => [
+        row.month,
+        { count: row.count, total: new Decimal(row.total) },
+      ]),
+    );
+  }
+
   async getNetFlowsByMonth(
     userId: number,
     fromMonth: string,
@@ -658,7 +724,12 @@ export class PatrimonyService {
         .where('o.userId = :userId', { userId })
         .andWhere('o.operationDate BETWEEN :from AND :to', { from, to })
         .andWhere('o.type IN (:...types)', {
-          types: [OperationType.BUY, OperationType.SELL],
+          types: [
+            OperationType.BUY,
+            OperationType.SELL,
+            OperationType.DIVIDEND,
+            OperationType.JCP,
+          ],
         })
         .getMany(),
       this.fixedIncomeApplications
@@ -680,6 +751,13 @@ export class PatrimonyService {
     };
 
     for (const op of operations) {
+      if (op.type === OperationType.DIVIDEND || op.type === OperationType.JCP) {
+        // Saída, na data-ex. Sem taxa a somar: `totalAmount` já é o
+        // líquido creditado.
+        add(op.operationDate, (op.totalAmount ?? new Decimal(0)).negated());
+        continue;
+      }
+
       const gross = (op.quantity ?? new Decimal(0)).times(
         op.unitPrice ?? new Decimal(0),
       );

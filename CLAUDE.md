@@ -37,6 +37,10 @@ carteiras (6b, removidas), auditoria (6c, removida), consistência de
 resposta (6d), deploy (6e — serviço no Render criado e no ar em
 `https://aloca-api.onrender.com`).
 
+**Bloco 4b (08/09/2026): provento como entrada de caixa** — dividendo e JCP creditam a
+conta por uma `INCOME` vinculada à operação, e entram no ganho do mês pela DATA-EX. Fecha
+a maior lacuna que o app admitia ter; a ressalva do `doesNotAnswer` mudou de texto em vez
+de sair, porque provento NÃO lançado continua vazando.
 **Bloco 3e (23/08/2026): snapshot mensal de patrimônio, com `basis` desde a primeira
 linha.** **Bloco 3d (22/08/2026): importação do CSV de negociação da B3.**
 **Bloco 3c (21/08/2026): a ponte entre caixa e investimento** — compra debita a conta,
@@ -46,7 +50,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-865 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+924 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -61,13 +65,15 @@ usuário, que trouxe 5; 703 antes da suspeita de evento corporativo, que trouxe 
 764 antes da procedência do preço no ponto da série, que trouxe 1; e 823 antes da
 decomposição do gasto por categoria, que trouxe 13 — o registro anterior dizia 805 e
 estava 18 atrasado, conferido em 02/09/2026; e 836 antes do limite do cartão, que trouxe
-15; e 851 antes do ganho do mês na Início, que trouxe 14),
-**mais 17 testes de
+15; e 851 antes do ganho do mês na Início, que trouxe 14; e 865 antes do provento como
+entrada de caixa, que trouxe 59 — 6 deles só do formato de dinheiro em texto),
+**mais 25 testes de
 constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-865 passando e 83 skipped (17 de constraint, 63 de isolamento e 3 do relatório anual com
-a apuração fria — o 83º apareceu com a composição do ponto da série; este registro dizia
-722/82 e estava 19 testes atrasado, medido em 29/08/2026 antes de qualquer mudança nova). Ver "Testes de constraint" logo abaixo.
+924 passando e 91 skipped (25 de constraint, 63 de isolamento e 3 do relatório anual com
+a apuração fria — os 8 novos de constraint são a forma do provento vinculado, do Bloco
+4b; antes eram 17/83, e o 83º tinha aparecido com a composição do ponto da série; este
+registro chegou a dizer 722/82 e estava 19 testes atrasado, medido em 29/08/2026). Ver "Testes de constraint" logo abaixo.
 
 ### Isolamento por usuário (`src/common/testing/tenant-isolation.spec.ts`)
 
@@ -220,16 +226,20 @@ saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema: **27 migrations no repositório**, a última sendo
-`Phase13CreditCardLimit1787380000000` (limite do cartão, 02/09/2026) e as anteriores
+Schema: **29 migrations no repositório**, a última sendo
+`Phase15ProventoCashBridge1787400000000` (provento como entrada de caixa, 08/09/2026) e as
+anteriores `Phase14IndexRefreshTokenCleanup1787390000000`,
+`Phase13CreditCardLimit1787380000000` (limite do cartão, 02/09/2026),
 `Phase12SnapshotPriceSource1787370000000` (procedência do preço no ponto da série,
 29/08/2026), `Phase11SnapshotComposition1787360000000`,
 `Phase10AssetQuotes1787350000000`, `Phase9IntegerIds1787340000000` e
 `Phase8bCdiIndexedRates1787330000000` (CDI indexado, 26/08/2026), com
 `Phase8aCreditCards1787320000000` (Bloco 4a) antes delas. (Este registro dizia 22 e parou
-no CDI indexado; corrigido para 26 em 29/08/2026 e para **27 em 04/09/2026** — a
-`Phase13CreditCardLimit` tinha ficado de fora da contagem, embora o bloco que a criou
-esteja documentado mais abaixo. Contar com `ls`, não de cabeça.) **Quantas dessas o Neon já tem é para
+no CDI indexado; corrigido para 26 em 29/08/2026, para 27 em 04/09/2026 — a
+`Phase13CreditCardLimit` tinha ficado de fora — e para **29 em 08/09/2026**: a
+`Phase14IndexRefreshTokenCleanup` também nunca foi contada, e a `Phase15` é nova. **Esta
+contagem já errou três vezes seguidas, sempre para MENOS, sempre por não ter sido
+recontada quando o bloco entrou.** Contar com `ls`, não de cabeça.) **Quantas dessas o Neon já tem é para
 CONFERIR, não para assumir** — este registro dizia 20 aplicadas com a última sendo a do
 Bloco 3e, e as duas seguintes foram validadas contra Postgres em container, não contra
 produção. O sentido da janela é o seguro (código à frente do schema) e o `start:render`
@@ -663,15 +673,26 @@ os dois lados não podiam seguir sem se falar.
   `Operation`, que já importa `Transaction`, e import circular entre entidades quebra de
   formas difíceis de diagnosticar. O join vive no `OperationsService`, numa direção só.
 
-**Dividendo e JCP ficaram de fora, e a recusa é explícita (400).** Não é o mesmo
-problema: compra e venda são o mesmo dinheiro mudando de lugar (`TRANSFER`, patrimônio
-inalterado), enquanto provento é dinheiro NOVO entrando — a posição não perde valor
-quando o dividendo cai na conta, então o tipo certo seria `INCOME`. E aí bate de frente
-com a regra do "Não fazer" sobre não tratar dividendo como receita de caixa, que merece
-a própria decisão em vez de uma carona. Há ainda o problema fiscal: **JCP tem 15%
-retido na fonte**, então o valor creditado é líquido, e `operations.totalAmount` hoje não
-declara se é bruto ou líquido — o `tax` apura `totalIrWithheldAtSource` a partir desse
-mesmo campo. Fazer a ponte antes de resolver isso seria escolher um número no escuro.
+**Dividendo e JCP ficaram de fora deste bloco, e a recusa era explícita (400) — até o
+Bloco 4b (08/09/2026), que a substituiu pela ponte.** A análise de 3c estava certa no
+diagnóstico: compra e venda são o mesmo dinheiro mudando de lugar (`TRANSFER`, patrimônio
+inalterado), enquanto provento é dinheiro NOVO para o caixa, então o tipo certo seria
+`INCOME` — e é exatamente esse o tipo que o 4b usa. Ver "Provento como entrada de caixa".
+
+**⚠️ Uma das três razões da recusa estava ESCRITA MAIS FORTE DO QUE É, e a correção fica
+registrada porque ela sustentava uma decisão.** Esta seção dizia que "o `tax` apura
+`totalIrWithheldAtSource` a partir desse mesmo campo", dando a entender que mexer em
+`operations.totalAmount` mexeria na apuração fiscal. **É falso, e foi conferido no código
+em 08/09/2026**: `TaxReportService` monta `totalIrWithheldAtSource` somando `irWithheld`
+**apenas dos resgates de renda fixa** (`tax-report.service.ts:80`), e uma varredura por
+`DIVIDEND|JCP` não acha uma única ocorrência em `src/tax/`. Provento não toca a apuração
+em lugar nenhum, e não passou a tocar com o 4b.
+
+O que continua verdade da ressalva fiscal: **JCP tem 15% retido na fonte**, então o valor
+creditado é líquido e `operations.totalAmount` não declara se é bruto ou líquido. O 4b
+resolveu isso DEFININDO o campo como o líquido e declarando o resto como vazamento —
+não gravando um número no escuro. Registrar bruto e retido separadamente segue de fora,
+e é bloco próprio.
 
 **`PATCH /operations/:id` existe desde 24/08/2026** e sincroniza o movimento nos quatro
 casos (valor, data, ganhou conta, perdeu conta) — ver "Edição de operação" mais abaixo.
@@ -1524,13 +1545,22 @@ QUANTAS posições entraram a preço e a custo, não QUAIS. Uma troca — PETR4 
 VALE3 entra — mantém os contadores e passa. O que a checagem pega é a mudança de base
 visível no ponto, que é o caso comum.
 
-**O VAZAMENTO DO PROVENTO SAI NO `doesNotAnswer` DESDE O PRIMEIRO DIA**, inclusive nos
-pontos que TÊM ganho. Provento não é modelado como saída de caixa: na data-ex o preço cai,
-a posição não muda, e `G` sai menor exatamente pelo valor do dividendo. **No Brasil isso é
-quase toda carteira** — sem a frase, a carteira de dividendos pareceria a que menos rende,
-que é a conclusão oposta à verdade. O IR e o IOF retidos num resgate de renda fixa vazam
-do mesmo jeito e entram na mesma frase. Tratá-los como fluxo seria pior: `totalAmount` não
-declara se é bruto ou líquido, e o JCP tem 15% retido — o número seria inventado.
+**O VAZAMENTO DO PROVENTO SAIU NO `doesNotAnswer` DESDE O PRIMEIRO DIA**, inclusive nos
+pontos que TÊM ganho. Provento não era modelado como saída de caixa: na data-ex o preço
+cai, a posição não muda, e `G` saía menor exatamente pelo valor do dividendo. **No Brasil
+isso é quase toda carteira** — sem a frase, a carteira de dividendos pareceria a que menos
+rende, que é a conclusão oposta à verdade. O IR e o IOF retidos num resgate de renda fixa
+vazam do mesmo jeito e entram na mesma frase.
+
+⚠️ **Fechado pelo Bloco 4b (08/09/2026), e a frase MUDOU em vez de sair.** Provento
+lançado agora entra em `F`, na DATA-EX. O que continua vazando é o provento NÃO lançado —
+o vazamento deixou de ser estrutural e virou condicional ao lançamento, e é por isso que a
+ressalva permanece, dizendo quantos entraram no mês e admitindo o que falta. A razão de
+não tratá-los como fluxo estava escrita aqui como "`totalAmount` não declara se é bruto ou
+líquido, e o JCP tem 15% retido — o número seria inventado": o 4b resolveu isso DEFININDO
+o campo como o líquido creditado e declarando os 15% do JCP como vazamento da mesma
+família do IR de renda fixa, em vez de gravar um número no escuro. Ver "Provento como
+entrada de caixa".
 
 Quando a parte a custo é ESTÁVEL nos dois meses (não há troca de base), o ganho é
 calculado e a ressalva sai junto: essa parte não varia, e o ganho vale só para o resto.
@@ -1571,6 +1601,228 @@ troca de base derruba 3; tirar a de adjacência derruba 1; tirar o vazamento do 
 frase derruba 1; somar as taxas na venda em vez de subtrair derruba 1; e fazer resgate sem
 valor gravado virar zero subtraído derruba 1.
 
+## Provento como entrada de caixa — Bloco 4b (08/09/2026)
+
+**A maior lacuna que o app admitia ter.** Dividendo e JCP existiam no ledger desde a
+Fase 2 (`OperationType.DIVIDEND`, `JCP`, `operations.totalAmount`), mas não tocavam o
+caixa: `POST /operations` recusava `cashAccountId` com 400. O dinheiro chegava no banco e
+o app não sabia — e, pior, o `doesNotAnswer` do ganho declarava o vazamento em toda tela
+sem ter como fechá-lo: na data-ex o preço cai, a posição não muda, e o ganho saía menor
+exatamente pelo valor do provento. Numa carteira brasileira isso é quase todo mês.
+
+Migration `Phase15ProventoCashBridge1787400000000` — **uma só, e não é a que se
+esperava**.
+
+### A sondagem que mudou o desenho, antes de qualquer código
+
+Quatro achados, medidos contra Postgres 16 com as 29 migrations:
+
+1. **O ledger já tinha tudo.** O enum e o `totalAmount` existem desde a Phase2. O 400 era
+   uma linha de guarda em `resolveCashAccount`, não falta de modelo.
+2. **O CHECK proibia `operationId` em qualquer linha que não fosse `TRANSFER`.** Medido:
+   `INCOME` com `operationId` era RECUSADA pelo banco, com e sem categoria. Provento
+   vinculado era **impossível**, não improvável.
+3. **A razão fiscal da recusa do 3c estava errada** — ver a correção registrada lá.
+4. **Caixa não é patrimônio.** `getCurrentTotal` soma posições e renda fixa e **nunca**
+   `accounts`. É o achado que decidiu tudo o que vem abaixo.
+
+### Onde o provento mora: nos DOIS, e a operação é a dona
+
+Mesma forma do Bloco 3c. A operação é o FATO (ativo, custódia, data-ex, valor); a
+transação é a CONSEQUÊNCIA de caixa, que nasce e morre dentro do `OperationsService`, na
+MESMA transação de banco, vinculada por `transactions.operationId`. `cashAccountId`
+segue OPCIONAL — quem usa só a carteira registra o provento sem conta nenhuma.
+
+- **Só transação** perderia ativo e custódia, então `getNetFlowsByMonth` nunca poderia
+  atribuir o valor à carteira e o vazamento continuaria inteiro, só mudando de lugar. E
+  exigiria categoria, o que bate de frente com o "Não fazer" que proíbe semear
+  "Dividendos"/"JCP".
+- **Só operação** (contar em `F` sem tocar o caixa) fecharia o ganho e deixaria o SALDO
+  errado — o mesmo furo que o 3c fechou para compras.
+
+### `INCOME`, e não `TRANSFER` — a decisão que custou a migration
+
+**A forma `TRANSFER` + `operationId` já era aceita pelo CHECK: este bloco caberia sem
+migration nenhuma.** Foi recusada de propósito, e o registro existe para ninguém
+"simplificar" isso depois.
+
+`TRANSFER` significa, neste projeto, o mesmo dinheiro mudando de lugar DENTRO do
+patrimônio — e é por isso que ela fica fora de todo total de receita e despesa. O caixa
+está FORA do patrimônio (achado 4), então o provento atravessa a fronteira da carteira
+para dentro dele. Dinheiro que atravessa para dentro do caixa é receita.
+
+Como `TRANSFER`, o número do saldo sairia certo e o SIGNIFICADO errado: o provento nunca
+apareceria em `income` do resumo do mês nem na tela Início. Significado é o que a próxima
+feature lê.
+
+**Não há contagem dupla justamente porque o caixa não está em `V`**: o provento sai do
+patrimônio (entra em `netFlow`, na data-ex) e entra na receita do mês (na data de
+pagamento). Dois lados de um evento.
+
+A migration afrouxa o ramo `ELSE` do `chk_transactions_transfer_shape` para admitir duas
+formas: receita/despesa comum (sem operação, com snapshot de categoria — literalmente o
+predicado de antes) e provento vinculado (`INCOME`, com operação, sem categoria).
+**`EXPENSE` com `operationId` segue impossível**: não há evento de ledger que tire
+dinheiro do caixa e não seja compra, e compra é `TRANSFER`.
+
+### ⚠️ CONTRATO PARA O FRONT: `operationDate` MUDA DE SIGNIFICADO SEM MUDAR DE FORMA
+
+**É o item mais fácil de esquecer deste bloco inteiro, e o único que não quebra nada ao
+ser esquecido.**
+
+Em `DIVIDEND` e `JCP`, `operationDate` passa a ser a **DATA-EX** — o dia em que o direito
+nasceu e o preço caiu —, e **não** o dia em que o dinheiro entrou na conta. A forma do
+campo não mudou: mesma string de data, mesmo lugar, mesmo validador. Nada falha, nada
+avisa, e nenhum teste do front quebra.
+
+**O rótulo da TELA é a única coisa que separa quem informa a data certa de quem informa a
+errada.** Um formulário que continue dizendo "Data" ou "Data do recebimento" vai colher
+data de pagamento no campo da data-ex — e o efeito não é um campo errado numa lista: é o
+ganho do mês saindo maior do que foi, porque `F` desconta o provento num mês em que a
+queda de preço não aconteceu.
+
+A data em que o dinheiro entrou é o campo NOVO, `paymentDate`, opcional, com default =
+`operationDate`.
+
+### As duas datas, e por que `F` usa a data-ex
+
+- **`operationDate` (data-ex)** é o que `getNetFlowsByMonth` atribui, porque é nela que o
+  preço cai — e é essa queda que `V_fim` e `V_início` já enxergam pelo fechamento.
+- **`paymentDate`** é o que vai nas TRÊS datas da linha de caixa (competência, vencimento
+  e pagamento), porque o saldo só pode mudar quando o dinheiro existe.
+
+Atribuir `F` na data de pagamento apenas MOVERIA o vazamento, e o DOBRARIA quando as duas
+cruzam a virada do mês (ex em 28/07, pagamento em 15/08 — o caso comum): julho
+subestimado pelo valor cheio, agosto superestimado pelo mesmo valor.
+
+**Consequência assumida, e ela sai no payload:** um provento com ex em julho e pagamento
+em agosto aparece na receita de AGOSTO e no ganho de JULHO. Os dois estão certos.
+
+`paymentDate` é RECUSADO com 400 em compra e venda, na criação e na edição: ali a
+liquidação (D+2) não é modelada, e aceitar o campo para ignorá-lo faria o usuário
+acreditar que informou o dia em que o dinheiro andou.
+
+**A edição tem regras OPOSTAS nos dois casos, e trocá-las quebra um lado em silêncio:**
+em compra, mover `operationDate` MOVE o crédito (caso 2 do aviso de `writeCashMovement`);
+em provento, corrigir a data-ex NÃO move o crédito — o dinheiro entrou no dia em que
+entrou, e movê-lo junto reescreveria o saldo de um mês por causa de uma correção que não
+é sobre ele. Para mover o crédito, informa-se `paymentDate`.
+
+### Dividendo × JCP: o modelo distingue pelo tipo, e mais nada
+
+`totalAmount` passa a ser definido como o **valor LÍQUIDO CREDITADO** — o que aparece no
+extrato e o que de fato atravessou para o caixa. Os 15% retidos do JCP viram vazamento
+DECLARADO, da mesma família do IR e do IOF retidos num resgate de renda fixa, que a série
+já declarava e com que já convivia.
+
+**A apuração fiscal não muda em NADA, e isso foi conferido no código, não deduzido:**
+provento não aparece em nenhum arquivo de `src/tax/`, e `totalIrWithheldAtSource` sai dos
+resgates de renda fixa.
+
+**Bruto × líquido para o informe de rendimentos ficou para bloco próprio, e a razão é o
+método:** exigiria `totalAmount` bruto mais uma coluna `irWithheldAtSource`, ou seja uma
+SEGUNDA migration e mudança no relatório anual. Decidir junto com a ponte de caixa
+esconderia qual das duas mudou o número — e este projeto mede uma coisa de cada vez
+exatamente para não ficar sem saber.
+
+### ⚠️ A RESSALVA DO GANHO MUDOU DE TEXTO EM VEZ DE SAIR
+
+**O ponto mais delicado do bloco.** Antes dele o vazamento era ESTRUTURAL, e a frase dizia
+isso. Agora o provento LANÇADO entra em `netFlow`, e o vazamento passou a ser
+**condicional ao lançamento**.
+
+Apagar a frase teria sido o erro: quem não lança o provento continua com o ganho
+subestimado, do mesmo jeito e pelo mesmo valor, e passaria a não ter nada na tela dizendo
+isso — **um vazamento declarado viraria um não declarado, que é pior do que estava**.
+
+Então a frase passa a dizer o ESTADO: quantos proventos entraram no mês, quanto somam, e
+que o não lançado continua fora. Mês sem provento lançado recebe a frase inteira de
+antes — é indistinguível de um mês sem provento nenhum, e é isso que ela precisa admitir.
+
+O texto **varia mês a mês**: o front renderiza como veio e nunca compara com constante.
+
+`PatrimonyService.getProventoCountsByMonth` é uma consulta agregada para a série INTEIRA,
+no mesmo desenho do `getNetFlowsByMonth` — uma por ponto seriam dezenas contra o Neon a
+cada abertura do gráfico.
+
+**As quatro recusas do ganho não mudaram uma linha**, e foi conferido: elas olham
+composição, contagem de posições sem cotação, procedência do preço e adjacência, e
+nenhuma toca `F`.
+
+### Provento sobre posição zerada: PERGUNTA, nunca recusa
+
+Acontece direto, e por dois motivos legítimos: a data-ex pode ser anterior à venda
+(passou a ex, vendeu, recebeu semanas depois), e a posição pode ter estado em OUTRA
+corretora na data-ex — transferência de custódia zera o par de um lado sem zerar o fato.
+Recusar erraria os dois.
+
+Mas o silêncio total também não serve, e **o risco é assimétrico**: uma data-ex errada,
+num mês em que a posição já não existia, FABRICA ganho — `F` desconta o provento e a
+queda de preço correspondente nunca entrou em `V`.
+
+Por isso a forma do `corporateEventHint`: `custodyHint` oferece as duas leituras e manda
+conferir, sem afirmar qual é. A chave é **OMITIDA** quando não há o que perguntar — um
+`null` fixo treinaria a ignorar o campo. A posição consultada é a da DATA-EX, nunca a de
+hoje: vender depois da data-ex é o caso legítimo mais comum, e usar a posição atual
+perguntaria justamente nele.
+
+Nada mudou no `position-calculator`: provento já era no-op para quantidade e custo, e
+`listPositions` já filtrava par com quantidade zero. Não nasce linha fantasma.
+
+### `dinheiroBr`, e por que ela mora em `common/text/pt-br.ts`
+
+A ressalva nova interpolava `toFixed(2)` e saía *"somando R$ 300.00"* num app inteiro em
+português, ao lado de uma barra que o `aloca-web` escreve "R$ 300,00". **É a mesma doença
+que a data ISO que aquele módulo já documenta**: o formato do CONTRATO está certo
+(`1234.50` não tem ambiguidade entre máquinas, e é como o `DecimalSerializerInterceptor`
+serializa todo valor); o erro é interpolá-lo dentro de frase.
+
+`dinheiroBr` não devolve o "R$": o símbolo é da frase, não do número. O `accounts.service`
+tinha a mesma ocorrência e foi corrigido junto — era a única outra fora de `@Api*`.
+
+### Medido contra Postgres 16 (08/09/2026)
+
+Container, app compilada, `NODE_ENV=production`, por HTTP, com o processo subido de um cwd
+FORA do projeto para que o `.env` (que aponta para o Neon) não fosse lido.
+
+- **up / down / up**, com as CINCO formas de linha pré-4b gravadas no schema ANTIGO e
+  presentes durante o `up`: as 5 sobreviveram, e **nenhuma viola o CHECK novo** — provado
+  duas vezes, pelo predicado rodado linha a linha e pelo próprio `ADD CONSTRAINT`, que
+  valida a tabela inteira e passou.
+- **O `down` RECUSA com provento vinculado presente**, sem deixar a migration meio
+  revertida (constraint intacta, `migrations` intacta, 6 linhas preservadas) — apagar a
+  linha faria o saldo encolher sem nada ter sido gasto. Desfeita a ponte, o `down` passa e
+  `operations.totalAmount` continua lá.
+- **A guarda do `up` para com a razão por extenso** quando existe linha malformada:
+  medido desligando o CHECK e inserindo uma receita sem snapshot de categoria.
+- **`DROP CONSTRAINT IF EXISTS`**, pela mesma razão do `DROP TABLE IF EXISTS` da
+  Phase10: isto roda no BOOT, e derrubar o serviço por não achar uma constraint que a
+  própria migration recria duas linhas abaixo seria indisponibilidade total.
+- **Fluxo por HTTP**: compra debitando 3.009,90 (`TRANSFER`/`DEBIT`), provento de 180,00
+  creditando (`INCOME`/`CREDIT`) com saldo indo a 7.170,10, a linha em Lançamentos saindo
+  `INCOME` com `categoryId` e snapshot NULOS, competência 08/2026 e vencimento 14/08 para
+  uma data-ex de 20/07, o 409 ao tentar editá-la em Lançamentos, `income` de julho em 0,00
+  contra 180,00 em agosto, JCP sem `paymentDate` caindo na própria data-ex, os dois 400 e
+  a pergunta da custódia zerada.
+- **O GANHO, que é o ponto do bloco**: com `V_ini` 10.000,00, `V_fim` 10.500,00 e nenhum
+  aporte, `G` saiu **500,00 sem o provento e 800,00 com ele** — a diferença é exatamente
+  os R$ 300,00, que é o vazamento fechando. O mês do PAGAMENTO (agosto) não recebeu fluxo
+  nenhum. O `monthlyGain` do dashboard saiu igual, 800,00.
+- 924 testes unitários, mais 25 de constraint (eram 17; os 8 novos são a forma do
+  provento), 63 de isolamento e 3 do anual frio, todos no mesmo banco. Lint sem erro novo
+  (os `ConflictException` não usados são anteriores a este bloco).
+- `migration:generate` contra o schema medido propõe **só o desvio conhecido** da FK
+  `fk_transactions_operation` — o `@Check` da entity casa com a migration.
+
+**Verificado por mutação (11 delas, 11 quebras):** somar o provento em vez de subtrair
+derruba 3 testes; fazê-lo nascer `TRANSFER` derruba 4; atribuir o caixa na data-ex em vez
+da de pagamento derruba 1; a ressalva sumir quando há provento lançado derruba 2; a
+ressalva perder a metade do "não lançado" derruba 1; pôr a conta no destino como na venda
+derruba 3; tirar a direção do tipo e voltar a deduzi-la da coluna derruba 1; transformar a
+pergunta da custódia em recusa derruba 1; usar a posição de hoje em vez da da data-ex
+derruba 1; a data de pagamento passar a seguir a data-ex na edição derruba 2; e a compra
+passar a preservar a data antiga do crédito derruba 2.
+
 ## O ganho do mês na tela Início (02/09/2026)
 
 `GET /dashboard/summary` ganhou `monthlyGain`. **Sem migration** — é leitura derivada, e
@@ -1600,8 +1852,11 @@ duas: sem série, `null`; com um papel sem cotação entrando em agosto, o dashb
 responder *"A composição mudou entre julho de 2026 e agosto de 2026: o mês anterior foi
 apurado como MARKET e este como MISTA."*
 
-**`doesNotAnswer` sai sempre, inclusive quando HÁ ganho** — o vazamento do provento é o mais
-caro deste cálculo e o único que a carteira brasileira média sofre todo mês.
+**`doesNotAnswer` sai sempre, inclusive quando HÁ ganho** — o vazamento do provento era o
+mais caro deste cálculo e o único que a carteira brasileira média sofre todo mês. Desde o
+Bloco 4b o provento LANÇADO é descontado e a frase diz quantos entraram; o que ela não
+para de declarar é o provento não lançado, que vaza igual. O texto varia mês a mês: a
+Início renderiza como veio.
 
 **SEM porcentagem, de propósito.** A razão entre início e fim é rentabilidade: cálculo
 financeiro, com os mesmos vazamentos escondidos atrás de um número que parece exato. Há
@@ -2477,10 +2732,31 @@ src/
   NÃO se editam — corrigir corretora errada é excluir e registrar de novo. Toda edição
   revalida a custódia sobre a SÉRIE INTEIRA com a operação substituída, e a recusa
   nomeia a venda futura que ficaria sem lastro.
-- Operação de investimento com `cashAccountId` gera UMA `TRANSFER` vinculada, gravada na
+- Operação de investimento com `cashAccountId` gera UMA linha vinculada, gravada na
   MESMA transação de banco da operação. Essa linha pertence à operação: nunca alterá-la
   ou removê-la fora do `OperationsService`, e nunca deixar os dois lados em commits
   separados.
+- **O TIPO da linha sai de `cashMovementKind`, nunca escrito à mão**: `TRANSFER` em
+  compra e venda (o mesmo dinheiro mudando de lugar dentro do patrimônio), `INCOME` em
+  dividendo e JCP (o caixa está FORA do patrimônio, então o provento atravessa a
+  fronteira para dentro dele e é receita). Split, grupamento e bonificação recusam
+  `cashAccountId` com 400: mudam a quantidade de cotas e não movem dinheiro.
+- **Em provento, `operationDate` é a DATA-EX e `paymentDate` é quando o dinheiro entrou.**
+  O ganho do mês (`netFlow`) usa a data-ex, porque é nela que o preço cai; o saldo da
+  conta usa a de pagamento. As duas podem cair em meses diferentes, e isso está certo.
+  Atribuir o fluxo na data de pagamento moveria o vazamento e o DOBRARIA quando as duas
+  cruzam a virada do mês. `paymentDate` é recusado em compra e venda: ali a liquidação
+  não é modelada.
+- **Corrigir a data-ex de um provento NÃO move o crédito na conta** — o dinheiro entrou
+  no dia em que entrou. É a regra OPOSTA à de compra e venda, onde mover a data da
+  operação move a data em que o dinheiro andou. Trocá-las quebra um dos dois lados em
+  silêncio.
+- **`operations.totalAmount` em provento é o valor LÍQUIDO CREDITADO.** Os 15% retidos do
+  JCP são vazamento declarado, da mesma família do IR e do IOF de um resgate de renda
+  fixa. Não usar este campo como se fosse bruto, e não gravar retenção nele.
+- **Provento sobre custódia zerada na data-ex é ACEITO, com pergunta** (`custodyHint`),
+  nunca recusado: a data-ex pode ser anterior à venda, e o papel pode ter estado em outra
+  corretora. A pergunta olha a posição NA DATA-EX, nunca a de hoje.
 - Importar sem informar as taxas (`noteCosts`) deixa o preço médio ABAIXO do real, e
   preço médio errado é imposto errado. Se as notas não estiverem à mão na hora, o certo é
   não confirmar o lote — ou desfazê-lo e reimportar com elas.
@@ -2951,10 +3227,17 @@ CPU.
 - **Não semear (nem sugerir) categoria de "Rendimentos", "Investimentos", "Dividendos"
   ou "JCP" no fluxo de caixa.** Dividendo, JCP e rendimento de renda fixa são eventos do
   LEDGER (`operations`, `fixed-income`), não fluxo de caixa. Uma categoria dessas
-  convida o usuário a relançar como receita algo que o patrimônio já contabiliza: o
+  convida o usuário a relançar À MÃO como receita algo que o patrimônio já contabiliza: o
   mesmo dinheiro apareceria duas vezes, o patrimônio sairia inflado e nada no sistema
   acusaria o erro. A ressalva está em `transactions/default-categories.ts`, com teste
   que falha se alguém acrescentar uma.
+
+  **O Bloco 4b NÃO afrouxou isto, e é a diferença que precisa ficar clara**: o provento
+  passou a gerar uma linha `INCOME` — mas ela nasce **sem categoria**, do
+  `OperationsService`, vinculada à operação e imutável a partir de Lançamentos. O CHECK
+  exige `categoryId` e `categoryNameSnapshot` nulos nessa forma, então nem por acidente
+  ela cai numa categoria. O que continua proibido é o caminho MANUAL: uma categoria de
+  proventos existir para alguém digitar o dividendo de novo, do outro lado.
 - **Não criar tabela de faturas de cartão.** A fatura é derivada do agrupamento por
   (conta, competência), e a competência é congelada no nascimento da linha — o que
   eliminava o único input irreproduzível. Materializar só volta a fazer sentido se um dia
@@ -2975,6 +3258,22 @@ CPU.
   contrato.
 - **Não usar `contractedRate` para guardar percentual de indexador.** É coluna com
   significado já gravado; o campo é `indexPercentage`.
+- **Não representar provento como `TRANSFER`, nem "por caber no CHECK sem migration".**
+  Cabe, e foi medido que cabe — foi recusado. `TRANSFER` significa neste projeto o mesmo
+  dinheiro mudando de lugar DENTRO do patrimônio, e por isso fica fora de todo total de
+  receita; o caixa está fora do patrimônio, então o provento é entrada de verdade. Como
+  transferência, o saldo sairia certo e o provento nunca apareceria em `income` do
+  resumo do mês. A razão inteira está em "Provento como entrada de caixa".
+- **Não apagar a ressalva do provento no `doesNotAnswer` do ganho.** O vazamento deixou de
+  ser estrutural e virou CONDICIONAL AO LANÇAMENTO: quem não lança o provento continua com
+  o ganho subestimado, do mesmo jeito e pelo mesmo valor. Apagar a frase trocaria um
+  vazamento declarado por um não declarado, que é pior do que estava. Ela MUDA de texto
+  conforme o mês tenha ou não provento lançado — o front renderiza como veio e nunca
+  compara com constante.
+- **Não interpolar `toFixed(2)` de dinheiro dentro de frase de usuário.** É o formato do
+  CONTRATO e está certo no payload; dentro de frase vira "R$ 300.00" num app em
+  português. Usar `dinheiroBr` de `common/text/pt-br.ts` — mesma regra da data ISO, no
+  mesmo arquivo e pela mesma razão.
 - **Não pôr `userId` em `index_rates`.** O CDI não é de ninguém, e a exceção à convenção
   multi-tenant está escrita no docblock da entity.
 - **Não introduzir cotação de CRIPTO sem PTAX antes.** A cotação vem em dólar e não há

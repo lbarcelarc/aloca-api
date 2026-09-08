@@ -45,9 +45,45 @@ export class CreateOperationDto {
   @Type(() => Number)
   custodianId: number;
 
-  @ApiProperty({ example: '2026-01-05' })
+  /**
+   * ⚠️ MUDANÇA DE SIGNIFICADO SEM MUDANÇA DE FORMA (Bloco 4b).
+   *
+   * Em DIVIDEND e JCP este campo é a **DATA-EX**, não a data em que o
+   * dinheiro caiu na conta. A forma do campo não mudou — é a mesma string
+   * de data, no mesmo lugar, aceita pelo mesmo validador —, então nada
+   * quebra e nada avisa. O rótulo da TELA é a única coisa que separa quem
+   * informa a data certa de quem informa a errada.
+   *
+   * Por que a data-ex e não a de pagamento: é nela que o preço cai, e é a
+   * queda de preço que `V_fim` e `V_início` da série de patrimônio já
+   * enxergam pelo fechamento. `getNetFlowsByMonth` atribui o provento a
+   * este mês. Informar a data de pagamento aqui MOVE o vazamento em vez de
+   * fechá-lo — e o DOBRA quando as duas datas cruzam a virada do mês.
+   *
+   * A data em que o dinheiro entrou é `paymentDate`, logo abaixo.
+   */
+  @ApiProperty({
+    example: '2026-01-05',
+    description:
+      'Data do evento. Em compra e venda, a data do negócio. Em dividendo ' +
+      'e JCP é a DATA-EX (o dia em que o direito nasceu e o preço caiu), ' +
+      'NÃO a data em que o dinheiro entrou na conta — essa é paymentDate.',
+  })
   @IsDateString()
   operationDate: string;
+
+  @ApiPropertyOptional({
+    example: '2026-02-14',
+    description:
+      'Só em DIVIDEND/JCP, e recusado nos outros tipos com 400. Data em ' +
+      'que o dinheiro entrou na conta. Omitido, vale operationDate (a ' +
+      'data-ex). É esta data que vai na linha de Lançamentos e no saldo ' +
+      'da conta; a data-ex é a que conta no ganho do mês. As duas podem ' +
+      'cair em meses diferentes, e isso está certo.',
+  })
+  @IsOptional()
+  @IsDateString()
+  paymentDate?: string;
 
   /**
    * OPCIONAL, e é isso que permite quem usa só um dos módulos seguir
@@ -60,14 +96,16 @@ export class CreateOperationDto {
   @ApiPropertyOptional({
     example: 42,
     description:
-      'Conta de caixa envolvida. Só em BUY/SELL. Informado, gera uma ' +
-      'TRANSFER vinculada: a compra DEBITA a conta pelo valor financeiro ' +
-      'efetivo (quantidade × preço + taxas) e a venda CREDITA (− taxas). ' +
-      'Omitido, a operação não toca no caixa — é opcional para não ' +
-      'obrigar quem usa só a carteira. Dividendo e JCP ainda não ' +
-      'movimentam caixa (respondem 400): provento é dinheiro NOVO, não o ' +
-      'mesmo dinheiro mudando de lugar, e a decisão de como representá-lo ' +
-      'é de outra rodada.',
+      'Conta de caixa envolvida. Em BUY/SELL gera uma TRANSFER vinculada: ' +
+      'a compra DEBITA a conta pelo valor financeiro efetivo ' +
+      '(quantidade × preço + taxas) e a venda CREDITA (− taxas). Em ' +
+      'DIVIDEND/JCP gera uma INCOME vinculada, creditando a conta pelo ' +
+      'valor recebido na data de pagamento — é receita e não ' +
+      'transferência porque o caixa está fora do patrimônio, então o ' +
+      'provento atravessa a fronteira da carteira para dentro dele. ' +
+      'Split, grupamento e bonificação respondem 400: eles mudam a ' +
+      'quantidade de cotas e não movem dinheiro. Omitido, a operação não ' +
+      'toca no caixa — é opcional para não obrigar quem usa só a carteira.',
   })
   @IsOptional()
   @IsInt()
@@ -147,7 +185,13 @@ export class CreateOperationDto {
 
   @ApiPropertyOptional({
     example: '120.00',
-    description: 'Obrigatório para DIVIDEND/JCP — valor recebido.',
+    description:
+      'Obrigatório para DIVIDEND/JCP — valor LÍQUIDO recebido, o que ' +
+      'aparece no extrato. No JCP isso deixa de fora os 15% retidos na ' +
+      'fonte, e o vazamento é declarado no doesNotAnswer da série de ' +
+      'patrimônio, junto com o IR e o IOF de resgate de renda fixa. ' +
+      'Registrar o valor bruto e o retido separadamente é decisão de ' +
+      'bloco próprio.',
   })
   @ValidateIf(isCashType)
   @Matches(MONEY_REGEX, {

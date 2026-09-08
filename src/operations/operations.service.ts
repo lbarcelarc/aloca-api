@@ -24,9 +24,12 @@ import {
 } from './dto/operation-cash-movement.dto';
 import {
   calculateCashMovementAmount,
+  cashMovementKind,
   cashMovementSides,
   describeCashMovement,
   InvalidCashMovementError,
+  isProvento,
+  movesCash,
 } from './utils/cash-movement.util';
 import { CreateOperationDto } from './dto/create-operation.dto';
 import { UpdateOperationDto } from './dto/update-operation.dto';
@@ -58,6 +61,15 @@ export type OperationWithCashMovement = Operation & {
   cashMovement: OperationCashMovement | null;
 };
 
+/**
+ * Criação de provento pode vir com uma PERGUNTA junto — nunca com uma
+ * recusa. A chave é OMITIDA quando não há o que perguntar: ausente é
+ * "nada a conferir", e um `null` fixo treinaria a ignorar o campo.
+ */
+export type CreatedOperation = OperationWithCashMovement & {
+  custodyHint?: string;
+};
+
 @Injectable()
 export class OperationsService {
   constructor(
@@ -78,7 +90,7 @@ export class OperationsService {
   async create(
     userId: number,
     dto: CreateOperationDto,
-  ): Promise<OperationWithCashMovement> {
+  ): Promise<CreatedOperation> {
     const [asset, custodian] = await Promise.all([
       this.assets.findOne({ where: { id: dto.assetId, userId } }),
       this.custodians.findOne({ where: { id: dto.custodianId, userId } }),
@@ -116,13 +128,26 @@ export class OperationsService {
       throw error;
     }
 
+    this.assertPaymentDateShape(dto);
+
     const account = dto.cashAccountId
       ? await this.resolveCashAccount(userId, dto.cashAccountId, dto.type)
       : null;
 
+    // A pergunta é montada ANTES de gravar, sobre a série que já existia:
+    // depois de salvar, o provento estaria dentro dela — e como ele é
+    // no-op para a posição, não mudaria o número, mas o cálculo passaria a
+    // depender disso continuar verdade.
+    const custodyHint = this.proventoCustodyHint(
+      existing,
+      candidate,
+      asset.ticker,
+      custodian.name,
+    );
+
     if (!account) {
       const saved = await this.operations.save(candidate);
-      return this.withCashMovement(saved, null);
+      return this.created(this.withCashMovement(saved, null), custodyHint);
     }
 
     // Operação e movimento de caixa nascem na MESMA transação de banco.
@@ -130,16 +155,94 @@ export class OperationsService {
     // no portfólio sem o débito na conta — que é exatamente o furo que
     // este bloco veio fechar, agora de forma intermitente e mais difícil
     // de perceber.
-    return this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const saved = await manager.getRepository(Operation).save(candidate);
       const movement = await this.writeCashMovement(
         manager,
         saved,
         asset.ticker,
         account.id,
+        dto.paymentDate ?? saved.operationDate,
       );
       return this.withCashMovement(saved, movement);
     });
+
+    return this.created(result, custodyHint);
+  }
+
+  private created(
+    operation: OperationWithCashMovement,
+    custodyHint: string | null,
+  ): CreatedOperation {
+    return custodyHint ? Object.assign(operation, { custodyHint }) : operation;
+  }
+
+  /**
+   * `paymentDate` só existe em provento, e a recusa é explícita em vez de
+   * silenciosa.
+   *
+   * Em compra e venda a liquidação (D+2 na B3) NÃO é modelada: a operação
+   * e o movimento de caixa acontecem na mesma data, e é assim desde o
+   * Bloco 3c. Aceitar o campo ali e ignorá-lo faria o usuário acreditar
+   * que informou a data em que o dinheiro andou.
+   */
+  private assertPaymentDateShape(dto: CreateOperationDto): void {
+    if (dto.paymentDate === undefined) return;
+    if (isProvento(dto.type)) return;
+
+    throw new BadRequestException(
+      'Informar uma data de pagamento separada só faz sentido em dividendo ' +
+        'e JCP, em que a data-ex e o dia em que o dinheiro cai são eventos ' +
+        'diferentes. Em compra e venda a liquidação não é representada ' +
+        'aqui: o dinheiro anda na data da própria operação.',
+    );
+  }
+
+  /**
+   * PERGUNTA — nunca recusa, nunca diagnóstico — quando o provento cai
+   * sobre custódia ZERO naquele par na data-ex.
+   *
+   * Recusar seria errado, e por dois casos que acontecem direto:
+   *
+   *   1. a data-ex é anterior à venda (comprou, passou a ex, vendeu, e o
+   *      dinheiro só cai semanas depois) — o par pode estar zerado HOJE e
+   *      o fato ser legítimo;
+   *   2. a posição estava em OUTRA corretora na data-ex — transferência de
+   *      custódia zera o par de um lado sem zerar o fato.
+   *
+   * Mas o silêncio total também não serve, e o risco é assimétrico: uma
+   * data-ex digitada errada, num mês em que a posição já não existia,
+   * FABRICA ganho. `netFlow` desconta o provento na data-ex, e a queda de
+   * preço correspondente nunca entrou em `V` porque o papel já tinha sido
+   * vendido. O número sai maior, plausível, e nada o desmente.
+   *
+   * Por isso a forma do `corporateEventHint`: as duas leituras, e conferir.
+   * Afirmar "a data-ex está errada" estaria errado metade das vezes.
+   */
+  private proventoCustodyHint(
+    existing: Operation[],
+    candidate: Operation,
+    ticker: string,
+    custodianName: string,
+  ): string | null {
+    if (!isProvento(candidate.type)) return null;
+
+    // Só o que aconteceu ATÉ a data-ex: a posição de hoje não responde
+    // se havia custódia no dia em que o direito nasceu.
+    const untilExDate = existing.filter(
+      (op) => op.operationDate <= candidate.operationDate,
+    );
+    if (calculatePosition(untilExDate).quantity.greaterThan(0)) return null;
+
+    return (
+      `Na data-ex ${dataBr(candidate.operationDate)} não havia ${ticker} em ` +
+      `custódia em ${custodianName}. Isso é compatível com duas coisas, e ` +
+      'as duas dão o mesmo número: a data informada pode ser a do ' +
+      'PAGAMENTO em vez da data-ex (o direito nasce na data-ex, e é ela ' +
+      'que vai aqui), ou o papel podia estar em outra corretora naquele ' +
+      'dia. Confira antes de seguir: com a data-ex errada, o ganho do mês ' +
+      'sai maior do que foi.'
+    );
   }
 
   /**
@@ -188,6 +291,15 @@ export class OperationsService {
     }
 
     this.assertEditableShape(operation, dto);
+
+    if (dto.paymentDate !== undefined && !isProvento(operation.type)) {
+      throw new BadRequestException(
+        'Informar uma data de pagamento separada só faz sentido em ' +
+          'dividendo e JCP, em que a data-ex e o dia em que o dinheiro cai ' +
+          'são eventos diferentes. Em compra e venda a liquidação não é ' +
+          'representada aqui: o dinheiro anda na data da própria operação.',
+      );
+    }
 
     const before = {
       quantity: operation.quantity,
@@ -238,6 +350,25 @@ export class OperationsService {
       await this.resolveCashAccount(userId, targetAccountId, operation.type);
     }
 
+    // ⚠️ A REGRA É DIFERENTE NOS DOIS CASOS, e trocá-las quebra em
+    // silêncio um lado ou o outro.
+    //
+    // Em COMPRA e VENDA há uma data só: mover a data da operação MOVE a
+    // data em que o dinheiro andou, e é o caso 2 do aviso de
+    // `writeCashMovement`. Preservar a data antiga aqui deixaria o saldo
+    // de dois meses errado sem nada acusar.
+    //
+    // Em PROVENTO são duas: corrigir a data-ex é dizer em que dia o
+    // direito nasceu, e o dinheiro entrou no dia em que entrou. Movê-lo
+    // junto reescreveria o saldo de um mês por causa de uma correção que
+    // não é sobre ele. Sem data de pagamento no corpo, vale a que a linha
+    // já tem — e, na ausência de linha, a própria data-ex.
+    const targetPaymentDate = isProvento(operation.type)
+      ? (dto.paymentDate ??
+        (existingMovement ? String(existingMovement.dueDate) : null) ??
+        operation.operationDate)
+      : operation.operationDate;
+
     let cashMovementChange = CashMovementChange.NONE;
     let nextFields: ReturnType<typeof this.cashMovementFields> | null = null;
 
@@ -251,6 +382,7 @@ export class OperationsService {
         asset.ticker,
         targetAccountId,
         this.cashAmountOf(operation),
+        targetPaymentDate,
       );
       cashMovementChange = movementDiffers(existingMovement, nextFields)
         ? CashMovementChange.UPDATED
@@ -299,6 +431,7 @@ export class OperationsService {
               persisted,
               asset.ticker,
               targetAccountId!,
+              targetPaymentDate,
             ),
           );
 
@@ -324,6 +457,32 @@ export class OperationsService {
     result.operation = saved;
     result.cashMovementChange = cashMovementChange;
     result.detachedFromImportBatch = detachedFromImportBatch;
+
+    // A pergunta vale aqui pela mesma razão que na criação, e com mais
+    // força: corrigir a data-ex é exatamente o caminho que ela sugere, e
+    // sem repeti-la a correção poderia trocar uma data errada por outra
+    // sem nada dizer. A série é a MESMA que `assertCustodyHolds` acabou de
+    // percorrer, sem a operação editada — ela é no-op para a posição.
+    if (isProvento(operation.type)) {
+      const hint = this.proventoCustodyHint(
+        (
+          await this.findForPosition(
+            userId,
+            operation.assetId,
+            operation.custodianId,
+          )
+        ).filter((op) => op.id !== operation.id),
+        operation,
+        asset.ticker,
+        (
+          await this.custodians.findOne({
+            where: { id: operation.custodianId, userId },
+            withDeleted: true,
+          })
+        )?.name ?? 'sua corretora',
+      );
+      if (hint) result.custodyHint = hint;
+    }
 
     if (ledgerChanged) {
       // O mês mais ANTIGO entre o de antes e o de depois: mover a data
@@ -435,11 +594,11 @@ export class OperationsService {
     cashAccountId: number,
     type: OperationType,
   ): Promise<Account> {
-    if (type !== OperationType.BUY && type !== OperationType.SELL) {
+    if (!movesCash(type)) {
       throw new BadRequestException(
-        'Só compra e venda movimentam caixa. Dividendo e JCP creditam ' +
-          'dinheiro NOVO na conta, que não é o mesmo dinheiro mudando de ' +
-          'lugar — representá-los é decisão de outra rodada.',
+        'Split, grupamento e bonificação não movimentam caixa: eles mudam ' +
+          'a quantidade de cotas, e nenhum dinheiro atravessa a fronteira ' +
+          'da carteira por causa deles.',
       );
     }
 
@@ -487,27 +646,34 @@ export class OperationsService {
    *
    * ================================================================
    *
-   * Grava a TRANSFER vinculada. É TRANSFER e nunca EXPENSE: aportar não é
-   * gastar, e uma despesa aqui tornaria o relatório de gasto por categoria
-   * inutilizável em qualquer mês com aporte.
+   * Grava a linha de caixa vinculada. Em compra e venda ela é TRANSFER e
+   * nunca EXPENSE: aportar não é gastar, e uma despesa aqui tornaria o
+   * relatório de gasto por categoria inutilizável em qualquer mês com
+   * aporte. Em PROVENTO ela é INCOME, porque o dinheiro atravessa a
+   * fronteira da carteira para dentro do caixa, que está fora do
+   * patrimônio — o tipo sai de `cashMovementKind`, nunca escrito à mão.
    *
-   * Nasce PAID com `paidAt` na data da operação: operação é fato
-   * consumado, e uma transferência PENDING não moveria saldo nenhum —
-   * o débito não apareceria, que é o estado que se quer sair.
+   * Nasce PAID: operação é fato consumado, e uma linha PENDING não moveria
+   * saldo nenhum — o movimento não apareceria, que é o estado do qual se
+   * quer sair.
    */
   private async writeCashMovement(
     manager: EntityManager,
     operation: Operation,
     ticker: string,
     cashAccountId: number,
+    paymentDate: string,
   ): Promise<Transaction> {
     const amount = this.cashAmountOf(operation);
 
     const repo = manager.getRepository(Transaction);
     const movement = repo.create({
       userId: operation.userId,
-      type: TransactionKind.TRANSFER,
       status: TransactionStatus.PAID,
+      // Sem categoria nos dois casos, e por razões diferentes: a
+      // transferência não tem gasto a classificar, e o provento tem a
+      // classificação no ATIVO que o pagou, que mora na operação. O CHECK
+      // exige que as duas fiquem nulas na forma vinculada.
       categoryId: null,
       categoryNameSnapshot: null,
       operationId: operation.id,
@@ -516,31 +682,63 @@ export class OperationsService {
       installmentTotal: 1,
       installmentPlanAmount: null,
       notes: null,
-      ...this.cashMovementFields(operation, ticker, cashAccountId, amount),
+      ...this.cashMovementFields(
+        operation,
+        ticker,
+        cashAccountId,
+        amount,
+        paymentDate,
+      ),
     });
 
     return repo.save(movement);
   }
 
   /**
-   * Os campos que DEPENDEM da operação — valor, direção, conta e as três
-   * datas. Um lugar só, usado pela criação e pela edição: são exatamente
-   * os quatro casos do aviso acima, e mantê-los em duas listas seria a
-   * forma mais fácil de a edição esquecer de mexer numa data.
+   * Os campos que DEPENDEM da operação — valor, tipo, direção, conta e as
+   * três datas. Um lugar só, usado pela criação e pela edição: são
+   * exatamente os quatro casos do aviso acima, e mantê-los em duas listas
+   * seria a forma mais fácil de a edição esquecer de mexer numa data.
+   *
+   * ---
+   * AS DUAS DATAS DO PROVENTO, E POR QUE ELAS NÃO SÃO A MESMA
+   *
+   * Em compra e venda há uma data só: a liquidação em D+2 não é modelada,
+   * e `paymentDate` é recusado ali (ver `assertPaymentDateShape`).
+   *
+   * Em dividendo e JCP são duas, e cada uma serve um consumidor:
+   *
+   *   - `operationDate` é a DATA-EX. É ela que `getNetFlowsByMonth` usa,
+   *     porque a queda de preço acontece nela e é ela que `V_fim` e
+   *     `V_início` já enxergam pelo fechamento.
+   *   - `paymentDate` é quando o dinheiro entra na conta, e é ela que vai
+   *     nas três datas desta linha — o saldo só pode mudar quando o
+   *     dinheiro existe.
+   *
+   * Atribuir o fluxo na data de PAGAMENTO apenas moveria o vazamento e o
+   * DOBRARIA quando as duas cruzam a virada do mês (ex em 28/07, pagamento
+   * em 15/08 — o caso comum): julho ficaria subestimado pelo valor cheio e
+   * agosto superestimado pelo mesmo valor.
+   *
+   * Consequência assumida: um provento com ex em julho e pagamento em
+   * agosto aparece na receita de AGOSTO e no ganho de JULHO. Os dois estão
+   * certos, e é por isso que a resposta carrega as duas datas.
    */
   private cashMovementFields(
     operation: Operation,
     ticker: string,
     cashAccountId: number,
     amount: Decimal,
+    paymentDate: string,
   ) {
     return {
       amount,
+      type: cashMovementKind(operation.type),
       description: describeCashMovement(operation, ticker),
       ...cashMovementSides(operation.type, cashAccountId),
-      competenceDate: normalizeToFirstOfMonth(operation.operationDate),
-      dueDate: operation.operationDate,
-      paidAt: new Date(`${operation.operationDate}T12:00:00.000Z`),
+      competenceDate: normalizeToFirstOfMonth(paymentDate),
+      dueDate: paymentDate,
+      paidAt: new Date(`${paymentDate}T12:00:00.000Z`),
     };
   }
 
@@ -657,12 +855,19 @@ export class OperationsService {
       cashMovement = new OperationCashMovement();
       cashMovement.transactionId = movement.id;
       // Numa compra a conta está na origem; numa venda, no destino — o
-      // outro lado é o investimento, que não é conta nenhuma.
+      // outro lado é o investimento, que não é conta nenhuma. No provento
+      // ela está na origem também, porque INCOME exige `accountId`.
       cashMovement.accountId = (movement.accountId ??
         movement.destinationAccountId)!;
-      cashMovement.direction = movement.accountId
-        ? CashMovementDirection.DEBIT
-        : CashMovementDirection.CREDIT;
+      cashMovement.kind = movement.type;
+      // A direção sai do TIPO, não da coluna preenchida. Deduzi-la de
+      // `accountId` acertava enquanto só havia TRANSFER (lá a origem é
+      // sempre a saída) e passou a mentir no provento, que tem a conta na
+      // origem e o dinheiro ENTRANDO: um crédito apareceria como débito.
+      cashMovement.direction =
+        movement.type === TransactionKind.INCOME || !movement.accountId
+          ? CashMovementDirection.CREDIT
+          : CashMovementDirection.DEBIT;
       cashMovement.amount = movement.amount;
       cashMovement.paidAt = movement.paidAt;
     }

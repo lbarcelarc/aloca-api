@@ -21,7 +21,14 @@ import {
   SnapshotValuation,
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
-import { MesBr, concordar, contar, dataBr, mesBr } from '../common/text/pt-br';
+import {
+  MesBr,
+  concordar,
+  contar,
+  dataBr,
+  dinheiroBr,
+  mesBr,
+} from '../common/text/pt-br';
 import { conflict, semCampo } from '../common/http/conflict';
 import {
   PriceHistory,
@@ -94,6 +101,11 @@ const ALL_CLASSES = [
   AssetClass.CRIPTO,
   AssetClass.RENDA_FIXA,
 ];
+
+/** Quantos proventos o mês teve e quanto somam — ver `proventoClause`. */
+type ProventoTally = { count: number; total: Decimal };
+
+const SEM_PROVENTO: ProventoTally = { count: 0, total: new Decimal(0) };
 
 @Injectable()
 export class PatrimonySnapshotService {
@@ -325,11 +337,18 @@ export class PatrimonySnapshotService {
     const previous = from ? await this.pointBefore(userId, first) : null;
     const ordered = previous ? [previous, ...points] : points;
 
-    const flows = await this.patrimony.getNetFlowsByMonth(
-      userId,
-      ordered[0].referenceMonth,
-      ordered[ordered.length - 1].referenceMonth,
-    );
+    const [flows, proventos] = await Promise.all([
+      this.patrimony.getNetFlowsByMonth(
+        userId,
+        ordered[0].referenceMonth,
+        ordered[ordered.length - 1].referenceMonth,
+      ),
+      this.patrimony.getProventoCountsByMonth(
+        userId,
+        ordered[0].referenceMonth,
+        ordered[ordered.length - 1].referenceMonth,
+      ),
+    ]);
 
     for (let i = 0; i < points.length; i += 1) {
       const point = points[i];
@@ -338,6 +357,7 @@ export class PatrimonySnapshotService {
         before,
         point,
         flows.get(point.referenceMonth) ?? new Decimal(0),
+        proventos.get(point.referenceMonth) ?? SEM_PROVENTO,
       );
     }
   }
@@ -375,11 +395,14 @@ export class PatrimonySnapshotService {
     const point = this.toPoint(referenceMonth, PatrimonyBasis.MARKET, doMes);
 
     const before = await this.pointBefore(userId, referenceMonth);
-    const flows = await this.patrimony.getNetFlowsByMonth(
-      userId,
-      referenceMonth,
-      referenceMonth,
-    );
+    const [flows, proventos] = await Promise.all([
+      this.patrimony.getNetFlowsByMonth(userId, referenceMonth, referenceMonth),
+      this.patrimony.getProventoCountsByMonth(
+        userId,
+        referenceMonth,
+        referenceMonth,
+      ),
+    ]);
 
     return {
       referenceMonth,
@@ -387,6 +410,7 @@ export class PatrimonySnapshotService {
         before,
         point,
         flows.get(referenceMonth) ?? new Decimal(0),
+        proventos.get(referenceMonth) ?? SEM_PROVENTO,
       ),
     };
   }
@@ -444,6 +468,7 @@ export class PatrimonySnapshotService {
     before: PatrimonySnapshotPoint | null,
     point: PatrimonySnapshotPoint,
     netFlow: Decimal,
+    proventos: ProventoTally,
   ): SnapshotMonthlyGain {
     const gain = new SnapshotMonthlyGain();
     gain.previousMonth = before?.referenceMonth ?? null;
@@ -452,7 +477,7 @@ export class PatrimonySnapshotService {
     gain.netFlow = netFlow;
     gain.value = null;
     gain.refusedBecause = null;
-    gain.doesNotAnswer = this.gainDoesNotAnswer(point);
+    gain.doesNotAnswer = this.gainDoesNotAnswer(point, proventos);
 
     if (!before) {
       gain.refusedBecause =
@@ -530,20 +555,37 @@ export class PatrimonySnapshotService {
   /**
    * O que a conta NÃO vê, e sai em todo ponto — inclusive nos que têm ganho.
    *
-   * O vazamento do provento é estrutural: dividendo e JCP não são
-   * registrados como saída da carteira, então na data-ex o preço cai, a
-   * posição não muda e o ganho fica menor exatamente pelo valor deles. No
-   * Brasil isso é quase toda carteira — sem esta frase, a carteira de
-   * dividendos pareceria a que menos rende, que é a conclusão oposta à
-   * verdade.
+   * ---
+   * ⚠️ A FRASE DO PROVENTO MUDOU DE TEXTO EM VEZ DE SAIR (Bloco 4b)
+   *
+   * Antes do bloco, dividendo e JCP não eram registrados como saída da
+   * carteira: na data-ex o preço caía, a posição não mudava, e o ganho
+   * saía menor exatamente pelo valor do provento. O vazamento era
+   * ESTRUTURAL, e a frase dizia isso.
+   *
+   * Agora o provento lançado entra em `netFlow`, e o vazamento passou a ser
+   * CONDICIONAL AO LANÇAMENTO. Apagar a frase teria sido o erro: quem não
+   * lança o provento continua com o ganho subestimado, do mesmo jeito e
+   * pelo mesmo valor, e passaria a não ter nada na tela dizendo isso —
+   * um vazamento declarado viraria um vazamento não declarado, que é pior
+   * do que estava. No Brasil isso é quase toda carteira: sem a frase, a
+   * carteira de dividendos pareceria a que menos rende, que é a conclusão
+   * oposta à verdade.
+   *
+   * Então a frase passa a DIZER O ESTADO: quantos proventos entraram neste
+   * mês, e que o que não foi lançado continua fora. Um mês sem provento
+   * lançado recebe a frase inteira de antes — é indistinguível de um mês
+   * sem provento nenhum, e é justamente isso que ela precisa admitir.
+   *
+   * O JCP some com os 15% retidos na fonte de qualquer jeito, porque
+   * `totalAmount` é o líquido creditado — mesma família do IR e do IOF de
+   * um resgate de renda fixa, e por isso a mesma frase.
    */
-  private gainDoesNotAnswer(point: PatrimonySnapshotPoint): string {
-    const partes = [
-      'O ganho NÃO inclui dividendos e JCP: eles não são registrados como ' +
-        'saída da carteira, então na data-ex o preço cai, a posição não muda ' +
-        'e o ganho sai menor exatamente pelo valor do provento. O mesmo vale ' +
-        'para o IR e o IOF retidos num resgate de renda fixa',
-    ];
+  private gainDoesNotAnswer(
+    point: PatrimonySnapshotPoint,
+    proventos: ProventoTally,
+  ): string {
+    const partes = [this.proventoClause(proventos)];
 
     if (point.composition.positionsAtCost > 0) {
       partes.push(
@@ -555,6 +597,34 @@ export class PatrimonySnapshotService {
     }
 
     return `${partes.join('; ')}.`;
+  }
+
+  /**
+   * A cláusula do provento, nos dois estados. Ela nunca some: o segundo
+   * período vale igual nos dois, porque o app não tem como saber o que não
+   * foi lançado.
+   */
+  private proventoClause(proventos: ProventoTally): string {
+    if (proventos.count === 0) {
+      return (
+        'O ganho não inclui dividendos e JCP: nenhum foi registrado neste ' +
+        'mês, e provento não registrado não é descontado da carteira — na ' +
+        'data-ex o preço cai, a posição não muda e o ganho sai menor ' +
+        'exatamente pelo valor dele. O mesmo vale para o IR e o IOF ' +
+        'retidos num resgate de renda fixa'
+      );
+    }
+
+    return (
+      `O ganho já desconta ${contar(proventos.count, 'provento', 'proventos')} ` +
+      `registrado${proventos.count > 1 ? 's' : ''} neste mês, somando ` +
+      `R$ ${dinheiroBr(proventos.total)} — mas só o que foi registrado: ` +
+      'dividendo ou JCP que você não lançou continua saindo da carteira ' +
+      'sem ser contado, e faz o ganho parecer menor do que foi. No JCP, os ' +
+      '15% retidos na fonte ficam de fora mesmo quando ele é lançado, ' +
+      'porque o valor guardado é o líquido — como o IR e o IOF retidos num ' +
+      'resgate de renda fixa'
+    );
   }
 
   /**

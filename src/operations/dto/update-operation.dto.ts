@@ -102,11 +102,26 @@ export class UpdateOperationDto {
     example: '2026-01-05',
     description:
       'Reordena a operação no ledger e, se houver movimento de caixa, ' +
-      'move a data em que o dinheiro andou.',
+      'move a data em que o dinheiro andou. EXCEÇÃO em dividendo e JCP: ' +
+      'ali este campo é a DATA-EX, e corrigi-la NÃO move a data de ' +
+      'pagamento — o dinheiro entrou no dia em que entrou. Para mover o ' +
+      'crédito, use paymentDate.',
   })
   @IsOptional()
   @IsDateString()
   operationDate?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-02-14',
+    description:
+      'Só em DIVIDEND/JCP, recusado nos outros tipos com 400. Move as ' +
+      'três datas da linha de caixa (competência, vencimento e pagamento) ' +
+      'e, com elas, o mês em que o crédito entra no saldo. Omitido, a ' +
+      'data de pagamento que já estava é preservada.',
+  })
+  @IsOptional()
+  @IsDateString()
+  paymentDate?: string;
 
   @ApiPropertyOptional({ example: 'Corrigido pela nota', maxLength: 500 })
   @IsOptional()
