@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js';
+import { decimalBr } from '../../common/text/pt-br';
 
 /**
  * Desdobramentos que a heurística reconhece.
@@ -113,7 +114,7 @@ export function corporateEventHint(
     hint.ratio = ratio.toFixed(2);
     hint.compatibleSplit = `1:${candidate}`;
     hint.question =
-      `O preço médio está ${ratio.toFixed(2)}x a cotação de hoje. Isso é ` +
+      `O preço médio está ${decimalBr(ratio)}x a cotação de hoje. Isso é ` +
       `compatível com um desdobramento 1:${candidate} que não tenha sido ` +
       'importado — a importação da B3 não traz evento corporativo, e ele ' +
       'precisa ser lançado à mão. Também pode ser apenas queda do papel: ' +

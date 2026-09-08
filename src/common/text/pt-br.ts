@@ -68,6 +68,9 @@ export function mesBr(valor: string | Date): string {
 /**
  * `Decimal(1234.5)` vira `1.234,50`, para ir DENTRO de frase.
  *
+ * `casas` é parâmetro porque nem todo decimal em frase é dinheiro: uma razão
+ * de preço médio (`2,00x`) sofre da mesma doença e não é um valor monetário.
+ *
  * É a mesma doença que a data ISO, e por isso mora neste arquivo: o
  * `toFixed(2)` do `decimal.js` devolve `300.00`, que é o formato do
  * CONTRATO — e o contrato está certo, porque `1234.50` não tem ambiguidade
@@ -82,12 +85,29 @@ export function mesBr(valor: string | Date): string {
  * NÃO devolve o "R$": o símbolo é da frase, não do número, e embuti-lo
  * impediria de escrever "de R$ 300,00 a R$ 500,00" sem repetição.
  */
-export function dinheiroBr(valor: { toFixed(casas: number): string }): string {
-  const [inteiro, centavos] = valor.toFixed(2).split('.');
+export function decimalBr(
+  valor: { toFixed(casas: number): string },
+  casas = 2,
+): string {
+  const [inteiro, decimais] = valor.toFixed(casas).split('.');
   const negativo = inteiro.startsWith('-');
   const digitos = negativo ? inteiro.slice(1) : inteiro;
   const comMilhar = digitos.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return `${negativo ? '-' : ''}${comMilhar},${centavos}`;
+  const sinal = negativo ? '-' : '';
+  return decimais ? `${sinal}${comMilhar},${decimais}` : `${sinal}${comMilhar}`;
+}
+
+/**
+ * `decimalBr` com as 2 casas do dinheiro.
+ *
+ * Existe como nome próprio, e não como `decimalBr(v, 2)` espalhado, porque
+ * o nome declara a INTENÇÃO no ponto de uso: quem lê `dinheiroBr(saldo)`
+ * sabe que aquilo é dinheiro, e quem for mexer na escala do dinheiro tem um
+ * lugar só para mexer. `decimalBr` fica para o que NÃO é dinheiro — uma
+ * razão, um multiplicador —, onde chamar de "dinheiro" seria mentira.
+ */
+export function dinheiroBr(valor: { toFixed(casas: number): string }): string {
+  return decimalBr(valor, 2);
 }
 
 /** `mesBr` com a inicial maiúscula, para começo de frase. */

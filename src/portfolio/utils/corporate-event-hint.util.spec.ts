@@ -105,7 +105,11 @@ describe('corporateEventHint', () => {
     });
 
     it('nomeia a razão observada, para a conta ser conferível', () => {
-      expect(hint.question).toContain('2.00x');
+      // Vírgula decimal: a frase chega à TELA, e o app é inteiro em
+      // português. `toFixed` é o formato do contrato e não entra em frase —
+      // ver a família "decimal com ponto" em `user-facing-text.spec.ts`.
+      expect(hint.question).toContain('2,00x');
+      expect(hint.question).not.toContain('2.00x');
     });
   });
 });

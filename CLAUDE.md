@@ -152,6 +152,11 @@ do rótulo que viaja com o dado. A consequência é direta: "Rode POST
 `/patrimony/snapshots/backfill`" aparecia para quem não tem terminal, ao lado de um botão
 que faz exatamente isso.
 
+**A varredura cobre CINCO famílias**: rota citada, nome de campo do contrato, jargão de
+manutenção, plural entre parênteses, data ISO — e, desde 08/09/2026, **decimal com
+ponto**. As cinco são a mesma doença: o formato do CONTRATO interpolado dentro de frase,
+e a frase chegando à tela como veio.
+
 **A varredura achou 15 ocorrências, não as duas que se conheciam** — em 8 arquivos, e a
 mais surpreendente não estava em service nenhum: `REASON_IDENTITY`, em
 `operations/dto/update-operation.dto.ts`, alimenta **o Swagger E o `@Validate` do
@@ -185,6 +190,42 @@ em DTO.
 
 Verificado por mutação em 28/08/2026: devolver uma citação de rota a uma mensagem derruba
 o teste, com arquivo e linha na saída.
+
+#### A quinta família: decimal com ponto (08/09/2026)
+
+`toFixed(2)` devolve `300.00`. Está CERTO no payload — é como o
+`DecimalSerializerInterceptor` serializa todo valor, e `1234.50` não tem ambiguidade entre
+máquinas. O erro é o de sempre: pôr isso dentro de frase. O caso que trouxe a família saía
+*"somando R$ 300.00"* ao lado de uma barra escrita "R$ 300,00" pelo `aloca-web`.
+
+**Dois sinais, no mesmo desenho da data**, porque o número quase nunca está escrito no
+literal — ele é INTERPOLADO: o literal (`\d\.\d{2}`) e a EXPRESSÃO (`.toFixed(`).
+Com só o primeiro, o caso real escaparia — medido por mutação.
+
+**A varredura achou UMA ocorrência que eu não conhecia**: a razão do preço médio no
+`corporateEventHint`, que saía "2.00x". Ela é o motivo de `decimalBr(valor, casas)` existir
+ao lado de `dinheiroBr`: **nem todo decimal em frase é dinheiro**, e chamar um
+multiplicador de "dinheiro" no ponto de uso seria mentira. `dinheiroBr` fica como o nome
+que declara intenção onde É dinheiro.
+
+**Três exclusões deliberadas:** `ex: "123.45"` das mensagens de DTO (a frase ensina o que
+DIGITAR, e o campo aceita ponto — já saíam por `CAMPO_PREFIXO`, e a coincidência não é
+sorte: as duas exclusões existem porque a frase fala do formato de ENTRADA); inteiro, que
+não tem separador decimal; e milhar pt-BR (`1.234,56`), que o `(?!\d)` deixa passar
+porque ali o ponto já é o separador certo.
+
+**O ramo do decimal NÃO consulta `FORMATADO`, ao contrário do da data, e a diferença está
+escrita no código**: `NUMERO_CRU` casa `.toFixed(`, que nenhum formatador contém — a
+condição seria sempre verdadeira. Condição morta com cara de garantia é a família de teste
+vazio que este arquivo já catalogou sete vezes, e ela foi PEGA por mutação: tirar
+`!FORMATADO` do ramo não derrubava nada. `dinheiroBr` continua em `FORMATADO`, e agora
+pela razão real — é a família da DATA que precisa dele, porque `dinheiroBr(monthlyTotal)`
+carrega o radical "month" e seria acusado de data ISO.
+
+Verificado por mutação em 08/09/2026 (5 mutações, 5 quebras): desligar a família derruba
+1; deixar só o sinal do literal derruba 1; tirar `dinheiroBr` de `FORMATADO` derruba 1;
+tirar o lookahead do milhar derruba 1; e devolver o `toFixed` ao `corporateEventHint`
+derruba 1.
 
 ### Testes de constraint (`src/transactions/transaction-constraints.spec.ts`)
 
@@ -3270,10 +3311,11 @@ CPU.
   vazamento declarado por um não declarado, que é pior do que estava. Ela MUDA de texto
   conforme o mês tenha ou não provento lançado — o front renderiza como veio e nunca
   compara com constante.
-- **Não interpolar `toFixed(2)` de dinheiro dentro de frase de usuário.** É o formato do
-  CONTRATO e está certo no payload; dentro de frase vira "R$ 300.00" num app em
-  português. Usar `dinheiroBr` de `common/text/pt-br.ts` — mesma regra da data ISO, no
-  mesmo arquivo e pela mesma razão.
+- **Não interpolar `toFixed()` dentro de frase de usuário.** É o formato do CONTRATO e
+  está certo no payload; dentro de frase vira "R$ 300.00" num app em português. Usar
+  `dinheiroBr` (dinheiro) ou `decimalBr` (o que não é dinheiro — razão, multiplicador) de
+  `common/text/pt-br.ts`. Mesma regra da data ISO, no mesmo arquivo e pela mesma razão, e
+  **a varredura de `user-facing-text.spec.ts` passou a pegar** desde 08/09/2026.
 - **Não pôr `userId` em `index_rates`.** O CDI não é de ninguém, e a exceção à convenção
   multi-tenant está escrita no docblock da entity.
 - **Não introduzir cotação de CRIPTO sem PTAX antes.** A cotação vem em dólar e não há

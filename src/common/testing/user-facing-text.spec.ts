@@ -211,7 +211,8 @@ const CAMPO_PREFIXO = /^[a-z][a-zA-Z]*\s+(deve|aceita|precisa|não)\b/;
 const PROSA = /[a-zà-ú]{3,}\s+[a-zà-ú]{2,}\s+[a-zà-ú]{2,}/i;
 
 /** Os formatadores de `common/text/pt-br` — usá-los É a correção. */
-const FORMATADO = /\b(dataBr|mesBr|MesBr|contar|concordar)\s*\(/;
+const FORMATADO =
+  /\b(dataBr|mesBr|MesBr|contar|concordar|dinheiroBr|decimalBr)\s*\(/;
 
 /**
  * Identificador que carrega data, dentro de `${…}` ou colado por `+`.
@@ -246,6 +247,48 @@ const BASIS_ENUM = /\bbasis\s+(MARKET|COST)\b/;
 const JARGAO = /\bbackfill\b/i;
 const PLURAL_PARENTESE = /\((?:ões|es|s|ram|aram|eis|is|a)\)/;
 const DATA_ISO = /\b\d{4}-\d{2}(-\d{2})?\b/;
+
+/**
+ * DECIMAL COM PONTO — a quarta família, e a MESMA doença das três anteriores.
+ *
+ * `toFixed(2)` devolve `300.00`. Isso está CERTO no payload: é o formato do
+ * contrato, é como o `DecimalSerializerInterceptor` serializa todo valor
+ * monetário, e `1234.50` não tem ambiguidade entre máquinas. O erro é o de
+ * sempre — interpolar o formato do contrato DENTRO de frase, e a frase chega
+ * à tela como veio.
+ *
+ * Medido em 08/09/2026, e é o caso que trouxe esta família: a ressalva do
+ * ganho saía *"somando R$ 300.00"* num app inteiro em português, ao lado de
+ * uma barra que o `aloca-web` escreve "R$ 300,00". Mesmo número, duas
+ * grafias, na mesma tela. Havia uma segunda ocorrência no
+ * `AccountsService`, achada só porque eu fui procurar — que é exatamente a
+ * condição que esta guarda existe para eliminar.
+ *
+ * ---
+ * OS DOIS SINAIS, E POR QUE O LITERAL SOZINHO NÃO BASTA
+ *
+ * O número raramente está escrito no literal: ele é INTERPOLADO. Por isso o
+ * sinal forte é a EXPRESSÃO — um `.toFixed(` colado na frase —, no mesmo
+ * desenho que `pareceData` já usa para a data. O literal cobre o caso do
+ * número escrito à mão dentro da frase.
+ *
+ * ---
+ * O QUE ISTO NÃO ACUSA, E É DELIBERADO
+ *
+ * - **`ex: "123.45"` nas mensagens de DTO** (`amount deve ser um valor
+ *   monetário válido, ex: "123.45"`). Ali o ponto está CERTO: a frase ensina
+ *   o que digitar no campo, e o campo aceita ponto. Já saem por
+ *   `CAMPO_PREFIXO`, que existia antes desta família — e a coincidência não é
+ *   sorte: as duas exclusões têm a mesma razão, que é a frase falar do
+ *   FORMATO DE ENTRADA e não de um valor.
+ * - **Inteiro** (`3 posições`, `10000 linhas`, `2 MB`). Inteiro não tem
+ *   separador decimal, e `contar` já cuida do plural. Exigir vírgula onde não
+ *   há casa decimal seria ruído.
+ * - **Milhar em pt-BR** (`1.234,56`): o `(?!\d)` depois das duas casas o
+ *   deixa passar, porque ali o ponto JÁ é o separador de milhar correto.
+ */
+const DECIMAL_PONTO = /\d\.\d{2}(?!\d)/;
+const NUMERO_CRU = /\.toFixed\s*\(/;
 
 interface Literal {
   texto: string;
@@ -362,6 +405,14 @@ export function familiasDe(literal: Literal): string[] {
   ) {
     familias.push('data ISO');
   }
+  // Sem `!FORMATADO` aqui, ao contrário da data: `NUMERO_CRU` casa
+  // `.toFixed(`, e nenhum formatador de `pt-br` o contém — a condição seria
+  // sempre verdadeira, e condição morta com cara de garantia é o que este
+  // projeto já catalogou sete vezes. `dinheiroBr` está em `FORMATADO` pela
+  // família da DATA: `dinheiroBr(monthlyTotal)` carrega o radical "month".
+  if (DECIMAL_PONTO.test(texto) || expressoes.some((e) => NUMERO_CRU.test(e))) {
+    familias.push('decimal com ponto');
+  }
 
   return familias;
 }
@@ -395,7 +446,7 @@ function varrer(): Ocorrencia[] {
   return achados;
 }
 
-/** As quatro famílias, sobre literais que parecem frase. */
+/** As cinco famílias, sobre literais que parecem frase. */
 function varrerFamilias(): Ocorrencia[] {
   const achados: Ocorrencia[] = [];
 
@@ -483,7 +534,7 @@ describe('texto que chega ao usuário', () => {
    * REPROVADO, e um caso legítimo vizinho que precisa PASSAR. Sem o segundo,
    * a guarda poderia acusar tudo e continuar "funcionando".
    */
-  describe('as quatro famílias — cada uma com o caso que ela deve pegar', () => {
+  describe('as cinco famílias — cada uma com o caso que ela deve pegar', () => {
     const frase = (texto: string) => familiasDe(literais(`\`${texto}\``)[0]);
 
     it('pega nome de campo do contrato, e não pega a palavra comum', () => {
@@ -535,6 +586,48 @@ describe('texto que chega ao usuário', () => {
       );
       expect(
         frase('${contar(n, "posição", "posições")} entrou pelo custo hoje'),
+      ).toEqual([]);
+    });
+
+    it('pega decimal com ponto, escrito e interpolado, e não pega o formatado', () => {
+      // O caso que trouxe esta família: "somando R$ 300.00" num app inteiro
+      // em português, ao lado de uma barra escrita "R$ 300,00".
+      expect(
+        frase('o ganho já desconta os proventos, somando R$ 300.00'),
+      ).toContain('decimal com ponto');
+      expect(
+        frase('o ganho já desconta os proventos, somando ${total.toFixed(2)}'),
+      ).toContain('decimal com ponto');
+      // O conserto não pode ser acusado: senão o único jeito de calar a
+      // guarda seria voltar ao ponto.
+      expect(
+        frase('o ganho já desconta os proventos, somando ${dinheiroBr(total)}'),
+      ).toEqual([]);
+      // Nem tudo que leva vírgula é dinheiro: a razão do preço médio sofre
+      // da mesma doença e tem o formatador geral.
+      expect(
+        frase('o preço médio está ${decimalBr(ratio)}x a cotação de hoje'),
+      ).toEqual([]);
+      // E o conserto do dinheiro não pode cair na família da DATA:
+      // `dinheiroBr(monthlyTotal)` carrega o radical "month", e sem
+      // `dinheiroBr` em FORMATADO ele seria acusado de data ISO.
+      expect(
+        frase('o mês fechou com ${dinheiroBr(monthlyTotal)} de entrada'),
+      ).toEqual([]);
+    });
+
+    it('decimal: não acusa inteiro, nem milhar pt-BR, nem exemplo de entrada', () => {
+      // Inteiro não tem separador decimal, e `contar` já cuida do plural.
+      expect(frase('foram lidas 10000 linhas do arquivo enviado')).toEqual([]);
+      expect(frase('o arquivo passa de 2 MB e foi recusado hoje')).toEqual([]);
+      // Aqui o ponto JÁ é o separador de milhar correto.
+      expect(frase('a conta tem saldo de R$ 1.234,56 e não pode sair')).toEqual(
+        [],
+      );
+      // A frase ensina o que DIGITAR no campo, e o campo aceita ponto —
+      // trocar por vírgula ali ensinaria o formato errado.
+      expect(
+        frase('amount deve ser um valor monetário válido, ex: "123.45"'),
       ).toEqual([]);
     });
 
