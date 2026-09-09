@@ -38,6 +38,7 @@ describe('PatrimonySnapshotService', () => {
     getMarketCompositionAt: jest.Mock;
     getFirstMovementDate: jest.Mock;
     getNetFlowsByMonth: jest.Mock;
+    getDatedFlowsByMonth: jest.Mock;
     getProventoCountsByMonth: jest.Mock;
     loadMarketHistory: jest.Mock;
   };
@@ -91,6 +92,7 @@ describe('PatrimonySnapshotService', () => {
       getMarketCompositionAt: jest.fn().mockResolvedValue(composition('1300')),
       getFirstMovementDate: jest.fn().mockResolvedValue(null),
       getNetFlowsByMonth: jest.fn().mockResolvedValue(new Map()),
+      getDatedFlowsByMonth: jest.fn().mockResolvedValue(new Map()),
       getProventoCountsByMonth: jest.fn().mockResolvedValue(new Map()),
       loadMarketHistory: jest.fn().mockResolvedValue({
         history: new PriceHistory(new Map(), []),
@@ -930,6 +932,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     getMarketCompositionAt: jest.Mock;
     getFirstMovementDate: jest.Mock;
     getNetFlowsByMonth: jest.Mock;
+    getDatedFlowsByMonth: jest.Mock;
     getProventoCountsByMonth: jest.Mock;
     loadMarketHistory: jest.Mock;
   };
@@ -976,13 +979,23 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
 
   const serie = async (
     linhas: ReturnType<typeof linha>[],
-    fluxos: Record<string, string> = {},
+    fluxos: Record<string, string | { date: string; amount: string }[]> = {},
     query: Record<string, string> = {},
     proventos: Record<string, { count: number; total: string }> = {},
   ) => {
     repo.find.mockResolvedValue(linhas);
-    patrimony.getNetFlowsByMonth.mockResolvedValue(
-      new Map(Object.entries(fluxos).map(([mes, v]) => [mes, new Decimal(v)])),
+    // Fluxo datado no dia 1 por default: `F` é a soma, então tudo o que os
+    // testes de GANHO já afirmavam continua valendo. Quem precisa exercitar
+    // a data (a rentabilidade) informa `2026-07-25:5000` na chave.
+    patrimony.getDatedFlowsByMonth.mockResolvedValue(
+      new Map(
+        Object.entries(fluxos).map(([mes, v]) => [
+          mes,
+          typeof v === 'string'
+            ? [{ date: mes, amount: new Decimal(v) }]
+            : v.map((f) => ({ date: f.date, amount: new Decimal(f.amount) })),
+        ]),
+      ),
     );
     patrimony.getProventoCountsByMonth.mockResolvedValue(
       new Map(
@@ -1010,6 +1023,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
       getMarketCompositionAt: jest.fn(),
       getFirstMovementDate: jest.fn(),
       getNetFlowsByMonth: jest.fn().mockResolvedValue(new Map()),
+      getDatedFlowsByMonth: jest.fn().mockResolvedValue(new Map()),
       getProventoCountsByMonth: jest.fn().mockResolvedValue(new Map()),
       loadMarketHistory: jest.fn(),
     };
@@ -1125,8 +1139,10 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     repo.find
       .mockResolvedValueOnce([linha('2026-07-01', '11500')])
       .mockResolvedValueOnce([linha('2026-06-01', '10000')]);
-    patrimony.getNetFlowsByMonth.mockResolvedValue(
-      new Map([['2026-07-01', new Decimal('1000')]]),
+    patrimony.getDatedFlowsByMonth.mockResolvedValue(
+      new Map([
+        ['2026-07-01', [{ date: '2026-07-01', amount: new Decimal('1000') }]],
+      ]),
     );
 
     const pontos = await service.findSeries(userId, {
@@ -1136,6 +1152,135 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
 
     expect(pontos[0].monthlyGain!.value?.toFixed(2)).toBe('500.00');
     expect(pontos[0].monthlyGain!.previousMonth).toBe('2026-06-01');
+  });
+
+  describe('a RENTABILIDADE em porcentagem', () => {
+    it('o DIA do aporte muda a taxa — é o que Dietz existe para ver', async () => {
+      // Mesmo V_ini, mesmo V_fim, mesmo aporte: só o dia muda. Um
+      // denominador sem data daria o MESMO número nos dois.
+      const [, tarde] = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '15100')],
+        { '2026-07-01': [{ date: '2026-07-25', amount: '5000' }] },
+      );
+      const [, cedo] = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '15100')],
+        { '2026-07-01': [{ date: '2026-07-01', amount: '5000' }] },
+      );
+
+      // O ganho em reais é o MESMO nos dois; a taxa não.
+      expect(tarde.monthlyGain!.value?.toFixed(2)).toBe('100.00');
+      expect(cedo.monthlyGain!.value?.toFixed(2)).toBe('100.00');
+      // Julho tem 31 dias: peso (31−25)/31. Um 30 escrito à mão daria 0,93 —
+      // e é o erro que o teste de fevereiro em `dietz.util.spec.ts` fecha.
+      expect(tarde.monthlyGain!.percent?.toFixed(2)).toBe('0.91');
+      expect(cedo.monthlyGain!.percent?.toFixed(2)).toBe('0.67');
+    });
+
+    it('mês sem fluxo: a taxa é o ganho sobre o patrimônio inicial', async () => {
+      const [, ponto] = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '10300')],
+        {},
+      );
+
+      expect(ponto.monthlyGain!.percent?.toFixed(2)).toBe('3.00');
+      expect(ponto.monthlyGain!.percentRefusedBecause).toBeNull();
+    });
+
+    it('QUINTA RECUSA: capital exposto pouco tempo não vira taxa', async () => {
+      // O caso medido: vendeu tudo no dia 5, e R$ 100 de ganho viraria
+      // 6,00% — contra 1,07% se a venda fosse no dia 28.
+      const [, ponto] = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '100')],
+        { '2026-07-01': [{ date: '2026-07-05', amount: '-10000' }] },
+      );
+
+      // ⚠️ O GANHO EM REAIS CONTINUA VALENDO. Foram R$ 100 mesmo; o que
+      // não dá para afirmar é a taxa. São dois campos e dois estados.
+      expect(ponto.monthlyGain!.value?.toFixed(2)).toBe('100.00');
+      expect(ponto.monthlyGain!.percent).toBeNull();
+      expect(ponto.monthlyGain!.percentRefusedBecause).toMatch(
+        /ficou investido/,
+      );
+      expect(ponto.monthlyGain!.percentRefusedBecause).toMatch(
+        /ganho em reais continua/,
+      );
+    });
+
+    it('vender tudo TARDE não recusa: o capital esteve lá o mês quase inteiro', async () => {
+      const [, ponto] = await serie(
+        [linha('2026-06-01', '10000'), linha('2026-07-01', '100')],
+        { '2026-07-01': [{ date: '2026-07-28', amount: '-10000' }] },
+      );
+
+      expect(ponto.monthlyGain!.percent).not.toBeNull();
+    });
+
+    it('as QUATRO recusas do ganho levam a taxa junto, sem exceção', async () => {
+      // Troca de base: o ganho é recusado, e a porcentagem não pode
+      // sobreviver a ele — ela é o mesmo G dividido.
+      const [, ponto] = await serie(
+        [
+          linha('2026-06-01', '10000'),
+          linha('2026-07-01', '11500', {
+            valuation: SnapshotValuation.MISTA,
+            positionsAtCost: 1,
+          }),
+        ],
+        {},
+      );
+
+      expect(ponto.monthlyGain!.value).toBeNull();
+      expect(ponto.monthlyGain!.refusedBecause).toBeTruthy();
+      expect(ponto.monthlyGain!.percent).toBeNull();
+      // A razão fica em `refusedBecause`, não duplicada no campo da taxa:
+      // quem recusou foi o ganho.
+      expect(ponto.monthlyGain!.percentRefusedBecause).toBeNull();
+    });
+
+    /**
+     * ⚠️ ACHADO, e é ANTERIOR a este bloco: o mês que sai do zero é recusado
+     * pela TROCA DE BASE, antes de a taxa ser cogitada.
+     *
+     * `compositionOf` ignora linha zerada ao montar o rótulo — decisão certa
+     * e documentada, para que uma carteira só de ações não saia MISTA por
+     * causa das três classes em zero. Mas um ponto INTEIRAMENTE zerado fica
+     * sem rótulo nenhum e cai no default COST, então a sequência
+     * "vazio → com dinheiro" vira COST → MARKET e bate na primeira recusa.
+     *
+     * A recusa é defensável (comparar mês vazio com mês cheio não diz o que
+     * a carteira rendeu), mas a RAZÃO exibida fala de troca de base quando o
+     * que houve foi carteira vazia. Não corrijo aqui: é comportamento do
+     * ganho, não da taxa, e mexer nele de carona misturaria dois blocos.
+     *
+     * A propriedade que este teste queria — Dietz não divide por `V_ini`, e
+     * portanto sobrevive ao início do zero — está provada onde ela mora, em
+     * `dietz.util.spec.ts`.
+     */
+    it('mês que sai do ZERO é recusado antes da taxa, pelo rótulo do ponto', async () => {
+      const [, ponto] = await serie(
+        [linha('2026-06-01', '0'), linha('2026-07-01', '5050')],
+        { '2026-07-01': [{ date: '2026-07-01', amount: '5000' }] },
+      );
+
+      expect(ponto.monthlyGain!.refusedBecause).toMatch(
+        /COST e este como MARKET/,
+      );
+      expect(ponto.monthlyGain!.percent).toBeNull();
+      // A taxa não inventa uma segunda razão: quem recusou foi o ganho.
+      expect(ponto.monthlyGain!.percentRefusedBecause).toBeNull();
+    });
+
+    it('carteira vazia nas duas pontas: recusa própria, sem divisão por zero', async () => {
+      const [, ponto] = await serie(
+        [linha('2026-06-01', '0'), linha('2026-07-01', '0')],
+        {},
+      );
+
+      expect(ponto.monthlyGain!.percent).toBeNull();
+      expect(ponto.monthlyGain!.percentRefusedBecause).toMatch(
+        /capital investido/,
+      );
+    });
   });
 
   describe('a ressalva do provento MUDA de texto, e nunca some', () => {
@@ -1246,7 +1391,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     });
 
     expect(pontos[0].monthlyGain).toBeUndefined();
-    expect(patrimony.getNetFlowsByMonth).not.toHaveBeenCalled();
+    expect(patrimony.getDatedFlowsByMonth).not.toHaveBeenCalled();
   });
 
   /**
@@ -1271,7 +1416,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     repo.find.mockImplementation(
       anteriorDe([linha('2026-05-01', '9000')], [linha('2026-07-01', '11000')]),
     );
-    patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+    patrimony.getDatedFlowsByMonth.mockResolvedValue(new Map());
 
     const pontos = await service.findSeries(userId, {
       basis: PatrimonyBasis.MARKET,
@@ -1288,7 +1433,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     repo.find.mockImplementation(
       anteriorDe([], [linha('2026-07-01', '11000')]),
     );
-    patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+    patrimony.getDatedFlowsByMonth.mockResolvedValue(new Map());
 
     const pontos = await service.findSeries(userId, {
       basis: PatrimonyBasis.MARKET,
@@ -1343,7 +1488,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
           linha('2026-07-01', '11500'),
         ]),
       );
-      patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+      patrimony.getDatedFlowsByMonth.mockResolvedValue(new Map());
 
       const ultimo = await service.getLatestMarketGain(userId);
 
@@ -1356,8 +1501,10 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
       repo.find.mockImplementation(
         banco([linha('2026-06-01', '10000'), linha('2026-07-01', '11500')]),
       );
-      patrimony.getNetFlowsByMonth.mockResolvedValue(
-        new Map([['2026-07-01', new Decimal('1000')]]),
+      patrimony.getDatedFlowsByMonth.mockResolvedValue(
+        new Map([
+          ['2026-07-01', [{ date: '2026-07-01', amount: new Decimal('1000') }]],
+        ]),
       );
 
       const ultimo = await service.getLatestMarketGain(userId);
@@ -1371,11 +1518,11 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
       repo.find.mockImplementation(
         banco([linha('2026-01-01', '1000'), linha('2026-07-01', '11500')]),
       );
-      patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+      patrimony.getDatedFlowsByMonth.mockResolvedValue(new Map());
 
       await service.getLatestMarketGain(userId);
 
-      expect(patrimony.getNetFlowsByMonth).toHaveBeenCalledWith(
+      expect(patrimony.getDatedFlowsByMonth).toHaveBeenCalledWith(
         userId,
         '2026-07-01',
         '2026-07-01',
@@ -1389,7 +1536,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
           linha('2026-07-01', '11500'),
         ]),
       );
-      patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+      patrimony.getDatedFlowsByMonth.mockResolvedValue(new Map());
 
       const ultimo = await service.getLatestMarketGain(userId);
 
@@ -1409,7 +1556,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
       repo.find.mockImplementation(
         banco([linha('2026-05-01', '9000'), linha('2026-07-01', '11500')]),
       );
-      patrimony.getNetFlowsByMonth.mockResolvedValue(new Map());
+      patrimony.getDatedFlowsByMonth.mockResolvedValue(new Map());
 
       const ultimo = await service.getLatestMarketGain(userId);
 

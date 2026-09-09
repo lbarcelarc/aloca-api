@@ -22,10 +22,17 @@ import {
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
 import {
+  DatedFlow,
+  MIN_EXPOSURE_RATIO,
+  dietzDenominator,
+  exposureRatio,
+} from './utils/dietz.util';
+import {
   MesBr,
   concordar,
   contar,
   dataBr,
+  decimalBr,
   dinheiroBr,
   mesBr,
 } from '../common/text/pt-br';
@@ -106,6 +113,11 @@ const ALL_CLASSES = [
 type ProventoTally = { count: number; total: Decimal };
 
 const SEM_PROVENTO: ProventoTally = { count: 0, total: new Decimal(0) };
+
+/** `F` do mês: a soma dos fluxos datados, nunca uma segunda agregação. */
+function somaDe(flows: DatedFlow[]): Decimal {
+  return flows.reduce((total, flow) => total.plus(flow.amount), new Decimal(0));
+}
 
 @Injectable()
 export class PatrimonySnapshotService {
@@ -337,8 +349,11 @@ export class PatrimonySnapshotService {
     const previous = from ? await this.pointBefore(userId, first) : null;
     const ordered = previous ? [previous, ...points] : points;
 
-    const [flows, proventos] = await Promise.all([
-      this.patrimony.getNetFlowsByMonth(
+    // Os fluxos DATADOS servem os dois: `F` é a soma deles (a mesma fonte,
+    // ver o aviso em `getDatedFlowsByMonth`) e o denominador da
+    // rentabilidade precisa do dia de cada um.
+    const [dated, proventos] = await Promise.all([
+      this.patrimony.getDatedFlowsByMonth(
         userId,
         ordered[0].referenceMonth,
         ordered[ordered.length - 1].referenceMonth,
@@ -353,11 +368,13 @@ export class PatrimonySnapshotService {
     for (let i = 0; i < points.length; i += 1) {
       const point = points[i];
       const before = i === 0 ? previous : points[i - 1];
+      const flows = dated.get(point.referenceMonth) ?? [];
       point.monthlyGain = this.gainBetween(
         before,
         point,
-        flows.get(point.referenceMonth) ?? new Decimal(0),
+        somaDe(flows),
         proventos.get(point.referenceMonth) ?? SEM_PROVENTO,
+        flows,
       );
     }
   }
@@ -395,22 +412,28 @@ export class PatrimonySnapshotService {
     const point = this.toPoint(referenceMonth, PatrimonyBasis.MARKET, doMes);
 
     const before = await this.pointBefore(userId, referenceMonth);
-    const [flows, proventos] = await Promise.all([
-      this.patrimony.getNetFlowsByMonth(userId, referenceMonth, referenceMonth),
+    const [dated, proventos] = await Promise.all([
+      this.patrimony.getDatedFlowsByMonth(
+        userId,
+        referenceMonth,
+        referenceMonth,
+      ),
       this.patrimony.getProventoCountsByMonth(
         userId,
         referenceMonth,
         referenceMonth,
       ),
     ]);
+    const flows = dated.get(referenceMonth) ?? [];
 
     return {
       referenceMonth,
       gain: this.gainBetween(
         before,
         point,
-        flows.get(referenceMonth) ?? new Decimal(0),
+        somaDe(flows),
         proventos.get(referenceMonth) ?? SEM_PROVENTO,
+        flows,
       ),
     };
   }
@@ -469,6 +492,7 @@ export class PatrimonySnapshotService {
     point: PatrimonySnapshotPoint,
     netFlow: Decimal,
     proventos: ProventoTally,
+    datedFlows: DatedFlow[] = [],
   ): SnapshotMonthlyGain {
     const gain = new SnapshotMonthlyGain();
     gain.previousMonth = before?.referenceMonth ?? null;
@@ -477,6 +501,8 @@ export class PatrimonySnapshotService {
     gain.netFlow = netFlow;
     gain.value = null;
     gain.refusedBecause = null;
+    gain.percent = null;
+    gain.percentRefusedBecause = null;
     gain.doesNotAnswer = this.gainDoesNotAnswer(point, proventos);
 
     if (!before) {
@@ -502,7 +528,79 @@ export class PatrimonySnapshotService {
     }
 
     gain.value = point.total.minus(before.total).minus(netFlow);
+    this.attachPercent(gain, before, point, datedFlows);
     return gain;
+  }
+
+  /**
+   * A RENTABILIDADE, e a quinta recusa — que é PRÓPRIA da divisão.
+   *
+   * ---
+   * AS QUATRO PRIMEIRAS SÃO HERDADAS, sem exceção
+   *
+   * Se `value` é nulo, a porcentagem é nula: ela é o mesmo `G` dividido, e
+   * não existe caso em que a razão seja confiável e o numerador não seja.
+   * Isso é garantido por CONSTRUÇÃO — este método só é chamado depois de
+   * `gain.value` ter sido calculado, no fim do caminho feliz de
+   * `gainBetween`. Uma recusa que passasse a devolver `value` sem passar por
+   * aqui não ganharia porcentagem por acidente.
+   *
+   * ---
+   * A QUINTA: o capital ficou exposto pouco tempo
+   *
+   * Medido em 09/09/2026, e é o que a torna necessária:
+   *
+   *     vendeu tudo no dia 5   → G 100 / denominador 1.666,67 = 6,00%
+   *     vendeu tudo no dia 28  → G 100 / denominador 9.333,33 = 1,07%
+   *
+   * O mesmo ganho vira 6,00% ou 1,07% conforme o tempo de exposição. A
+   * aritmética está certa nos dois; chamar o primeiro de "rentabilidade do
+   * mês" é que não está. O critério e o limiar (PROVISÓRIO) estão em
+   * `dietz.util.ts`.
+   *
+   * **`percent` nulo com `value` presente é um estado NOVO**, e é por isso
+   * que a razão tem recusa própria em vez de zerar o ganho junto: o valor
+   * absoluto continua verdadeiro num mês de exposição curta — foram R$ 100
+   * mesmo. O que não dá para afirmar é a taxa.
+   */
+  private attachPercent(
+    gain: SnapshotMonthlyGain,
+    before: PatrimonySnapshotPoint,
+    point: PatrimonySnapshotPoint,
+    datedFlows: DatedFlow[],
+  ): void {
+    const denominator = dietzDenominator(
+      before.total,
+      datedFlows,
+      point.referenceMonth,
+    );
+    const exposure = exposureRatio(denominator, before.total, point.total);
+
+    if (denominator.lessThanOrEqualTo(0) || exposure === null) {
+      gain.percentRefusedBecause =
+        'Não houve capital investido neste mês para a rentabilidade ser ' +
+        'uma fração de alguma coisa. O ganho em reais continua valendo.';
+      return;
+    }
+
+    if (exposure.lessThan(MIN_EXPOSURE_RATIO)) {
+      // `decimalBr`, e não `toFixed(0)`: a varredura de texto de usuário
+      // recusa `toFixed` em frase sem exceção, e ela está certa em não abrir
+      // uma — "sem casa decimal desta vez" é o tipo de exceção que a próxima
+      // frase herda sem pensar.
+      const porcento = decimalBr(exposure.times(100), 0);
+      gain.percentRefusedBecause =
+        `O dinheiro ficou investido só cerca de ${porcento}% do ` +
+        'mês, e uma taxa apurada sobre tão pouco tempo não é comparável com ' +
+        'a de um mês inteiro — o mesmo ganho em reais viraria uma ' +
+        'porcentagem muito maior. O ganho em reais continua valendo.';
+      return;
+    }
+
+    gain.percent = gain
+      .value!.dividedBy(denominator)
+      .times(100)
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   }
 
   /**

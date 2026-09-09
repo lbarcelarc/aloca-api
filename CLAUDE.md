@@ -50,7 +50,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-924 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+945 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -66,11 +66,13 @@ usuário, que trouxe 5; 703 antes da suspeita de evento corporativo, que trouxe 
 decomposição do gasto por categoria, que trouxe 13 — o registro anterior dizia 805 e
 estava 18 atrasado, conferido em 02/09/2026; e 836 antes do limite do cartão, que trouxe
 15; e 851 antes do ganho do mês na Início, que trouxe 14; e 865 antes do provento como
-entrada de caixa, que trouxe 59 — 6 deles só do formato de dinheiro em texto),
+entrada de caixa, que trouxe 59 — 6 deles só do formato de dinheiro em texto; e 926 antes
+da rentabilidade em porcentagem, que trouxe 19 — 12 deles do critério da quinta recusa,
+que é o que torna o limiar recalibrável sem reescrever teste),
 **mais 25 testes de
 constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
 fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-924 passando e 91 skipped (25 de constraint, 63 de isolamento e 3 do relatório anual com
+945 passando e 91 skipped (25 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — os 8 novos de constraint são a forma do provento vinculado, do Bloco
 4b; antes eram 17/83, e o 83º tinha aparecido com a composição do ponto da série; este
 registro chegou a dizer 722/82 e estava 19 testes atrasado, medido em 29/08/2026). Ver "Testes de constraint" logo abaixo.
@@ -1606,6 +1608,12 @@ entrada de caixa".
 Quando a parte a custo é ESTÁVEL nos dois meses (não há troca de base), o ganho é
 calculado e a ressalva sai junto: essa parte não varia, e o ganho vale só para o resto.
 
+**A PORCENTAGEM DEIXOU DE ESTAR FORA em 09/09/2026** — ver "Rentabilidade do mês" logo
+abaixo. O que caiu foi o primeiro dos três argumentos deste parágrafo ("uma porcentagem
+esconde o viés pior que um valor absoluto"), e caiu porque o provento entrou no ganho:
+o vazamento que mais contaminava a razão passou a ser descontado. Os outros dois — a
+recusa grosseira e a política de convergência — eram sobre XIRR, e o XIRR continua fora.
+
 **XIRR ficou de fora, e a recomendação é que continue.** Não é o custo do solver (é
 Newton sobre uma NPV, e o `decimal.js` faz expoente fracionário). São três coisas: os
 mesmos vazamentos o contaminam, e uma PORCENTAGEM esconde o viés pior que um valor
@@ -1864,6 +1872,164 @@ pergunta da custódia em recusa derruba 1; usar a posição de hoje em vez da da
 derruba 1; a data de pagamento passar a seguir a data-ex na edição derruba 2; e a compra
 passar a preservar a data antiga do crédito derruba 2.
 
+## Rentabilidade do mês — Modified Dietz (09/09/2026)
+
+**SEM MIGRATION, e foi conferido**: `migration:generate` contra o banco medido propõe só
+o desvio conhecido da FK de `operationId`. Tudo aqui é leitura sobre colunas que já
+existiam — `V_ini`/`V_fim` estão em `patrimony_snapshots`, e os fluxos saem de
+`operations`/`fixed_income_applications`.
+
+### ⚠️ A RECUSA ANTERIOR CAIU, E NÃO FOI AFROUXAMENTO
+
+Havia um teste explícito — *"NÃO devolve porcentagem: rentabilidade é outra conta"* — que
+falhava se qualquer campo com `percent` aparecesse em `monthlyGain`. Ele era a decisão
+escrita, não descuido, e a razão dele era: **a razão herdava os vazamentos do ganho,
+escondidos atrás de um número que parece exato**, sendo o provento o pior deles porque
+sai todo mês numa carteira brasileira.
+
+**A premissa caiu com o Bloco 4b**: o provento lançado passou a ser descontado do
+`netFlow`, então o viés que contaminava a razão diminuiu. **Não sumiu** — provento NÃO
+lançado continua vazando —, e é por isso que o `doesNotAnswer` continua saindo em todo
+ponto, inclusive nos que têm porcentagem. O que substituiu a recusa geral foi uma recusa
+ESPECÍFICA (a quinta, abaixo) mais a ressalva que declara o que a taxa ainda não vê.
+
+### Qual razão, e por que as simples caem
+
+`G / (V_ini + Σ Fᵢ × pesoᵢ)`, com `pesoᵢ = (dias do mês − dia do fluxo) / dias do mês`.
+
+Medido em 09/09/2026 sobre os mesmos cenários (V_ini 10.000, ganho real de 100):
+
+| cenário | `G/V_ini` | `G/(V_ini+F)` | média das pontas | **Dietz** |
+| --- | --- | --- | --- | --- |
+| aporte de 5.000 no dia 25 | 1,00% | 0,67% | 0,80% | **0,92%** |
+| aporte de 5.000 no dia 1 | 1,00% | 0,67% | 0,80% | **0,67%** |
+| mês sem fluxo (ganho 300) | 3,00% | 3,00% | **2,96%** | 3,00% |
+
+- **A média das pontas erra o caso mais fácil**: num mês sem aporte nenhum ela dá 2,96%
+  onde a resposta é 3,00%, porque `V_fim` já contém o ganho que se quer medir. Um
+  denominador que erra quando nada acontece não merece os casos difíceis.
+- **`G/V_ini` e `G/(V_ini+F)` são CEGAS AO DIA**: dão o mesmo número nas duas primeiras
+  linhas, que são meses diferentes. Cada uma acerta uma e erra a outra.
+- **Dietz é a única que se move**, e para o lado certo nas duas.
+
+**Capital investido (base de custo) ficou de fora por SIGNIFICADO**: responde uma pergunta
+acumulada, e como denominador de um mês o capital de anos atrás não é o capital em risco
+naquele mês. É métrica legítima, de outro bloco.
+
+**O peso é por dia CORRIDO**, e a diferença para o CDI é deliberada: a base 252 conta dia
+útil porque lá o rendimento só acresce em pregão; aqui o denominador mede EXPOSIÇÃO DE
+CAPITAL, e o dinheiro fica exposto no fim de semana. É a mesma disciplina da regra das
+duas contagens de dias na renda fixa — convenção certa no lugar certo.
+
+### Os fluxos datados são a MESMA fonte de `F`
+
+O dia já existia e era jogado fora: o laço recebia `add(op.operationDate, …)` e truncava
+para o mês na linha seguinte. `getDatedFlowsByMonth` passou a ser a fonte, e
+`getNetFlowsByMonth` a somar dela. **Duas agregações independentes sobre as mesmas linhas
+dariam a chance de o ganho e o denominador discordarem** — e a divergência apareceria como
+uma porcentagem que não bate com o valor ao lado dela. Zero consulta nova.
+
+### ⚠️ A QUINTA RECUSA, com LIMIAR PROVISÓRIO
+
+As quatro recusas do ganho são herdadas sem exceção: se `value` é nulo, `percent` é nulo —
+garantido por construção, porque `attachPercent` só é chamado no fim do caminho feliz.
+
+A quinta é própria da divisão, e foi medida:
+
+    vendeu tudo no dia 5   → G 100 / denominador 1.666,67 = 6,00%
+    vendeu tudo no dia 28  → G 100 / denominador 9.333,33 = 1,07%
+
+O mesmo R$ 100 vira 6,00% ou 1,07% conforme o tempo de exposição. A aritmética está certa
+nos dois; chamar o primeiro de "rentabilidade do mês" é que não está.
+
+**O CRITÉRIO**: `denominador / max(V_ini, V_fim)` ≥ `MIN_EXPOSURE_RATIO`. A razão tem
+leitura direta — para um capital único presente por `d` dias de um mês de `D`, o
+denominador é `V × d/D` e o pico é `V`, então **a razão É a fração do mês em que o capital
+ficou exposto**.
+
+**O VALOR É PROVISÓRIO: `0,25`** (um quarto do mês ≈ uma semana). Foi escolhido pelo
+critério, não por ser redondo — mas **não foi calibrado com carteira real, porque não
+existe uma**: o banco está vazio desde 20/08/2026.
+
+**O teste fixa o CRITÉRIO, não o número**, e isso é o que torna a calibração barata:
+`dietz.util.spec.ts` prova a propriedade (a razão é a fração exposta) e deriva a fronteira
+DA PRÓPRIA CONSTANTE. Medido em 09/09/2026: com o limiar em **0,25 / 0,40 / 0,60 os 12
+testes passam**; em **0,10 um falha** — o que limita a calibração por baixo, porque abaixo
+de ~0,17 o caso dos 6,00% voltaria a ser aceito. Recalibrar é trocar o número em
+`dietz.util.ts`; para descer abaixo do piso é preciso argumentar contra a medição.
+
+Sentido do erro, para quem calibrar: subir recusa mais meses (mais silêncio, menos número
+duvidoso); descer aceita mais (mais número, mais chance de um 6,00% que ninguém sabe ler).
+
+### `percent` nulo com `value` presente é um ESTADO NOVO
+
+E é por isso que a taxa tem recusa própria em vez de zerar o ganho junto: **o valor
+absoluto continua verdadeiro num mês de exposição curta** — foram R$ 100 mesmo. O que não
+dá para afirmar é a taxa. Quando quem recusou foi o GANHO, `percentRefusedBecause` fica
+NULO: a razão está em `refusedBecause`, e duplicá-la faria a tela mostrar a mesma frase
+duas vezes.
+
+### Achado anterior a este bloco, registrado e NÃO corrigido aqui
+
+**O mês que sai do ZERO é recusado pela troca de base**, antes de a taxa ser cogitada.
+`compositionOf` ignora linha zerada ao montar o rótulo — decisão certa e documentada, para
+que uma carteira só de ações não saia MISTA por causa das classes em zero. Mas um ponto
+INTEIRAMENTE zerado fica sem rótulo e cai no default COST, então "vazio → com dinheiro"
+vira COST → MARKET e bate na primeira recusa.
+
+A recusa é defensável; a RAZÃO exibida fala de troca de base quando o que houve foi
+carteira vazia. Não foi corrigido aqui porque é comportamento do GANHO, não da taxa, e
+mexer nele de carona misturaria dois blocos. Está com teste que fixa o comportamento atual.
+
+(A propriedade que isso esconde — Dietz não divide por `V_ini`, então sobrevive ao início
+do zero — está provada onde mora, no teste do util.)
+
+### CDI ficou para bloco próprio
+
+Cabe tecnicamente: `CdiSeriesService.window()` + `compoundFactor(rates, 100)` já existem,
+testados, com a propriedade de composição garantida. Ficou de fora por três razões, em
+ordem de peso:
+
+1. **A cobertura é uma família de recusa inteira e independente.** A regra da casa é nunca
+   extrapolar taxa ausente e declarar até onde a série vai. Um mês cujo CDI está incompleto
+   não pode virar "rendeu X% do CDI" — precisa da própria recusa, sem relação nenhuma com
+   as cinco acima. Empilhar as duas famílias num bloco só dobra a superfície sem que
+   nenhuma fique melhor.
+2. **A comparação é parcialmente circular**: `V` inclui renda fixa, e um CDB a 110% do CDI
+   vai reportar ~110% do CDI. Não é erro, mas exige decidir o RECORTE (carteira toda? só
+   variável?), que é decisão própria.
+3. **Ordem**: comparar um número a um benchmark antes de o número ser confiável inverte a
+   sequência.
+
+### Medido contra Postgres 16, por HTTP (09/09/2026)
+
+App compilada, `NODE_ENV=production`, banco em container, com o processo subido de um cwd
+FORA do projeto. **Julho de 2026 tem 31 dias**, e é por isso que os números batem com a
+tabela do desenho com um centavo de diferença — o cálculo usa o mês real, não 30 fixo:
+
+| cenário | ganho | rentabilidade |
+| --- | --- | --- |
+| aporte de 5.000 no dia 25 | 100,00 | **0,91%** |
+| mesmo aporte, no dia 1 | 100,00 | **0,67%** |
+| mês sem fluxo | 300,00 | **3,00%** |
+| vendeu tudo no dia 5 | 100,00 | **RECUSADA** |
+| vendeu tudo no dia 28 | 100,00 | **1,11%** |
+
+A recusa saiu com a frase: *"O dinheiro ficou investido só cerca de 16% do mês, e uma taxa
+apurada sobre tão pouco tempo não é comparável com a de um mês inteiro… O ganho em reais
+continua valendo."*
+
+E o `GET /dashboard/summary` devolveu **0,91% — dígito a dígito o mesmo da série**, que é
+o que a existência de `getLatestMarketGain` garante.
+
+945 testes unitários, mais 25 de constraint, 63 de isolamento e 3 do anual frio no mesmo
+banco.
+
+**Verificado por mutação (6 delas, 6 quebras):** peso constante 1 (Dietz vira o
+denominador cego ao dia) derruba 11 testes; mês fixo em 30 dias derruba 2; desligar a
+quinta recusa derruba 1; o pico virar só `V_ini` derruba 3; a taxa sobreviver à recusa do
+ganho derruba 13; e `F` deixar de sair dos fluxos datados derruba 6.
+
 ## O ganho do mês na tela Início (02/09/2026)
 
 `GET /dashboard/summary` ganhou `monthlyGain`. **Sem migration** — é leitura derivada, e
@@ -1899,9 +2065,12 @@ Bloco 4b o provento LANÇADO é descontado e a frase diz quantos entraram; o que
 para de declarar é o provento não lançado, que vaza igual. O texto varia mês a mês: a
 Início renderiza como veio.
 
-**SEM porcentagem, de propósito.** A razão entre início e fim é rentabilidade: cálculo
-financeiro, com os mesmos vazamentos escondidos atrás de um número que parece exato. Há
-teste pelo negativo que falha se um campo com `percent` no nome aparecer no payload.
+**A porcentagem CHEGOU em 09/09/2026**, e o teste pelo negativo que a barrava foi
+substituído. A razão dele — "os mesmos vazamentos escondidos atrás de um número que parece
+exato" — enfraqueceu quando o provento entrou no ganho, e o que ficou no lugar da recusa
+geral foi a quinta recusa (tempo de exposição) mais a ressalva de sempre. Ver
+"Rentabilidade do mês". `percent` e `percentRefusedBecause` saem no mesmo bloco, e a
+Início mostra o número que a série mostra, do mesmo cálculo.
 
 **Falha no ganho vira `null` + warn, nunca exceção**, na mesma política de `getTaxLastMonth`
 e do `fixedIncomeCoverageWarning`: o ganho é um bloco, e derrubar a primeira tela do app
@@ -3352,6 +3521,13 @@ CPU.
   torná-lo opcional faria a conferência de fechamento deixar de valer para toda resposta.
   A razão inteira está em "Decomposição do gasto por categoria" — não "corrigir" aquilo
   achando que foi descuido.
+- **Não trocar o denominador da rentabilidade por um mais simples.** `G/V_ini` e
+  `G/(V_ini+F)` são CEGAS AO DIA — dão o mesmo número para um aporte no dia 1 e no dia 25,
+  que são meses diferentes —, e a média das pontas erra até o mês sem fluxo nenhum. Está
+  medido em "Rentabilidade do mês", e o teste do dia é o que impede a volta.
+- **Não deixar `F` e o denominador saírem de agregações diferentes.** Os dois vêm dos
+  fluxos DATADOS; duas somas independentes sobre as mesmas linhas fazem a porcentagem não
+  bater com o valor ao lado dela.
 - **Não decompor gasto por categoria sem devolver a conferência de que as partes somam o
   total.** Barra empilhada que não fecha é número mentindo com aparência de rigor, e um
   top-N silencioso é o jeito mais fácil de quebrar isso. Se a soma puder divergir por

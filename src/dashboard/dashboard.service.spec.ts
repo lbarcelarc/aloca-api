@@ -235,6 +235,8 @@ describe('DashboardService', () => {
         netFlow: new Decimal('1000.00'),
         value: new Decimal('500.00'),
         refusedBecause: null,
+        percent: new Decimal('4.62'),
+        percentRefusedBecause: null,
         doesNotAnswer: 'O ganho não inclui dividendos e JCP.',
         ...over,
       },
@@ -299,14 +301,33 @@ describe('DashboardService', () => {
       expect(result.compositionByClass).toHaveLength(2);
     });
 
-    it('NÃO devolve porcentagem: rentabilidade é outra conta', async () => {
-      // A razão entre início e fim tem os mesmos vazamentos do ganho,
-      // escondidos atrás de um número que parece exato.
+    /**
+     * ⚠️ ESTE TESTE AFIRMAVA O CONTRÁRIO, e a inversão é deliberada.
+     *
+     * Ele dizia "NÃO devolve porcentagem: rentabilidade é outra conta",
+     * porque a razão herdava os vazamentos do ganho escondidos atrás de um
+     * número que parece exato — e o pior deles era o provento, que em
+     * carteira brasileira sai todo mês.
+     *
+     * **A premissa caiu quando o provento entrou no ganho** (Bloco 4b): o
+     * provento lançado passou a ser descontado do `netFlow`, então o viés
+     * que contaminava a razão diminuiu. Não sumiu — provento NÃO lançado
+     * continua vazando, e é por isso que o `doesNotAnswer` continua saindo
+     * em todo ponto, inclusive nos que têm porcentagem.
+     *
+     * Não é regra afrouxada: é a razão dela que deixou de valer no tamanho
+     * em que valia. O que substituiu a recusa geral foi uma recusa
+     * ESPECÍFICA (a quinta, do tempo de exposição) mais a ressalva que
+     * declara o que a taxa ainda não vê.
+     */
+    it('devolve a porcentagem, e o doesNotAnswer continua junto', async () => {
       snapshotService.getLatestMarketGain.mockResolvedValue(ganho());
 
       const result = await service.getSummary(userId);
 
-      expect(JSON.stringify(result.monthlyGain)).not.toMatch(/percent|Percent/);
+      expect(result.monthlyGain!.gain.percent?.toFixed(2)).toBe('4.62');
+      // A ressalva do vazamento é o que torna a porcentagem defensável.
+      expect(result.monthlyGain!.gain.doesNotAnswer).toBeTruthy();
     });
   });
 });

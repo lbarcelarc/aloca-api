@@ -209,6 +209,31 @@ export class SnapshotMonthlyGain {
   refusedBecause: string | null;
 
   @ApiProperty({
+    example: '0.92',
+    nullable: true,
+    description:
+      'RENTABILIDADE do mês, em porcentagem — o ganho sobre o capital médio ' +
+      'investido (Modified Dietz, ponderado pelo DIA de cada aporte e ' +
+      'resgate). `null` quando `value` é nulo (herda as quatro recusas do ' +
+      'ganho) OU quando o capital ficou exposto pouco tempo, e aí a razão ' +
+      'está em `percentRefusedBecause`.',
+  })
+  @ResponseScale(2)
+  percent: Decimal | null;
+
+  @ApiProperty({
+    example: null,
+    nullable: true,
+    description:
+      'Por que a PORCENTAGEM não foi calculada, quando o ganho em reais foi. ' +
+      'É um estado próprio: `value` presente com `percent` nulo significa ' +
+      'que o ganho é verdadeiro e a taxa não é apurável — não que o mês ' +
+      'falhou. Nulo quando `percent` existe, e também quando o próprio ' +
+      'ganho foi recusado (aí a razão está em `refusedBecause`).',
+  })
+  percentRefusedBecause: string | null;
+
+  @ApiProperty({
     example:
       'O ganho já desconta 2 proventos registrados neste mês, somando R$ 180.00 — mas só o que foi registrado: dividendo ou JCP que você não lançou continua saindo da carteira sem ser contado, e faz o ganho parecer menor do que foi.',
     description:

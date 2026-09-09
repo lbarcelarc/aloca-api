@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import Decimal from 'decimal.js';
+import { DatedFlow } from './utils/dietz.util';
 import { concordar, contar, dataBr } from '../common/text/pt-br';
 import { AssetClass } from '../assets/entities/asset.entity';
 import {
@@ -707,11 +708,26 @@ export class PatrimonyService {
     );
   }
 
-  async getNetFlowsByMonth(
+  /**
+   * Os fluxos do período COM A DATA de cada um, agrupados por mês.
+   *
+   * ⚠️ **É A FONTE ÚNICA DE `F`**, e `getNetFlowsByMonth` passou a somar
+   * daqui em vez de agregar por conta própria. Antes o dia existia — o laço
+   * recebia `add(op.operationDate, …)` e truncava para o mês na linha
+   * seguinte —, mas ficava dentro do método. Duas agregações independentes
+   * sobre as mesmas linhas dariam a chance de o total do ganho e o
+   * denominador da rentabilidade discordarem, e a divergência apareceria
+   * como uma porcentagem que não bate com o valor ao lado dela.
+   *
+   * A data é o que a rentabilidade precisa: um aporte no dia 25 e o mesmo
+   * aporte no dia 1 são meses diferentes, e um denominador sem dia não sabe
+   * distinguir os dois. Ver `dietz.util.ts`.
+   */
+  async getDatedFlowsByMonth(
     userId: number,
     fromMonth: string,
     toMonth: string,
-  ): Promise<Map<string, Decimal>> {
+  ): Promise<Map<string, DatedFlow[]>> {
     const from = firstDayOf(fromMonth);
     const to = lastDayOf(toMonth);
 
@@ -744,10 +760,13 @@ export class PatrimonyService {
         .getMany(),
     ]);
 
-    const flows = new Map<string, Decimal>();
+    const flows = new Map<string, DatedFlow[]>();
     const add = (date: string, amount: Decimal) => {
+      if (amount.isZero()) return;
       const month = `${date.slice(0, 7)}-01`;
-      flows.set(month, (flows.get(month) ?? new Decimal(0)).plus(amount));
+      const doMes = flows.get(month) ?? [];
+      doMes.push({ date, amount });
+      flows.set(month, doMes);
     };
 
     for (const op of operations) {
@@ -785,6 +804,24 @@ export class PatrimonyService {
     }
 
     return flows;
+  }
+
+  /**
+   * O `F` de cada mês — a SOMA dos fluxos datados, nunca uma agregação
+   * paralela. Ver o aviso em `getDatedFlowsByMonth`.
+   */
+  async getNetFlowsByMonth(
+    userId: number,
+    fromMonth: string,
+    toMonth: string,
+  ): Promise<Map<string, Decimal>> {
+    const dated = await this.getDatedFlowsByMonth(userId, fromMonth, toMonth);
+    return new Map(
+      [...dated].map(([month, flows]) => [
+        month,
+        flows.reduce((total, flow) => total.plus(flow.amount), new Decimal(0)),
+      ]),
+    );
   }
 
   /** Data da primeira movimentação do usuário, ou null se não houver. */
