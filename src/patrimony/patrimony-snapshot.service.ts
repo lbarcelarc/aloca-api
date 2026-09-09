@@ -28,6 +28,15 @@ import {
   exposureRatio,
 } from './utils/dietz.util';
 import {
+  factorToPercent,
+  fixedIncomeDominates,
+  fixedIncomeShare,
+  percentOfIndex,
+} from './utils/benchmark.util';
+import { CdiSeriesService } from '../market-data/cdi-series.service';
+import { compoundFactor } from '../market-data/utils/compound-factor.util';
+import { weekendOnlyGap } from '../market-data/utils/date-window.util';
+import {
   MesBr,
   concordar,
   contar,
@@ -42,6 +51,7 @@ import {
   PriceHistoryGap,
 } from '../market-data/price-history.service';
 import {
+  GainBenchmark,
   LatestMarketGain,
   BackfillResult,
   CaptureSnapshotDto,
@@ -112,6 +122,19 @@ const ALL_CLASSES = [
 /** Quantos proventos o mês teve e quanto somam — ver `proventoClause`. */
 type ProventoTally = { count: number; total: Decimal };
 
+/**
+ * O rendimento do índice num mês, ou a razão de ele não ter saído.
+ *
+ * Mapa montado UMA vez por leitura e consultado por mês — ver
+ * `cdiReturnsByMonth`. `percent` e `refusedBecause` são excludentes.
+ */
+interface MonthlyIndexReturn {
+  percent: Decimal | null;
+  refusedBecause: string | null;
+}
+
+type IndexReturns = Map<string, MonthlyIndexReturn>;
+
 const SEM_PROVENTO: ProventoTally = { count: 0, total: new Decimal(0) };
 
 /** `F` do mês: a soma dos fluxos datados, nunca uma segunda agregação. */
@@ -125,6 +148,7 @@ export class PatrimonySnapshotService {
     @InjectRepository(PatrimonySnapshot)
     private readonly snapshots: Repository<PatrimonySnapshot>,
     private readonly patrimony: PatrimonyService,
+    private readonly cdiSeries: CdiSeriesService,
   ) {}
 
   /**
@@ -340,6 +364,102 @@ export class PatrimonySnapshotService {
    * mas o número deixaria de ser o que o campo promete — ganho DO mês. A
    * recusa diz que o mês anterior falta e que reconstruir a série resolve.
    */
+  /**
+   * O RENDIMENTO DO CDI DE CADA MÊS, com UMA ida à série para a faixa toda.
+   *
+   * ⚠️ **Uma janela por mês seriam 69 idas numa série de seis anos.** É a
+   * mesma razão pela qual `getDatedFlowsByMonth` faz uma consulta para a
+   * série inteira em vez de uma por ponto — está escrito lá, e vale igual
+   * aqui: o Neon no free tier transforma isso na diferença entre a tela abrir
+   * e a tela demorar.
+   *
+   * ⚠️ **FATIAR A JANELA NÃO MUDA O RESULTADO, e isso é garantido por
+   * teste** — `compoundFactor` tem a propriedade
+   * `fator([a,c)) === fator([a,b)) × fator([b,c))`, com o teste de
+   * associatividade em `compound-factor.util.spec.ts`. Ela nasceu para o
+   * resgate de renda fixa (um CDB de dois anos tem que bater com a soma dos
+   * seus vinte e quatro meses), e **agora é garantia DESTE consumidor
+   * também**: é ela que permite pedir a faixa inteira e cortar por mês em
+   * memória, em vez de pedir mês a mês. Quem for afrouxá-la achando que é só
+   * do resgate quebra esta leitura junto — e quebra em silêncio, porque o
+   * número continua saindo.
+   *
+   * ---
+   * O 503 VIRA RECUSA, NÃO PROPAGA
+   *
+   * ⚠️ `CdiSeriesService.window()` **lança `ServiceUnavailableException`**
+   * quando não há série nenhuma para o período. Isso é o certo no resgate,
+   * onde a resposta INTEIRA depende do CDI. Aqui seria a série de patrimônio
+   * e o dashboard caindo por causa de UM campo, num dia em que o Banco
+   * Central não respondeu — e o ganho, a rentabilidade e o total continuam
+   * perfeitamente válidos. Capturado, vira recusa em todos os meses.
+   */
+  private async cdiReturnsByMonth(months: string[]): Promise<IndexReturns> {
+    const returns: IndexReturns = new Map();
+    if (months.length === 0) return returns;
+
+    const from = firstDayOf(months[0]);
+    const through = lastDayOf(months[months.length - 1]);
+
+    let window: Awaited<ReturnType<CdiSeriesService['window']>>;
+    try {
+      window = await this.cdiSeries.window(from, through);
+    } catch {
+      // A frase é NOSSA, e não a do 503: a daquele fala de rendimento
+      // indexado não calculado, que é o assunto do resgate. Aqui o que não
+      // saiu é a comparação.
+      for (const month of months) {
+        returns.set(month, {
+          percent: null,
+          refusedBecause:
+            'A série do CDI não está disponível agora — o Banco Central não ' +
+            'respondeu e não há histórico gravado para o período. A ' +
+            'comparação não foi feita; ela não é zero, é desconhecida. A ' +
+            'rentabilidade em porcentagem, acima, continua valendo.',
+        });
+      }
+      return returns;
+    }
+
+    const porMes = new Map<string, typeof window.rates>();
+    for (const rate of window.rates) {
+      const mes = `${rate.referenceDate.slice(0, 7)}-01`;
+      porMes.set(mes, [...(porMes.get(mes) ?? []), rate]);
+    }
+
+    for (const month of months) {
+      const fimDoMes = lastDayOf(month);
+      const coberto = window.coverage.coveredThrough;
+
+      // ⚠️ A cobertura é conferida POR MÊS, não pela janela: a janela pode
+      // estar incompleta só na PONTA (o mês corrente, cuja taxa de hoje nunca
+      // está publicada) e todos os meses fechados antes dela estarem
+      // inteiros. Reprovar todos por causa do último apagaria a série toda.
+      if (coberto === null || !weekendOnlyGap(coberto, fimDoMes)) {
+        returns.set(month, {
+          percent: null,
+          refusedBecause:
+            `A série do CDI ainda não cobre ${mesBr(month)} inteiro` +
+            (coberto ? ` — ela está publicada até ${dataBr(coberto)}` : '') +
+            '. Meio mês de CDI contra um mês inteiro de carteira daria uma ' +
+            'comparação inflada, então ela não foi feita. A rentabilidade em ' +
+            'porcentagem, acima, continua valendo.',
+        });
+        continue;
+      }
+
+      const doMes = porMes.get(month) ?? [];
+      returns.set(month, {
+        percent: factorToPercent(
+          compoundFactor(doMes, new Decimal(100)),
+        ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+        refusedBecause: null,
+      });
+    }
+
+    return returns;
+  }
+
   private async attachMonthlyGains(
     userId: number,
     points: PatrimonySnapshotPoint[],
@@ -352,7 +472,7 @@ export class PatrimonySnapshotService {
     // Os fluxos DATADOS servem os dois: `F` é a soma deles (a mesma fonte,
     // ver o aviso em `getDatedFlowsByMonth`) e o denominador da
     // rentabilidade precisa do dia de cada um.
-    const [dated, proventos] = await Promise.all([
+    const [dated, proventos, indexReturns] = await Promise.all([
       this.patrimony.getDatedFlowsByMonth(
         userId,
         ordered[0].referenceMonth,
@@ -363,6 +483,10 @@ export class PatrimonySnapshotService {
         ordered[0].referenceMonth,
         ordered[ordered.length - 1].referenceMonth,
       ),
+      // UMA janela para a faixa toda, fatiada por mês em memória. Ver
+      // `cdiReturnsByMonth` — e a associatividade do `compoundFactor`, que é
+      // o que torna o fatiamento equivalente a pedir mês a mês.
+      this.cdiReturnsByMonth(points.map((p) => p.referenceMonth)),
     ]);
 
     for (let i = 0; i < points.length; i += 1) {
@@ -375,6 +499,7 @@ export class PatrimonySnapshotService {
         somaDe(flows),
         proventos.get(point.referenceMonth) ?? SEM_PROVENTO,
         flows,
+        indexReturns,
       );
     }
   }
@@ -412,7 +537,7 @@ export class PatrimonySnapshotService {
     const point = this.toPoint(referenceMonth, PatrimonyBasis.MARKET, doMes);
 
     const before = await this.pointBefore(userId, referenceMonth);
-    const [dated, proventos] = await Promise.all([
+    const [dated, proventos, indexReturns] = await Promise.all([
       this.patrimony.getDatedFlowsByMonth(
         userId,
         referenceMonth,
@@ -423,6 +548,7 @@ export class PatrimonySnapshotService {
         referenceMonth,
         referenceMonth,
       ),
+      this.cdiReturnsByMonth([referenceMonth]),
     ]);
     const flows = dated.get(referenceMonth) ?? [];
 
@@ -434,6 +560,7 @@ export class PatrimonySnapshotService {
         somaDe(flows),
         proventos.get(referenceMonth) ?? SEM_PROVENTO,
         flows,
+        indexReturns,
       ),
     };
   }
@@ -493,6 +620,7 @@ export class PatrimonySnapshotService {
     netFlow: Decimal,
     proventos: ProventoTally,
     datedFlows: DatedFlow[] = [],
+    indexReturns: IndexReturns = new Map(),
   ): SnapshotMonthlyGain {
     const gain = new SnapshotMonthlyGain();
     gain.previousMonth = before?.referenceMonth ?? null;
@@ -503,6 +631,7 @@ export class PatrimonySnapshotService {
     gain.refusedBecause = null;
     gain.percent = null;
     gain.percentRefusedBecause = null;
+    gain.benchmark = null;
     gain.doesNotAnswer = this.gainDoesNotAnswer(point, proventos);
 
     if (!before) {
@@ -528,7 +657,7 @@ export class PatrimonySnapshotService {
     }
 
     gain.value = point.total.minus(before.total).minus(netFlow);
-    this.attachPercent(gain, before, point, datedFlows);
+    this.attachPercent(gain, before, point, datedFlows, indexReturns);
     return gain;
   }
 
@@ -568,6 +697,7 @@ export class PatrimonySnapshotService {
     before: PatrimonySnapshotPoint,
     point: PatrimonySnapshotPoint,
     datedFlows: DatedFlow[],
+    indexReturns: IndexReturns,
   ): void {
     const denominator = dietzDenominator(
       before.total,
@@ -601,6 +731,136 @@ export class PatrimonySnapshotService {
       .value!.dividedBy(denominator)
       .times(100)
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    // ⚠️ ÚLTIMA LINHA DO CAMINHO FELIZ, e é isso que faz o `benchmark` sair
+    // nulo em toda recusa acima sem ninguém nulá-lo à mão. Ver
+    // `attachBenchmark`.
+    this.attachBenchmark(gain, point, indexReturns);
+  }
+
+  /**
+   * A COMPARAÇÃO CONTRA O CDI — a sexta recusa, e as duas que são dela.
+   *
+   * ---
+   * AS CINCO PRIMEIRAS SÃO HERDADAS, e por CONSTRUÇÃO
+   *
+   * Este método só é chamado na última linha do caminho feliz de
+   * `attachPercent`, que por sua vez só roda no caminho feliz de
+   * `gainBetween`. Ganho recusado ou taxa recusada nem chegam aqui, e por
+   * isso `benchmark` sai `null` inteiro nesses casos **sem ninguém precisar
+   * lembrar de nulá-lo**.
+   *
+   * ⚠️ Isso é a regra que `percentRefusedBecause` já segue, valendo para o
+   * TERCEIRO nível antes de ele existir. Sem ela, a célula da tela escreveria
+   * a mesma explicação três vezes empilhadas — recusa do ganho, recusa da
+   * taxa e recusa do benchmark, todas dizendo o mesmo. Quem quiser mover esta
+   * chamada para fora do caminho feliz precisa reintroduzir a nulagem à mão,
+   * e não vai lembrar.
+   *
+   * ---
+   * AS DUAS PRÓPRIAS
+   *
+   * 1. **A série do CDI não cobre o mês inteiro.** Meio mês de CDI contra um
+   *    mês inteiro de carteira INFLA o resultado — o denominador fica menor
+   *    do que foi. Isto também é o que cobre o mês em ABERTO: um mês que
+   *    ainda não terminou nunca tem CDI publicado até o fim, então cai aqui
+   *    sem precisar de uma checagem de calendário própria.
+   * 2. **A renda fixa domina o que está sendo comparado** — ver
+   *    `benchmark.util.ts`, que é onde o critério e o limiar moram.
+   *
+   * E uma terceira que não é recusa de regra, é do mundo: `indexPercent` zero
+   * ou negativo faz a divisão explodir a escala. Ver `percentOfIndex`.
+   */
+  private attachBenchmark(
+    gain: SnapshotMonthlyGain,
+    point: PatrimonySnapshotPoint,
+    indexReturns: IndexReturns,
+  ): void {
+    const rendaFixa =
+      point.byClass.find((linha) => linha.assetClass === AssetClass.RENDA_FIXA)
+        ?.value ?? new Decimal(0);
+    const share = fixedIncomeShare(rendaFixa, point.total);
+
+    const benchmark = new GainBenchmark();
+    benchmark.index = 'CDI';
+    benchmark.scopeLabel = 'a carteira inteira, renda fixa incluída';
+    benchmark.indexPercent = null;
+    benchmark.percentOfIndex = null;
+    benchmark.refusedBecause = null;
+    benchmark.doesNotAnswer = this.benchmarkDoesNotAnswer(
+      rendaFixa,
+      point.total,
+    );
+    gain.benchmark = benchmark;
+
+    if (fixedIncomeDominates(share)) {
+      benchmark.refusedBecause =
+        `R$ ${dinheiroBr(rendaFixa)} dos R$ ${dinheiroBr(point.total)} deste ` +
+        'mês ' +
+        'estão em renda fixa, que é a maior parte do que seria comparado. A ' +
+        'parte indexada ao CDI reporta de volta a própria taxa contratada, ' +
+        'então a comparação seria em boa medida da carteira consigo mesma — ' +
+        'e o resultado pareceria um veredito sem ser um. A rentabilidade em ' +
+        'porcentagem, acima, continua valendo.';
+      return;
+    }
+
+    const doMes = indexReturns.get(point.referenceMonth);
+    if (!doMes || doMes.refusedBecause !== null) {
+      benchmark.refusedBecause =
+        doMes?.refusedBecause ??
+        'A série do CDI deste mês não foi consultada, então não há com o que ' +
+          'comparar. A rentabilidade em porcentagem, acima, continua valendo.';
+      return;
+    }
+
+    benchmark.indexPercent = doMes.percent;
+    const razao = percentOfIndex(gain.percent!, doMes.percent!);
+    if (razao === null) {
+      benchmark.refusedBecause =
+        `O CDI rendeu ${decimalBr(doMes.percent!, 2)}% neste mês, e uma ` +
+        'comparação contra um rendimento tão perto de zero devolveria uma ' +
+        'porcentagem enorme sem querer dizer nada. A rentabilidade em ' +
+        'porcentagem, acima, continua valendo.';
+      return;
+    }
+
+    benchmark.percentOfIndex = razao;
+  }
+
+  /**
+   * O QUE A COMPARAÇÃO NÃO RESPONDE — e sai SEMPRE, inclusive com número.
+   *
+   * ⚠️ **O viés do provento é PIOR numa razão do que no valor absoluto, e é
+   * ENVIESADO — não aleatório: o CDI não tem data-ex e a carteira tem.**
+   * Provento não lançado sai da carteira sem ser contado, então o numerador
+   * fica menor e o denominador não sofre nada. O erro anda todo para um lado
+   * só, e uma carteira de dividendos reporta sistematicamente menos do CDI do
+   * que rendeu.
+   *
+   * A fatia de renda fixa é nomeada em REAIS, sempre — não "parte do seu
+   * patrimônio é renda fixa", que é ressalva vaga sobre a qual não dá para
+   * decidir nada. A API tem o valor na mão.
+   *
+   * ⚠️ Diz **"renda fixa"**, nunca "renda fixa indexada ao CDI": o snapshot
+   * guarda o total por classe e não separa indexado de prefixado. Afirmar a
+   * segunda coisa seria dizer o que não se sabe — ver o limite declarado em
+   * `benchmark.util.ts`.
+   */
+  private benchmarkDoesNotAnswer(rendaFixa: Decimal, total: Decimal): string {
+    const provento =
+      'E o CDI não tem data-ex: provento que você não lançou sai da carteira ' +
+      'sem ser contado, então esta comparação puxa para baixo, sempre no ' +
+      'mesmo sentido.';
+
+    if (rendaFixa.lessThanOrEqualTo(0)) return provento;
+
+    return (
+      `R$ ${dinheiroBr(rendaFixa)} dos R$ ${dinheiroBr(total)} comparados ` +
+      'estão em ' +
+      'renda fixa, e a parte indexada ao CDI tende a reportar a própria taxa ' +
+      `contratada. ${provento}`
+    );
   }
 
   /**

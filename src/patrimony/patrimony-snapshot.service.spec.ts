@@ -11,6 +11,8 @@ import {
   PatrimonySnapshot,
 } from './entities/patrimony-snapshot.entity';
 import { PatrimonyService } from './patrimony.service';
+import { CdiSeriesService } from '../market-data/cdi-series.service';
+import { ServiceUnavailableException } from '@nestjs/common';
 import {
   PriceHistory,
   PriceHistoryGap,
@@ -24,6 +26,53 @@ import {
 } from './entities/patrimony-snapshot.entity';
 
 const AGOSTO = new Date('2026-08-23T12:00:00.000Z');
+
+/**
+ * UMA JANELA DE CDI PLAUSÍVEL, gerada por dia útil.
+ *
+ * ⚠️ **Não é uma lista fixa de taxas de propósito.** Os testes precisam de
+ * janelas de meses diferentes, e uma fixture literal ou cobre um mês só ou
+ * vira uma tabela que ninguém confere. Gerando por data, a cobertura sai
+ * sempre coerente com o intervalo pedido — que é justamente a coisa que a
+ * recusa por cobertura testa.
+ *
+ * `taxaDiaria` de 0,04% dá ~0,84% no mês de 21 dias úteis, que é a ordem de
+ * grandeza real do CDI em 2026.
+ */
+function janelaDeCdi(
+  opcoes: { taxaDiaria?: string; coveredThrough?: string | null } = {},
+) {
+  const taxaDiaria = opcoes.taxaDiaria ?? '0.04';
+  return (from: string, through: string) => {
+    const coberto =
+      opcoes.coveredThrough === undefined ? through : opcoes.coveredThrough;
+    const rates: { referenceDate: string; dailyRate: Decimal }[] = [];
+    const limite = coberto === null ? from : coberto;
+    for (
+      let dia = new Date(`${from}T12:00:00Z`);
+      dia.toISOString().slice(0, 10) <= (limite < through ? limite : through);
+      dia.setUTCDate(dia.getUTCDate() + 1)
+    ) {
+      const iso = dia.toISOString().slice(0, 10);
+      const semana = dia.getUTCDay();
+      if (semana === 0 || semana === 6) continue;
+      rates.push({ referenceDate: iso, dailyRate: new Decimal(taxaDiaria) });
+    }
+    return Promise.resolve({
+      rates,
+      coverage: {
+        indexType: 'CDI',
+        from,
+        through,
+        coveredThrough: coberto,
+        complete: coberto !== null && coberto >= through,
+        businessDays: rates.length,
+        source: 'BCB/SGS 12 (teste)',
+        note: 'janela de teste',
+      },
+    });
+  };
+}
 
 describe('PatrimonySnapshotService', () => {
   let service: PatrimonySnapshotService;
@@ -42,6 +91,7 @@ describe('PatrimonySnapshotService', () => {
     getProventoCountsByMonth: jest.Mock;
     loadMarketHistory: jest.Mock;
   };
+  let cdi: { window: jest.Mock };
 
   const userId = 1047;
 
@@ -99,12 +149,14 @@ describe('PatrimonySnapshotService', () => {
         unregisteredSplits: [],
       }),
     };
+    cdi = { window: jest.fn(janelaDeCdi()) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
         PatrimonySnapshotService,
         { provide: getRepositoryToken(PatrimonySnapshot), useValue: repo },
         { provide: PatrimonyService, useValue: patrimony },
+        { provide: CdiSeriesService, useValue: cdi },
       ],
     }).compile();
 
@@ -936,6 +988,7 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
     getProventoCountsByMonth: jest.Mock;
     loadMarketHistory: jest.Mock;
   };
+  let cdi: { window: jest.Mock };
 
   const userId = 1047;
 
@@ -948,12 +1001,13 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
       positionsAtCost: number;
       pricedPositions: number;
       priceSource: SnapshotPriceSource;
+      assetClass: AssetClass;
     }> = {},
   ) => ({
     userId,
     referenceMonth: mes,
     basis: PatrimonyBasis.MARKET,
-    assetClass: AssetClass.ACAO,
+    assetClass: over.assetClass ?? AssetClass.ACAO,
     value: new Decimal(valor),
     valuation: over.valuation ?? SnapshotValuation.MARKET,
     pricedPositions: over.pricedPositions ?? 2,
@@ -1027,12 +1081,14 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
       getProventoCountsByMonth: jest.fn().mockResolvedValue(new Map()),
       loadMarketHistory: jest.fn(),
     };
+    cdi = { window: jest.fn(janelaDeCdi()) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
         PatrimonySnapshotService,
         { provide: getRepositoryToken(PatrimonySnapshot), useValue: repo },
         { provide: PatrimonyService, useValue: patrimony },
+        { provide: CdiSeriesService, useValue: cdi },
       ],
     }).compile();
 
@@ -1562,6 +1618,268 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
 
       expect(ultimo!.gain.value).toBeNull();
       expect(ultimo!.gain.refusedBecause).toMatch(/maio de 2026/);
+    });
+  });
+
+  /**
+   * A CARTEIRA CONTRA O CDI.
+   *
+   * O número é a rentabilidade do mês sobre o rendimento do CDI no mesmo mês.
+   * O que estes testes guardam não é a aritmética — essa está em
+   * `benchmark.util.spec.ts` — é QUANDO ele sai e quando não sai, que é onde
+   * um número com aparência de veredito faz estrago.
+   */
+  describe('a comparação contra o CDI', () => {
+    /** Duas linhas do mesmo mês: ações e renda fixa, para mexer na fatia. */
+    const mes = (m: string, acao: string, rendaFixa?: string) => [
+      linha(m, acao),
+      ...(rendaFixa
+        ? [linha(m, rendaFixa, { assetClass: AssetClass.RENDA_FIXA })]
+        : []),
+    ];
+
+    it('sai com o índice ao lado — o denominador é visível', async () => {
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '10100'),
+      ]);
+      const bench = pontos[1].monthlyGain!.benchmark!;
+
+      // 100 sobre 10.000 = 1,00% da carteira; o CDI do julho gerado rende
+      // ~0,88% em 23 dias úteis a 0,04% ao dia.
+      expect(pontos[1].monthlyGain!.percent!.toString()).toBe('1');
+      expect(bench.indexPercent).not.toBeNull();
+      expect(bench.percentOfIndex).not.toBeNull();
+      expect(bench.refusedBecause).toBeNull();
+      // A razão é a divisão das duas, e não outra coisa.
+      expect(bench.percentOfIndex!.toString()).toBe(
+        new Decimal('1')
+          .dividedBy(bench.indexPercent!)
+          .times(100)
+          .toDecimalPlaces(2)
+          .toString(),
+      );
+    });
+
+    it('o RECORTE vem como texto — a tela não escreve o dela', async () => {
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '10100'),
+      ]);
+
+      expect(pontos[1].monthlyGain!.benchmark!.scopeLabel).toMatch(/carteira/i);
+      expect(pontos[1].monthlyGain!.benchmark!.index).toBe('CDI');
+    });
+
+    it('a ressalva sai SEMPRE, inclusive com número, e nomeia o viés do provento', async () => {
+      // O CDI não tem data-ex e a carteira tem: o erro anda todo para um
+      // lado só. Um aviso que só aparecesse na falha faria o número parecer
+      // limpo justamente quando é usado.
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '10100'),
+      ]);
+      const bench = pontos[1].monthlyGain!.benchmark!;
+
+      expect(bench.percentOfIndex).not.toBeNull();
+      expect(bench.doesNotAnswer).toMatch(/data-ex/);
+    });
+
+    it('a fatia de renda fixa é nomeada em REAIS, não como ressalva vaga', async () => {
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '8000', '2000'),
+      ]);
+      const bench = pontos[1].monthlyGain!.benchmark!;
+
+      // 2.000 de 10.000 é minoria: o número sai, e a frase diz o tamanho.
+      expect(bench.percentOfIndex).not.toBeNull();
+      expect(bench.doesNotAnswer).toContain('R$ 2.000,00');
+      expect(bench.doesNotAnswer).toContain('R$ 10.000,00');
+    });
+
+    it('⚠️ RECUSA quando a renda fixa DOMINA o que seria comparado', async () => {
+      // Parte do numerador É o denominador: um CDB indexado devolve a taxa
+      // contratada dele, e o resultado pareceria um veredito sem ser um.
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '2000', '8100'),
+      ]);
+      const bench = pontos[1].monthlyGain!.benchmark!;
+
+      expect(bench.percentOfIndex).toBeNull();
+      expect(bench.refusedBecause).toContain('R$ 8.100,00');
+      // E a rentabilidade acima continua de pé — a recusa é só da comparação.
+      expect(pontos[1].monthlyGain!.percent).not.toBeNull();
+    });
+
+    it('⚠️ diz "renda fixa", NUNCA "indexada ao CDI" — o snapshot não separa', async () => {
+      // Prefixado conta na fatia e não é tautológico. Afirmar que a fatia é
+      // indexada seria dizer o que não se sabe.
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '8000', '2000'),
+      ]);
+      const frase = pontos[1].monthlyGain!.benchmark!.doesNotAnswer;
+
+      expect(frase).toMatch(/renda fixa/);
+      expect(frase).not.toMatch(/^[^.]*indexada ao CDI[^.]*estão/);
+    });
+
+    /**
+     * ⚠️ **O ACHADO DA SONDAGEM, e o defeito que ele evita.**
+     *
+     * `CdiSeriesService.window()` LANÇA `ServiceUnavailableException` quando
+     * não há série nenhuma. Isso é o certo no resgate de renda fixa, onde a
+     * resposta inteira depende do CDI. Aqui derrubaria a série de patrimônio
+     * e o dashboard por causa de UM campo — num dia em que o Banco Central
+     * não respondeu, e com o ganho, a rentabilidade e o total perfeitamente
+     * válidos.
+     *
+     * Só aparece no dia em que o BCB cai, então tem que ter teste.
+     */
+    describe('o 503 da série do CDI vira recusa, e não derruba a resposta', () => {
+      beforeEach(() => {
+        cdi.window.mockRejectedValue(
+          new ServiceUnavailableException('A série do CDI não está disponível'),
+        );
+      });
+
+      it('a SÉRIE responde, com a comparação recusada', async () => {
+        const pontos = await serie([
+          ...mes('2026-06-01', '10000'),
+          ...mes('2026-07-01', '10100'),
+        ]);
+
+        expect(pontos).toHaveLength(2);
+        expect(pontos[1].monthlyGain!.value).not.toBeNull();
+        expect(pontos[1].monthlyGain!.percent).not.toBeNull();
+        expect(pontos[1].monthlyGain!.benchmark!.percentOfIndex).toBeNull();
+        expect(pontos[1].monthlyGain!.benchmark!.refusedBecause).toMatch(
+          /não está disponível/i,
+        );
+      });
+
+      it('o DASHBOARD responde, pelo mesmo motivo', async () => {
+        repo.find.mockImplementation(
+          anteriorDe(
+            [linha('2026-06-01', '10000')],
+            [linha('2026-07-01', '10100')],
+          ),
+        );
+        patrimony.getDatedFlowsByMonth.mockResolvedValue(new Map());
+
+        const ultimo = await service.getLatestMarketGain(userId);
+
+        expect(ultimo!.gain.percent).not.toBeNull();
+        expect(ultimo!.gain.benchmark!.refusedBecause).toBeTruthy();
+      });
+
+      it('a recusa NÃO é zero, e diz isso', async () => {
+        // Zero é plausível na tela e é o pior desfecho possível.
+        const pontos = await serie([
+          ...mes('2026-06-01', '10000'),
+          ...mes('2026-07-01', '10100'),
+        ]);
+        const bench = pontos[1].monthlyGain!.benchmark!;
+
+        expect(bench.percentOfIndex).toBeNull();
+        expect(bench.indexPercent).toBeNull();
+        expect(bench.refusedBecause).toMatch(/desconhecida|não é zero/i);
+      });
+    });
+
+    it('⚠️ COBERTURA PARCIAL recusa: meio mês de CDI infla o resultado', async () => {
+      // Mês fechado com série incompleta não pode virar "rendeu X% do CDI":
+      // o denominador sairia menor do que foi.
+      cdi.window.mockImplementation(
+        janelaDeCdi({ coveredThrough: '2026-07-15' }),
+      );
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '10100'),
+      ]);
+      const bench = pontos[1].monthlyGain!.benchmark!;
+
+      expect(bench.percentOfIndex).toBeNull();
+      expect(bench.refusedBecause).toMatch(/15\/07\/2026/);
+      expect(pontos[1].monthlyGain!.percent).not.toBeNull();
+    });
+
+    it('⚠️ a cobertura é conferida POR MÊS: a ponta curta não apaga os fechados', async () => {
+      // A janela quase sempre termina incompleta — a taxa de hoje nunca está
+      // publicada. Reprovar todos os meses por causa do último apagaria a
+      // série inteira.
+      cdi.window.mockImplementation(
+        janelaDeCdi({ coveredThrough: '2026-07-20' }),
+      );
+      const pontos = await serie([
+        ...mes('2026-05-01', '9000'),
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '10100'),
+      ]);
+
+      expect(pontos[1].monthlyGain!.benchmark!.percentOfIndex).not.toBeNull();
+      expect(pontos[2].monthlyGain!.benchmark!.percentOfIndex).toBeNull();
+    });
+
+    /**
+     * ⚠️ **A NULAGEM É POR CONSTRUÇÃO, e é o que impede a frase tripla.**
+     *
+     * `attachBenchmark` só roda na última linha do caminho feliz de
+     * `attachPercent`, que só roda no caminho feliz de `gainBetween`. Com
+     * ganho ou taxa recusados, `benchmark` sai `null` INTEIRO — e a tela não
+     * empilha três explicações dizendo a mesma coisa.
+     */
+    describe('benchmark é null quando uma recusa acima já explica', () => {
+      it('ganho recusado: sem benchmark, e sem frase repetida', async () => {
+        const pontos = await serie([
+          ...mes('2026-05-01', '9000'),
+          ...mes('2026-07-01', '11500'),
+        ]);
+
+        expect(pontos[1].monthlyGain!.refusedBecause).toBeTruthy();
+        expect(pontos[1].monthlyGain!.percentRefusedBecause).toBeNull();
+        expect(pontos[1].monthlyGain!.benchmark).toBeNull();
+      });
+
+      it('primeiro mês da série: sem benchmark', async () => {
+        const pontos = await serie([
+          ...mes('2026-06-01', '10000'),
+          ...mes('2026-07-01', '10100'),
+        ]);
+
+        expect(pontos[0].monthlyGain!.benchmark).toBeNull();
+      });
+
+      it('taxa recusada por exposição curta: sem benchmark', async () => {
+        // Aportou quase tudo no fim do mês: o ganho em reais vale, a taxa
+        // não — e a comparação, menos ainda.
+        const pontos = await serie(
+          [...mes('2026-06-01', '100'), ...mes('2026-07-01', '10200')],
+          { '2026-07-01': [{ date: '2026-07-28', amount: '10000' }] },
+        );
+
+        expect(pontos[1].monthlyGain!.value).not.toBeNull();
+        expect(pontos[1].monthlyGain!.percent).toBeNull();
+        expect(pontos[1].monthlyGain!.percentRefusedBecause).toBeTruthy();
+        expect(pontos[1].monthlyGain!.benchmark).toBeNull();
+      });
+    });
+
+    it('UMA janela para a série toda, não uma por mês', async () => {
+      // 69 pontos são 69 idas ao banco. É a mesma razão pela qual
+      // `getDatedFlowsByMonth` faz uma consulta para a série inteira, e o que
+      // torna o fatiamento equivalente é a associatividade do
+      // `compoundFactor` — ver `compound-factor.util.spec.ts`.
+      await serie([
+        ...mes('2026-05-01', '9000'),
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '10100'),
+      ]);
+
+      expect(cdi.window).toHaveBeenCalledTimes(1);
+      expect(cdi.window).toHaveBeenCalledWith('2026-05-01', '2026-07-31');
     });
   });
 });

@@ -244,6 +244,107 @@ export class SnapshotMonthlyGain {
       'a mês — renderize como veio, nunca compare com uma constante.',
   })
   doesNotAnswer: string;
+
+  @ApiProperty({
+    type: () => GainBenchmark,
+    nullable: true,
+    description:
+      'A comparação contra o CDI. **`null` inteiro quando a rentabilidade ' +
+      'não saiu** — e isso é a regra, não um detalhe: sem taxa não há o que ' +
+      'comparar, e a razão já está em `percentRefusedBecause` ou em ' +
+      '`refusedBecause`. Um objeto presente com tudo nulo faria a tela ' +
+      'escrever a mesma frase duas vezes.',
+  })
+  benchmark: GainBenchmark | null;
+}
+
+/**
+ * A CARTEIRA CONTRA O CDI — e as três coisas que a resposta precisa carregar
+ * para o número não mentir.
+ *
+ * ---
+ * 1. O RECORTE VEM COMO TEXTO (`scopeLabel`)
+ *
+ * A tela NÃO escreve "sobre a carteira toda". Se escrevesse, continuaria
+ * afirmando o recorte antigo no dia em que ele mudasse — e o defeito seria
+ * MUDO, porque o número segue renderizando do mesmo jeito. É a mesma regra do
+ * `answers`: quem sabe o recorte é quem calcula. Hoje o recorte é um só
+ * (carteira inteira) e ainda assim o rótulo viaja, porque um campo que só
+ * nasce quando é preciso nasce tarde.
+ *
+ * ---
+ * 2. O ÍNDICE SAI JUNTO (`indexPercent`)
+ *
+ * "88% do CDI" sozinho é um número que ninguém consegue conferir. Com
+ * `0,92% contra 1,05% do CDI` ao lado, a conta é visível — e o leitor vê
+ * também o tamanho do mês, que é o que separa um mau mês da carteira de um
+ * mês em que o CDI correu.
+ *
+ * ---
+ * 3. O VIÉS DO PROVENTO É PIOR AQUI (`doesNotAnswer`)
+ *
+ * E de forma ENVIESADA, não aleatória: **o CDI não tem data-ex e a carteira
+ * tem.** Provento não lançado sai da carteira sem ser contado, então a
+ * carteira de dividendos reporta sistematicamente MENOS do CDI do que rendeu,
+ * sempre no mesmo sentido. No ganho em reais o viés já existia; numa razão
+ * contra um benchmark que não sofre dele, o erro anda todo para um lado só.
+ *
+ * A frase também nomeia, em reais, a fatia de renda fixa dentro do que está
+ * sendo comparado — ver `benchmark.util.ts` para por que ela é dita sempre e
+ * por que acima da maioria o número não sai.
+ */
+export class GainBenchmark {
+  @ApiProperty({ example: 'CDI' })
+  index: 'CDI';
+
+  @ApiProperty({
+    example: 'a carteira inteira, renda fixa incluída',
+    description:
+      'O RECORTE comparado, em texto pronto para a tela. Renderize; não ' +
+      'escreva o seu.',
+  })
+  scopeLabel: string;
+
+  @ApiProperty({
+    example: '1.05',
+    nullable: true,
+    description:
+      'Quanto o CDI rendeu no mês, em porcentagem. `null` junto com ' +
+      '`percentOfIndex` — é o denominador.',
+  })
+  @ResponseScale(2)
+  indexPercent: Decimal | null;
+
+  @ApiProperty({
+    example: '87.62',
+    nullable: true,
+    description:
+      'A carteira em porcentagem do CDI. **Passa de 100 quando bate o ' +
+      'índice, e é negativa quando a carteira perdeu num mês em que o CDI ' +
+      'rendeu** — nenhum dos dois é erro, e nada é travado. `null` com a ' +
+      'razão em `refusedBecause`.',
+  })
+  @ResponseScale(2)
+  percentOfIndex: Decimal | null;
+
+  @ApiProperty({
+    example: null,
+    nullable: true,
+    description:
+      'Por que a comparação não saiu. Frase pronta; nula quando ' +
+      '`percentOfIndex` existe.',
+  })
+  refusedBecause: string | null;
+
+  @ApiProperty({
+    example:
+      'R$ 7.163,46 dos R$ 19.163,46 comparados estão em renda fixa, e a parte indexada ao CDI tende a reportar a própria taxa contratada. E o CDI não tem data-ex: provento que você não lançou sai da carteira sem ser contado, então esta comparação puxa para baixo, sempre no mesmo sentido.',
+    description:
+      'O que esta comparação NÃO responde. SEMPRE presente, inclusive ' +
+      'quando o número saiu — o viés não aparece só na falha. Texto para ' +
+      'RENDERIZAR, nunca casar com regex.',
+  })
+  doesNotAnswer: string;
 }
 
 /**

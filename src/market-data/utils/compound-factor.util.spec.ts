@@ -46,6 +46,20 @@ describe('compoundFactor', () => {
      * `fator([a,c)) === fator([a,b)) × fator([b,c))` para TODO ponto de
      * corte.
      *
+     * ⚠️ **ELA TEM DOIS CONSUMIDORES, e o segundo chegou em 09/09/2026.**
+     * Nasceu para o resgate de renda fixa — um CDB de dois anos tem que bater
+     * com a emenda dos seus vinte e quatro meses. Hoje ela também é o que
+     * sustenta a COMPARAÇÃO CONTRA O CDI do ganho mensal
+     * (`patrimony-snapshot.service.ts`, `cdiReturnsByMonth`): a série de
+     * patrimônio pede UMA janela para a faixa inteira e a corta por mês em
+     * memória, em vez de uma janela por mês, porque 69 pontos seriam 69 idas
+     * ao banco. Cortar só é equivalente a pedir separado por causa desta
+     * propriedade.
+     *
+     * Quem for afrouxar isto achando que é só do resgate quebra aquela
+     * leitura junto — **e quebra em silêncio**, porque o "% do CDI" continua
+     * saindo, só que errado.
+     *
      * Não é curiosidade matemática: é o que torna o cálculo verificável.
      * Um CDB de dois anos e a emenda dos seus vinte e quatro meses têm que
      * dar o mesmo número — se não derem, há dia contado duas vezes ou

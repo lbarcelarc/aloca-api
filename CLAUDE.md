@@ -2030,6 +2030,158 @@ denominador cego ao dia) derruba 11 testes; mês fixo em 30 dias derruba 2; desl
 quinta recusa derruba 1; o pico virar só `V_ini` derruba 3; a taxa sobreviver à recusa do
 ganho derruba 13; e `F` deixar de sair dos fluxos datados derruba 6.
 
+## A carteira contra o CDI (09/09/2026)
+
+`monthlyGain.gain.benchmark`, na série e no dashboard. **Sem migration** — leitura
+derivada, e `migration:generate` contra o banco medido segue propondo só o desvio
+conhecido da FK de `operationId`. A série do CDI já persistia em `index_rates` com
+preenchimento preguiçoso; nada novo a guardar.
+
+O número é `percent / indexPercent × 100`. As duas pontas já existiam: a de cima é o
+Modified Dietz, a de baixo sai do `compoundFactor` sobre a série real do Banco Central.
+
+### ⚠️ O `benchmark` é OBJETO NULÁVEL, e a nulagem é POR CONSTRUÇÃO
+
+`attachBenchmark` só roda na última linha do caminho feliz de `attachPercent`, que só roda
+no caminho feliz de `gainBetween`. Ganho recusado ou taxa recusada **nem chegam lá**, e o
+campo sai `null` inteiro sem ninguém precisar lembrar de nulá-lo.
+
+Isso é a regra que `percentRefusedBecause` já seguia, valendo para o TERCEIRO nível antes
+de ele existir. Sem ela, a tela empilharia três explicações dizendo a mesma coisa — recusa
+do ganho, recusa da taxa e recusa do benchmark. **Objeto nulável e não campos soltos** pelo
+mesmo motivo: campos soltos permitiriam a combinação "valor nulo + frase nula", que não
+quer dizer nada.
+
+⚠️ Quem mover essa chamada para fora do caminho feliz precisa reintroduzir a nulagem à
+mão, e não vai lembrar. O mutante que a move derruba 3 testes.
+
+### AS DUAS RECUSAS PRÓPRIAS, e a terceira que é do mundo
+
+1. **A renda fixa DOMINA o que seria comparado** — abaixo.
+2. **A série do CDI não cobre o mês inteiro.** Meio mês de CDI contra um mês inteiro de
+   carteira INFLA o resultado: o denominador fica menor do que foi. ⚠️ **Isto também é o
+   que cobre o mês em ABERTO**, sem uma checagem de calendário própria — um mês que não
+   terminou nunca tem CDI publicado até o fim.
+3. `indexPercent` zero ou negativo (o CDI já esteve em 2% ao ano): a divisão explode a
+   escala, e "41.000% do CDI" é aritmeticamente correto e não quer dizer nada.
+
+⚠️ **A cobertura é conferida POR MÊS, não pela janela.** A janela quase sempre termina
+incompleta — a taxa de hoje nunca está publicada. Reprovar todos os meses por causa do
+último apagaria a série inteira. Há teste, e o mutante que troca por `coverage.complete`
+derruba 1.
+
+### ⚠️ O LIMIAR DA FATIA DOMINANTE: o critério FIXA o número, e o palpite é outro
+
+**O CRITÉRIO: a maioria do patrimônio comparado está em renda fixa** — `renda_fixa / total`
+medido no ponto do FIM do mês, passando de metade.
+
+Escrito assim, o critério fixa o valor: "maioria" é 0,5, não um número escolhido a dedo.
+Isso é DIFERENTE do `MIN_EXPOSURE_RATIO`, cujo 0,25 é palpite de verdade — lá o critério
+(fração do mês exposta) não dizia qual fração bastava.
+
+**O que é provisório aqui é a ESCOLHA DE "MAIORIA" como régua.** Com 40% em renda fixa, 40%
+da comparação já é consigo mesma e o número ainda sai — recusar aí negaria a comparação a
+uma carteira brasileira comuníssima, e a frase que nomeia a fatia dá conta desses casos.
+Onde o "dá conta" vira "não dá" não foi calibrado com carteira real **porque não existe
+uma**, que é a mesma limitação já declarada em `dietz.util.ts`.
+
+⚠️ **Por isso o teste monta os casos A PARTIR da constante (`limiar ± epsilon`), nunca
+escrevendo 0,5.** Mexer no VALOR não derrubou nada — medido, mutante de 0,5 para 0,6, zero
+quebras, que é o desenho. Mexer no CRITÉRIO (`>` virando `>=`) derruba 1. Um teste com
+`0.5` escrito fixaria o palpite, e recalibrar derrubaria testes que não têm nada a dizer
+sobre a mudança — que é como um critério vira folclore.
+
+⚠️ **O LIMITE DA MEDIDA, DECLARADO:** a fração é de RENDA FIXA INTEIRA, não da parte
+indexada ao CDI. Um prefixado a 12% a.a. não é tautológico e mesmo assim conta. A separação
+existe no cadastro (`indexType`), mas **o snapshot guarda o total por CLASSE** e recompor a
+fatia indexada mês a mês exigiria revalorizar a renda fixa em cada ponto — caro, e uma
+segunda fonte de verdade. Erra para o lado de recusar demais, que é o lado certo, e a frase
+diz **"renda fixa"**, nunca "indexada ao CDI": afirmar isso seria dizer o que não se sabe.
+Há teste.
+
+### ⚠️ O 503 DO `window()` VIRA RECUSA — o achado da sondagem, com as duas faces medidas
+
+`CdiSeriesService.window()` **lança `ServiceUnavailableException`** quando não há série
+nenhuma. É o certo no resgate de renda fixa, onde a resposta INTEIRA depende do CDI. Aqui
+é um campo entre muitos, e o ganho, a taxa e o total continuam válidos.
+
+Medido contra Postgres real com o cliente do BCB apontado para um host morto, **sem** o
+`try/catch`:
+
+| rota                         | sem a captura                                      |
+| ---------------------------- | -------------------------------------------------- |
+| `GET /patrimony/snapshots`   | **503** — a tela inteira cai                       |
+| `GET /dashboard/summary`     | **200 com `monthlyGain: null`**                    |
+
+⚠️ **A face do dashboard é a pior das duas, e é silenciosa.** O `getMonthlyGain` de lá já
+tinha um `try/catch` defensivo que transforma qualquer falha em `null` + warn — então ele
+não cai: ele **engole o bloco inteiro**. Ganho, rentabilidade e benchmark somem juntos
+porque o Banco Central não respondeu, e o front renderiza o estado `absent`, que por
+desenho não diz nada. Uma guarda protegendo o consumidor errado.
+
+Com a captura, as duas rotas devolvem 200 e a comparação vem recusada com a frase. ⚠️ **A
+frase é NOSSA, não a do 503**: a de lá fala de "rendimento indexado não calculado", que é o
+assunto do resgate. Aqui o que não saiu é a comparação. Mutante que remove a captura derruba
+3 testes.
+
+### UMA JANELA PARA A SÉRIE TODA — e a associatividade virou garantia de outro consumidor
+
+Uma janela por mês seriam 69 idas numa série de seis anos. É a mesma razão pela qual
+`getDatedFlowsByMonth` faz uma consulta para a série inteira, e o que torna o fatiamento
+equivalente a pedir mês a mês é a propriedade do `compoundFactor`:
+`fator([a,c)) === fator([a,b)) × fator([b,c))`.
+
+⚠️ **Ela agora tem DOIS consumidores.** Nasceu para o resgate (um CDB de dois anos tem que
+bater com a emenda dos seus vinte e quatro meses) e hoje também sustenta esta leitura. O
+docblock do teste em `compound-factor.util.spec.ts` registra isso: **quem a afrouxar achando
+que é só do resgate quebra o "% do CDI" junto, e quebra em silêncio**, porque o número
+continua saindo.
+
+### O QUE A COMPARAÇÃO NÃO RESPONDE — e sai SEMPRE, inclusive com número
+
+⚠️ **O viés do provento é PIOR numa razão que no valor absoluto, e é ENVIESADO — não
+aleatório: o CDI não tem data-ex e a carteira tem.** Provento não lançado sai da carteira
+sem ser contado, então o numerador encolhe e o denominador não sofre nada. O erro anda todo
+para um lado só, e uma carteira de dividendos reporta sistematicamente MENOS do CDI do que
+rendeu.
+
+A fatia de renda fixa é nomeada em **REAIS**, sempre — não "parte do seu patrimônio é renda
+fixa", que é ressalva vaga sobre a qual não dá para decidir nada. A API tem o valor na mão.
+
+### O RECORTE VEM COMO TEXTO (`scopeLabel`), e hoje ele é um só
+
+A tela NÃO escreve "sobre a carteira toda". Se escrevesse, continuaria afirmando o recorte
+antigo no dia em que ele mudasse — e **o defeito seria MUDO**, porque o número segue
+renderizando igual. Mesma regra do `answers`. O rótulo viaja mesmo com um recorte só,
+porque campo que nasce quando é preciso nasce tarde.
+
+**DUAS SÉRIES (carteira toda e só variável) foram consideradas e NÃO entraram.** O corte é
+estruturalmente limpo — `byClass.RENDA_FIXA` é alimentado só por aplicações, e no fluxo elas
+vêm de consultas separadas das operações —, então é viável. O que decidiu contra foi que
+elas não consertam o problema: quem tem 90% em renda fixa ganharia um segundo número sobre
+os 10% que sobram, e **nenhum dos dois responde "minha carteira bateu o CDI"**. Recorte
+CONFIGURÁVEL está fora em definitivo, pelo precedente de custo/mercado: nunca existe um
+número cuja base muda no meio.
+
+### Medido contra Postgres 16 real (09/09/2026)
+
+Container limpo, migrations rodadas, três meses a mercado e o CDI vindo do **Banco Central
+de verdade** (65 dias úteis gravados pelo preenchimento preguiçoso na primeira leitura).
+
+| mês                     | taxa      | CDI       | % do CDI   | o que aconteceu                       |
+| ----------------------- | --------- | --------- | ---------- | ------------------------------------- |
+| junho                   | —         | —         | `null`     | primeiro ponto: `benchmark` nulo      |
+| julho                   | 1,42%     | 1,04%     | **136,54** | 23 dias úteis; a razão bate à mão     |
+| agosto (76% renda fixa) | 2,71%     | —         | `null`     | recusa da fatia dominante             |
+| julho, série até 15/07  | 1,42%     | —         | `null`     | recusa de cobertura, nomeando a data  |
+| julho, BCB inalcançável | 1,42%     | —         | `null`     | recusa do 503, com as rotas em **200** |
+
+O `GET /dashboard/summary` devolveu o mesmo benchmark do último ponto da série.
+
+**970 testes.** Verificado por mutação (5 delas): limiar 0,5→0,6 **zero quebras (o
+desenho)**; critério `>`→`>=` derruba 1; captura do 503 removida derruba 3; cobertura pela
+janela em vez de por mês derruba 1; `attachBenchmark` fora do caminho feliz derruba 3.
+
 ## O ganho do mês na tela Início (02/09/2026)
 
 `GET /dashboard/summary` ganhou `monthlyGain`. **Sem migration** — é leitura derivada, e
