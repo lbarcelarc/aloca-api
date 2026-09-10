@@ -121,12 +121,11 @@ describe('DashboardService', () => {
   });
 
   it('consulta o relatório do MÊS ANTERIOR, não o corrente', async () => {
-    jest.useFakeTimers().setSystemTime(new Date('2026-08-20T12:00:00Z'));
-    try {
-      await service.getSummary(userId);
-    } finally {
-      jest.useRealTimers();
-    }
+    // Move só os PONTEIROS sobre o relógio global — `useRealTimers` aqui
+    // DESCONGELARIA o arquivo do teste seguinte em diante. O retorno ao ponto
+    // é automático (ver `test-setup.ts`).
+    jest.setSystemTime(new Date('2026-08-20T12:00:00Z'));
+    await service.getSummary(userId);
 
     expect(taxReportService.getMonthlyReport).toHaveBeenCalledWith(
       userId,
@@ -136,12 +135,11 @@ describe('DashboardService', () => {
   });
 
   it('vira o ano quando o mês corrente é janeiro', async () => {
-    jest.useFakeTimers().setSystemTime(new Date('2026-01-10T12:00:00Z'));
-    try {
-      await service.getSummary(userId);
-    } finally {
-      jest.useRealTimers();
-    }
+    // Move só os PONTEIROS sobre o relógio global — `useRealTimers` aqui
+    // DESCONGELARIA o arquivo do teste seguinte em diante. O retorno ao ponto
+    // é automático (ver `test-setup.ts`).
+    jest.setSystemTime(new Date('2026-01-10T12:00:00Z'));
+    await service.getSummary(userId);
 
     expect(taxReportService.getMonthlyReport).toHaveBeenCalledWith(
       userId,

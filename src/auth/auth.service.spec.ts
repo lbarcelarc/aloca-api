@@ -25,8 +25,6 @@ import { RefreshToken } from './entities/refresh-token.entity';
  * iguais.
  */
 
-const FIXED_TIME = new Date('2026-08-18T12:00:00.000Z');
-
 const USER = {
   id: 1001,
   email: 'usuario@example.com',
@@ -110,9 +108,6 @@ describe('AuthService — emissão de tokens', () => {
   let refreshTokens: FakeRefreshTokenRepository;
 
   beforeEach(() => {
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-    jest.setSystemTime(FIXED_TIME);
-
     refreshTokens = new FakeRefreshTokenRepository();
 
     const config = {
@@ -144,10 +139,6 @@ describe('AuthService — emissão de tokens', () => {
       categories as never,
       dataSource as never,
     );
-  });
-
-  afterEach(() => {
-    jest.useRealTimers();
   });
 
   /**

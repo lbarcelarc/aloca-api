@@ -29,7 +29,7 @@ import {
   type YieldWindow,
 } from './utils/yield-on-cost.util';
 import { OperationType } from '../operations/entities/operation.entity';
-import { contar, dinheiroBr, mesBr } from '../common/text/pt-br';
+import { dinheiroBr, mesBr } from '../common/text/pt-br';
 
 /**
  * Classe (e não interface) pelo mesmo motivo de Position: a escala de saída

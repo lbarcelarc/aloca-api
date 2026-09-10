@@ -2030,6 +2030,88 @@ denominador cego ao dia) derruba 11 testes; mês fixo em 30 dias derruba 2; desl
 quinta recusa derruba 1; o pico virar só `V_ini` derruba 3; a taxa sobreviver à recusa do
 ganho derruba 13; e `F` deixar de sair dos fluxos datados derruba 6.
 
+## O RELÓGIO DA SUÍTE É FIXO — 15/09/2026 ao meio-dia local (10/09/2026)
+
+`src/test-setup.ts`, ligado por `package.json > jest > setupFilesAfterEnv`.
+
+### Por que existia o problema, e por que a hora foi esta
+
+A suíte rodava no relógio de verdade, e **três specs congelavam por conta
+própria, cada um de um jeito** — `auth`, `dashboard` e o do yield on cost.
+**Três improvisações da mesma coisa é o sinal de que faltava a coisa**, e a
+terceira foi escrita nesta mesma sequência de trabalho.
+
+O risco não é teórico: é o defeito que o `aloca-web` pagou em 01/09/2026, com
+quatro testes amanhecendo vermelhos sem uma linha de código ter mudado —
+fixture congelada num CALENDÁRIO, não numa redação. Lá custou semanas de
+vermelho lido como ruído de fundo, e **falha pré-existente é exatamente como
+uma regressão de verdade passa despercebida**. Aqui ainda não tinha custado
+nada, que é a razão de fazer agora.
+
+Superfície medida: **75 arquivos citando datas de 2026**, e várias fontes lendo
+`new Date()` — `isClosedMonth`, a janela do yield on cost, o mês anterior do
+dashboard, a expiração de refresh token. Os que quebrariam primeiro eram os que
+já congelavam; os outros não são imunes, são sortudos.
+
+### ⚠️ A DATA TEM CRITÉRIO, e ele foi confirmado por mutação
+
+- **Meio de mês**, para não esbarrar em virada.
+- **Meio-dia local**, porque `new Date('2026-09-15')` é meia-noite UTC — que em
+  UTC-3 vira 14/09, a mesma classe de defeito com outra roupa. O mutante que
+  troca por meia-noite UTC derruba 1.
+- **Setembro de 2026**, porque as fixtures tratam **agosto de 2026 como mês
+  FECHADO**, e `isClosedMonth` decide captura de snapshot e recorte de
+  apuração. O congelamento precisa preservar o que a suíte já assume, não
+  redefini-lo. **Medido: o mutante que põe a data em agosto derruba 5 testes** —
+  o critério não é palpite.
+
+### Três propriedades que não devem ser desfeitas
+
+1. **SÓ `Date` é falsificado.** ⚠️ **A razão NÃO é "senão a suíte pendura" —
+   isso foi MEDIDO e é falso aqui: com `doNotFake: []` os 1005 testes passam.**
+   A frase veio do `aloca-web`, onde o Angular depende mesmo de `setTimeout`, e
+   foi portada sem medir. A razão real é RAIO: o congelamento precisa de `Date`
+   e de mais nada, e falsificar catorze APIs para usar uma troca o
+   comportamento de todo `await` da suíte por nada em troca.
+2. **`advanceTimers: true`**, então o relógio PARTE do ponto e anda com o tempo
+   real — e por isso a guarda afere o DIA, não o milissegundo. Travar o
+   instante tornaria a guarda flocada por construção.
+3. **`setupFilesAfterEnv`, com o congelamento no TOPO do módulo.** Há spec que
+   calcula data no topo do próprio módulo; com o congelamento dentro de um
+   hook, ele veria o relógio real e o código sob teste veria o falso. Mesma
+   armadilha que o `aloca-web` documenta.
+
+### ⚠️ CADA TESTE COMEÇA NO PONTO, e é isso que torna seguro mexer nos ponteiros
+
+Um `beforeEach` global devolve o relógio a `RELOGIO_DA_SUITE`. Sem ele, quem
+chamasse `setSystemTime` para exercitar uma virada de mês deixaria o relógio
+adiantado para todos os testes seguintes do arquivo — e o conserto improvisado
+para isso era `jest.useRealTimers()` num `finally`, que é PIOR: ele não devolve
+o relógio, **descongela**, e dali em diante o arquivo volta ao calendário de
+verdade sem nada denunciando. Era literalmente o que o `dashboard` fazia.
+
+**Hoje só o `dashboard` mexe no relógio**, e só com `setSystemTime` — a forma
+sancionada. `useFakeTimers` e `useRealTimers` não aparecem em spec nenhum fora
+do setup.
+
+### ⚠️ A GUARDA — e a primeira versão dela era VAZIA
+
+`src/test-setup.spec.ts` existe porque o congelamento vive em CONFIGURAÇÃO:
+apagar `setupFilesAfterEnv` **não deixa rastro em código nenhum** — nenhum
+import quebra, nenhum tipo reclama —, e a suíte volta ao calendário real em
+silêncio para amanhecer vermelha meses depois.
+
+⚠️ **O teste de "só `Date` é falsificado" PASSAVA com os timers falsificados.**
+Ele usava `jest.isMockFunction(setTimeout)`, e a medição mostrou que isso é
+`false` nos DOIS casos: o `@sinonjs/fake-timers` não instala um mock do Jest,
+ele TROCA a função. Teste com nome de garantia que não olhava para nada — a
+forma vazia que este arquivo cataloga. O discriminador medido é a propriedade
+`clock`, que o fake-timers pendura na função trocada.
+
+**Cinco mutantes, cinco quebras:** apagar o `setupFilesAfterEnv` derruba 2;
+`doNotFake: []` derruba 1 (só depois da correção acima); remover o `beforeEach`
+de retorno derruba 1; a data em agosto derruba 5; meia-noite UTC derruba 1.
+
 ## Yield on cost — quanto a posição PAGOU (09/09/2026)
 
 `yieldOnCost` em cada linha de `GET /portfolio/positions`. **Sem migration** — derivado das

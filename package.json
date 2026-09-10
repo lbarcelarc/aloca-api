@@ -100,6 +100,9 @@
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],
+    "setupFilesAfterEnv": [
+      "<rootDir>/test-setup.ts"
+    ],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node"
   }

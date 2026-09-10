@@ -344,28 +344,21 @@ describe('PortfolioService', () => {
   /**
    * YIELD ON COST — quanto a posição PAGOU sobre o que custou.
    *
-   * ⚠️ **O RELÓGIO É CONGELADO AQUI**, e não é zelo: a janela é derivada de
-   * `new Date()`, então sem congelar estes testes passariam em setembro de
-   * 2026 e amanheceriam vermelhos em outubro, com as datas dos fixtures
-   * saindo da janela — o defeito que o front já pagou uma vez, catalogado no
-   * CLAUDE.md dele. A suíte da API **não congela o relógio globalmente**, e
-   * 75 arquivos citam datas de 2026: isto aqui é local, e o risco maior fica
-   * declarado.
+   * ⚠️ **A JANELA DERIVA DE `new Date()`**, então estes testes dependem do
+   * relógio: sem congelar, eles passariam em setembro e amanheceriam vermelhos
+   * em outubro, com os fixtures saindo da janela.
+   *
+   * O congelamento **é GLOBAL** (`src/test-setup.ts`, 15/09/2026), e não daqui.
+   * Ele nasceu por causa desta feature: até 10/09/2026 este spec congelava por
+   * conta própria, e era a TERCEIRA improvisação da mesma coisa no repositório.
+   * Nada aqui precisa mexer no relógio — as datas dos fixtures são escritas em
+   * relação ao ponto global.
    */
   describe('yield on cost', () => {
-    const HOJE = new Date('2026-09-09T12:00:00Z');
-
-    beforeEach(() => {
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      jest.setSystemTime(HOJE);
+    const compra = (date: string, quantity: string, unitPrice: string) => ({
+      ...buyOp(quantity, unitPrice),
+      operationDate: date,
     });
-    afterEach(() => jest.useRealTimers());
-
-    const compra = (date: string, quantity: string, unitPrice: string) =>
-      ({
-        ...buyOp(quantity, unitPrice),
-        operationDate: date,
-      }) as Operation;
 
     const provento = (type: OperationType, date: string, amount: string) =>
       ({
