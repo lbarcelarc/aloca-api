@@ -49,6 +49,7 @@ function position(partial: Partial<PortfolioPosition>): PortfolioPosition {
   return {
     marketValue: null,
     marketPrice: null,
+    yieldOnCost: null,
     priceAsOf: null,
     valuation: PositionValuation.COST,
     valuationReason: 'fixture sem cotação',

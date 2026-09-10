@@ -2030,6 +2030,121 @@ denominador cego ao dia) derruba 11 testes; mês fixo em 30 dias derruba 2; desl
 quinta recusa derruba 1; o pico virar só `V_ini` derruba 3; a taxa sobreviver à recusa do
 ganho derruba 13; e `F` deixar de sair dos fluxos datados derruba 6.
 
+## Yield on cost — quanto a posição PAGOU (09/09/2026)
+
+`yieldOnCost` em cada linha de `GET /portfolio/positions`. **Sem migration** — derivado das
+operações que já existem, e `listPositions` já carregava TODAS as do par, então nenhuma
+consulta nova. Conferido contra Postgres 16: `migration:generate` idêntico ao baseline, só o
+desvio conhecido da FK de `operationId`.
+
+### ⚠️ NÃO É A VARIAÇÃO POR POSIÇÃO, QUE CONTINUA RECUSADA
+
+Quem ler a recusa do "+9,2%" vai achar que cobre este número. **Não cobre**, e os eixos são
+outros:
+
+| eixo           | variação por posição (recusada) | yield on cost            |
+| -------------- | ------------------------------- | ------------------------ |
+| fórmula        | `valor / custo − 1`             | `proventos / custo`      |
+| numerador      | precisa de **cotação**          | dinheiro que **chegou**  |
+| responde       | quanto **rendeu**               | quanto **pagou**         |
+| troca de base  | sim (mercado/custo)             | não — os dois são ledger |
+| provento       | **contamina** a razão           | **é** o numerador        |
+
+Os três motivos daquela recusa eram o vazamento do provento, a porcentagem escondendo o
+viés, e o denominador que muda de base. Aqui o provento MUDA DE LADO — em vez de sujar o
+numerador, ele É o numerador —, e não existe valuation, então não existe troca de base. O
+que sobra (denominador que cresce, JCP líquido) vira recusa e ressalva, em vez de derrubar
+o número.
+
+### A JANELA: doze meses corridos, terminando no último mês FECHADO
+
+Ano-calendário está fora porque **não tem tamanho fixo**: em janeiro teria duas semanas e em
+dezembro um ano, e o mesmo papel reportaria números incomparáveis conforme o mês em que se
+olha. "Desde a compra" também não — anualizar dezoito meses ou dois é o defeito que a quinta
+recusa do Dietz existe para impedir. Doze corridos é a única janela que sempre tem um ano.
+
+Termina no último mês fechado e **não em hoje**, senão o número mudaria todo dia no meio do
+mês e deixaria de casar com o regime de fechamento do resto do app. O mutante que a faz
+terminar hoje derruba 3.
+
+⚠️ **A JANELA É DE DATA-EX, e não por escolha: por disponibilidade.** `paymentDate` **NÃO É
+COLUNA** — é entrada que vai para a linha de caixa (`paidAt` da transação vinculada), e um
+provento registrado SEM conta vinculada não tem data de pagamento guardada em lugar nenhum.
+`operationDate` é a única sempre presente. Consequência declarada: provento com ex em 28/07
+e pagamento em 15/08 conta na janela de julho, e é o mesmo desencontro que
+`cashMovementFields` já documenta.
+
+### ⚠️ SEM PROVENTO LANÇADO O CAMPO É `null` — nunca zero
+
+A decisão mais importante deste campo. `0,00%` **não é um número apagado: é uma afirmação
+sobre o papel**, e falsa — o app não sabe se a empresa não pagou ou se você não lançou.
+Mesma recusa da barra de limite sem limite cadastrado. O mutante que devolve 0% derruba 2.
+
+`receivedTotal` sai sempre que o objeto existe: é fato de ledger. A TAXA é que tem recusa.
+
+### ⚠️ O LIMIAR DA BASE DE CUSTO: o critério é escrito, o número é palpite
+
+**O CRITÉRIO: a base de custo mudou dentro da janela a ponto de o numerador e o denominador
+descreverem posições diferentes.** A fração é `custo_no_início / custo_atual` — os proventos
+foram pagos sobre a posição de então, o denominador é a de agora.
+
+**O que é provisório é o `0,8`**: comprar 25% a mais ainda deixa o número legível, dobrar a
+posição não. Não calibrado com carteira real **porque não existe uma** — a mesma limitação
+que `dietz.util.ts` e `benchmark.util.ts` já declaram. O teste monta os casos de
+`limiar ± epsilon` e **nunca escreve `0.8`**: medido, mutante de 0,8 para 0,7 derruba **zero
+testes**, que é o desenho; perder o lado do encolhimento derruba 1.
+
+⚠️ **OS DOIS LADOS RECUSAM, e o do encolhimento é o que se esquece.** Cresceu: o denominador
+é maior que a posição que recebeu os proventos, taxa subestimada. Encolheu (vendeu parte): o
+denominador é MENOR, taxa superestimada. `totalCost` é o custo do que se AINDA TEM — venda o
+reduz proporcionalmente —, e é isso que torna o segundo lado real.
+
+**Corrigir em vez de recusar foi considerado e descartado:** ponderar cada provento pela base
+de custo da própria data-ex (`Σ pᵢ/cᵢ`) é possível de graça, porque
+`calculatePositionTimeline` já devolve `positionBefore`. Mas é soma de RAZÕES: "R$ 240,00
+sobre R$ 5.000,00" alguém confere, aquilo ninguém confere. Trocaria um número recusável por
+um número inconferível.
+
+### ⚠️ ORDEM DAS DUAS RECUSAS: a idade vence a base de custo
+
+Podem valer juntas. Vence a da IDADE porque a outra diria *"você comprou mais no meio"* a
+quem só comprou uma vez — conselho sobre um problema que não é o dele. Há teste, como o do
+benchmark.
+
+### O QUE O NÚMERO NÃO RESPONDE — e sai SEMPRE, inclusive com taxa
+
+⚠️ **O vazamento do provento é DIRETO aqui, não indireto.** No ganho do mês ele faz o número
+sair menor; aqui ele É o numerador, então cada provento não lançado desconta na razão exata
+dele.
+
+⚠️ **E O JCP ENTRA LÍQUIDO**, com os 15% já retidos, porque é isso que `totalAmount` guarda
+(o `proventoClause` do ganho já registrava). Consequência: **o mesmo pagamento bruto produz
+yields diferentes conforme venha como dividendo ou como JCP**, sempre para baixo na parte que
+for JCP — viés sistemático, não ruído. A frase nomeia **quanto do total veio de JCP, em
+REAIS**, não "parte pode ser JCP": a API tem o valor na mão, e ressalva vaga não deixa
+ninguém decidir nada. Mesma forma da fatia de renda fixa do benchmark.
+
+### Medido contra Postgres 16 real (09/09/2026)
+
+Quatro posições por HTTP, uma por ramo:
+
+| papel  | situação                          | resultado                                    |
+| ------ | --------------------------------- | -------------------------------------------- |
+| TAEE11 | comprada em 2024, dividendo + JCP | **4,80%**, ressalva nomeando R$ 80,00 de JCP |
+| BBAS3  | comprada há dois meses            | taxa recusada pela IDADE, recebido de pé     |
+| WEGE3  | dobrou a posição dentro da janela | taxa recusada pela BASE (R$ 5.000 → R$ 11.000) |
+| MGLU3  | sem provento lançado              | **`yieldOnCost: null`** — nunca 0%           |
+
+**999 testes.** Cinco mutações: limiar 0,8→0,7 **zero quebras (o desenho)**; perder o lado do
+encolhimento derruba 1; 0% no lugar de `null` derruba 2; janela terminando hoje derruba 3;
+borda da janela virando exclusiva derruba 1.
+
+⚠️ **O RELÓGIO É CONGELADO NO SPEC, e o risco maior fica declarado.** A janela deriva de
+`new Date()`, então sem congelar os testes passariam em setembro e amanheceriam vermelhos em
+outubro — o defeito que o front já pagou uma vez. **A suíte da API não congela o relógio
+globalmente** e 75 arquivos citam datas de 2026: o congelamento aqui é local, e o problema
+geral continua aberto.
+
 ## A carteira contra o CDI (09/09/2026)
 
 `monthlyGain.gain.benchmark`, na série e no dashboard. **Sem migration** — leitura
