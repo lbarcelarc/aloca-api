@@ -23,6 +23,7 @@ function recurrencesFake(): Partial<RecurrencesService> {
   return {
     countByAccount: jest.fn().mockResolvedValue(0),
     countActiveByAccount: jest.fn().mockResolvedValue(0),
+    suspendByAccount: jest.fn().mockResolvedValue(0),
     countFutureOccurrences: jest.fn().mockResolvedValue(0),
   };
 }
@@ -439,6 +440,64 @@ describe('AccountsService', () => {
       await expect(service.archive(1005, userId)).rejects.toThrow(
         /Transfira o saldo/,
       );
+    });
+  });
+
+  /**
+   * ⚠️ ARQUIVAR SUSPENDE AS REGRAS NA HORA, e o aviso é a única coisa que
+   * conta isso a quem arquivou.
+   *
+   * Defeito visto MEDINDO A TELA em 10/09/2026: a resposta dizia "1 regra
+   * para de gerar" — no presente — e a regra continuava marcada como ativa,
+   * suspendendo-se só quando o horizonte precisasse avançar, o que pode
+   * levar até um mês. A resposta contradizia o estado que ela descrevia.
+   */
+  describe('arquivar conta com regra de recorrência', () => {
+    it('suspende as regras e diz quantas pararam', async () => {
+      const recurrences = recurrencesFake();
+      (recurrences.suspendByAccount as jest.Mock).mockResolvedValue(2);
+
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          AccountsService,
+          { provide: getRepositoryToken(Account), useValue: accountsRepo },
+          {
+            provide: getRepositoryToken(Transaction),
+            useValue: transactionsRepo,
+          },
+          { provide: AccountBalanceService, useValue: balances },
+          { provide: RecurrencesService, useValue: recurrences },
+        ],
+      }).compile();
+      const local = moduleRef.get(AccountsService);
+
+      const alvo = makeAccount();
+      accountsRepo.findOne.mockResolvedValue(alvo);
+
+      const arquivada = (await local.archive(alvo.id, userId)) as unknown as {
+        recurrenceSuspensionWarning?: string;
+      };
+
+      // SUSPENDE, não apenas conta: é o que torna o estado verdadeiro no
+      // instante em que a resposta o descreve.
+      expect(recurrences.suspendByAccount).toHaveBeenCalledWith(
+        userId,
+        alvo.id,
+        alvo.name,
+      );
+      expect(arquivada.recurrenceSuspensionWarning).toContain('2 regras');
+      expect(arquivada.recurrenceSuspensionWarning).toContain('Desarquive');
+    });
+
+    it('sem regra nenhuma, não inventa aviso', async () => {
+      const alvo = makeAccount();
+      accountsRepo.findOne.mockResolvedValue(alvo);
+
+      const arquivada = (await service.archive(alvo.id, userId)) as unknown as {
+        recurrenceSuspensionWarning?: string;
+      };
+
+      expect(arquivada.recurrenceSuspensionWarning).toBeUndefined();
     });
   });
 });

@@ -19,6 +19,7 @@ import {
 import { UpsertBudgetDto } from './dto/upsert-budget.dto';
 import { normalizeToFirstOfMonth } from '../transactions/utils/date.util';
 import { SpentRow, toSpentMap } from './utils/spent.util';
+import { GASTO_POR_CATEGORIA_NAO_RESPONDE } from '../common/text/gasto-por-categoria';
 
 export interface BudgetWithSpent extends Budget {
   spent: Decimal;
@@ -46,13 +47,19 @@ export interface BudgetWithSpent extends Budget {
  * A frase é a mesma do `byCategory` de propósito: os dois respondem à
  * mesma pergunta sobre a mesma categoria, e frases diferentes fariam a
  * tela parecer ter duas contas.
+ *
+ * ⚠️ **A ressalva do MÊS FUTURO não entra aqui, e a divisão é a que importa.**
+ * Ela chegou a entrar, e foi vista MEDINDO A TELA em 10/09/2026: no mês
+ * corrente ela afirmava algo que não valia para aquele mês, e no mês futuro
+ * ela repetia, em nota de rodapé, o aviso que a tela já dá em destaque ao
+ * lado do seletor. Empilhar duas explicações dizendo a mesma coisa é o
+ * defeito, não a economia.
+ *
+ * O corte: este campo diz o que a SOMA deixa de fora — vale em qualquer mês.
+ * Que o mês pedido ainda não chegou é sobre o RECORTE, não sobre a soma, e
+ * quem sabe qual mês está na tela é a tela.
  */
-const NAO_RESPONDE =
-  'Só despesa: um estorno lançado como receita não reduz a categoria em ' +
-  'que a compra entrou, então o gasto dela fica superestimado. ' +
-  'Lançamentos cancelados não entram na soma. Transferência não aparece: ' +
-  'ela não é gasto, e não tem categoria. Mês futuro traz gasto PREVISTO ' +
-  'de lançamento recorrente e de parcela, que ainda não aconteceu.';
+const NAO_RESPONDE = GASTO_POR_CATEGORIA_NAO_RESPONDE;
 
 @Injectable()
 export class BudgetsService {

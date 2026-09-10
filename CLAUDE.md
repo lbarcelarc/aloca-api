@@ -50,7 +50,7 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-1043 testes unitários, todos passando (medido em 10/09/2026; este registro dizia 945 e
+1049 testes unitários, todos passando (medido em 10/09/2026; este registro dizia 945 e
 estava desatualizado desde o yield on cost e o congelamento do relógio) (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
@@ -71,9 +71,9 @@ entrada de caixa, que trouxe 59 — 6 deles só do formato de dinheiro em texto;
 da rentabilidade em porcentagem, que trouxe 19 — 12 deles do critério da quinta recusa,
 que é o que torna o limiar recalibrável sem reescrever teste),
 **mais 37 testes de
-constraint de banco, 70 de isolamento por usuário, 4 da concordância entre o gasto do
+constraint de banco, 70 de isolamento por usuário, 5 da concordância entre o gasto do
 orçamento e o do resumo, e 3 do relatório anual com a apuração fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-1043 passando e 114 skipped (25 de constraint, 63 de isolamento e 3 do relatório anual com
+1049 passando e 115 skipped (25 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — os 8 novos de constraint são a forma do provento vinculado, do Bloco
 4b; antes eram 17/83, e o 83º tinha aparecido com a composição do ponto da série; este
 registro chegou a dizer 722/82 e estava 19 testes atrasado, medido em 29/08/2026). Ver "Testes de constraint" logo abaixo.
@@ -2187,6 +2187,21 @@ olhando, então ele é o caminho.** Das três saídas, duas não servem: gerar a
 a guarda por uma porta que nenhuma tela abre; estourar derrubaria a lista de lançamentos
 inteira por causa de uma regra (o defeito do `listPositions`, de novo).
 
+**A suspensão acontece NA HORA DO ARQUIVAMENTO, não no próximo top-up** — e isso foi
+corrigido em 10/09/2026, depois de ser visto MEDINDO A TELA do `aloca-web`: a resposta do
+arquivamento já dizia "1 regra desta conta PARA de gerar lançamento", no presente, e a
+regra continuava marcada como ativa, com a tela mostrando o horizonte normalmente. Ela só
+se suspenderia quando o horizonte precisasse avançar, o que pode levar até um mês. Não era
+mentira sobre o passado — nada deixou de ser gerado ainda —, mas era mentira sobre o
+ESTADO, e "some sem avisar, um mês depois" é exatamente o pior caso que a suspensão existe
+para não ter. O gerador continua suspendendo pelo seu lado, para o caso do cadastro que já
+estava arquivado.
+
+⚠️ **As duas razões saem de uma FUNÇÃO só** (`motivoDaConta`/`motivoDaCategoria`): a frase
+é escrita por dois caminhos e chega à TELA como veio; duas cópias divergiriam na primeira
+reescrita, e a pessoa veria motivos diferentes para a mesma coisa conforme por onde passou.
+Há teste que compara as duas.
+
 Ela para, grava `suspendedAt`/`suspendedReason` e o motivo sai no payload. **Voltar é ato
 explícito (`POST /recurrences/:id/resume`)**: se voltasse sozinha ao desarquivar, meses de
 ocorrências apareceriam de uma vez sem ninguém ter pedido, e o dono descobriria pelo total
@@ -3278,8 +3293,19 @@ Bloco 5 piorou isso de vez: um salário recorrente enche doze meses futuros daqu
    apagar a linha por conta própria seria decidir pelo dono.
 
 Junto veio o `doesNotAnswer` em toda linha de orçamento, **com a mesma frase do
-`byCategory`**: os dois são a mesma conta agora, e frases diferentes fariam a tela parecer
-ter duas.
+`byCategory`** — e "a mesma" é literal: ela mora em
+`common/text/gasto-por-categoria.ts`, e há teste de contrato comparando os dois campos.
+
+⚠️ **As duas cópias divergiram NA MESMA SESSÃO em que foram escritas**, e o teste pegou:
+uma dizia "a fatia dela fica superestimada" e a outra "o gasto dela fica superestimado".
+Duas palavras, nascidas de copiar em vez de compartilhar, num texto que chega à tela como
+veio.
+
+⚠️ **A ressalva do MÊS FUTURO NÃO entra nessa frase**, e o corte é o que importa: este
+campo diz o que a SOMA deixa de fora, e vale em qualquer mês; que o mês pedido ainda não
+chegou é sobre o RECORTE. Ela chegou a entrar e foi vista medindo a tela do `aloca-web` —
+no mês corrente afirmava algo que não valia para aquele mês, e no futuro repetia, em nota
+de rodapé, o aviso que a tela dá em destaque ao lado do seletor.
 
 #### ⚠️ O QUE MUDA NA TELA: NADA, e isso foi medido dos dois lados
 

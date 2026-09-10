@@ -36,6 +36,7 @@ import { isCreditCard } from '../accounts/entities/account.entity';
 import { placeCardPurchase } from '../accounts/utils/invoice.util';
 import { addMonths, normalizeToFirstOfMonth } from './utils/date.util';
 import { conflict, semCampo } from '../common/http/conflict';
+import { GASTO_POR_CATEGORIA_NAO_RESPONDE } from '../common/text/gasto-por-categoria';
 import { RecurrencesService } from '../recurrences/recurrences.service';
 import { RecurrenceRule } from '../recurrences/entities/recurrence-rule.entity';
 
@@ -772,10 +773,9 @@ export class TransactionsService {
     // crases desenhadas e com o nome de uma chave de JSON, para quem só quer
     // saber que cancelado não conta.
     byCategory.doesNotAnswer = [
-      'Só despesa: um estorno lançado como receita não reduz a categoria ' +
-        'em que a compra entrou, então a fatia dela fica superestimada.',
-      'Lançamentos cancelados não entram na soma.',
-      'Transferência não aparece: ela não é gasto, e não tem categoria.',
+      // A base é COMPARTILHADA com o `spent` do orçamento: os dois são a
+      // mesma soma, e duas cópias já divergiram em duas palavras.
+      GASTO_POR_CATEGORIA_NAO_RESPONDE,
       filters.categoryId
         ? 'Filtrando por uma categoria, a decomposição tem uma fatia só e ' +
           'vale 100% do recorte — ela não diz nada sobre o mês inteiro.'

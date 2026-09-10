@@ -347,9 +347,14 @@ export class AccountsService {
     // a pior forma de descobrir isso: a regra para de gerar no próximo
     // top-up, e o dono só notaria pela ausência do lançamento no mês
     // seguinte — ausência não chama atenção, presença chama.
-    const ativas = await this.recurrences.countActiveByAccount(
+    // SUSPENDE NA HORA, e não no próximo top-up: a frase abaixo está no
+    // presente ("param de gerar"), e deixar a regra marcada como ativa faria
+    // a resposta contradizer o estado que ela mesma acabou de descrever.
+    // Medido na tela em 10/09/2026 — ver o docblock de `suspendByAccount`.
+    const ativas = await this.recurrences.suspendByAccount(
       userId,
       account.id,
+      account.name,
     );
     if (ativas === 0) return saved;
 

@@ -483,22 +483,59 @@ export class RecurrencesService {
     account: Account,
     category: Category,
   ): string | null {
-    if (account.archivedAt) {
-      return (
-        `A conta "${account.name}" foi arquivada, e conta arquivada não ` +
-        'recebe lançamento novo. Nenhuma ocorrência foi gerada desde ' +
-        'então. Desarquive a conta e retome a regra.'
-      );
-    }
-    if (category.archivedAt) {
-      return (
-        `A categoria "${category.name}" foi arquivada, e categoria ` +
-        'arquivada não recebe lançamento novo. Nenhuma ocorrência foi ' +
-        'gerada desde então. Desarquive a categoria, ou troque a ' +
-        'categoria da regra, e retome.'
-      );
-    }
+    if (account.archivedAt) return motivoDaConta(account.name);
+    if (category.archivedAt) return motivoDaCategoria(category.name);
     return null;
+  }
+
+  /**
+   * ⚠️ SUSPENDE NA HORA DO ARQUIVAMENTO, e não no próximo top-up.
+   *
+   * O defeito que isto fecha foi visto MEDINDO A TELA em 10/09/2026: ao
+   * arquivar a conta, a resposta já dizia "1 regra desta conta PARA de gerar
+   * lançamento" — no presente — e a regra continuava marcada como ativa, com
+   * a tela mostrando o horizonte normalmente. Ela só se suspendia quando o
+   * horizonte precisasse avançar, o que pode levar até um mês.
+   *
+   * Não era mentira sobre o passado (nada deixou de ser gerado ainda: o que
+   * havia para gerar já estava lá), mas era mentira sobre o ESTADO — o
+   * desfecho já estava decidido, e a tela mostrava uma regra saudável que
+   * ia parar. "Some sem avisar, um mês depois" é exatamente o pior caso que
+   * a suspensão existe para não ter.
+   *
+   * Devolve quantas foram suspensas, para quem arquivou poder dizer.
+   */
+  async suspendByAccount(
+    userId: number,
+    accountId: number,
+    accountName: string,
+  ): Promise<number> {
+    return this.suspenderAtivas(
+      { userId, accountId },
+      motivoDaConta(accountName),
+    );
+  }
+
+  async suspendByCategory(
+    userId: number,
+    categoryId: number,
+    categoryName: string,
+  ): Promise<number> {
+    return this.suspenderAtivas(
+      { userId, categoryId },
+      motivoDaCategoria(categoryName),
+    );
+  }
+
+  private async suspenderAtivas(
+    where: { userId: number; accountId?: number; categoryId?: number },
+    motivo: string,
+  ): Promise<number> {
+    const resultado = await this.rules.update(
+      { ...where, suspendedAt: IsNull() },
+      { suspendedAt: new Date(), suspendedReason: motivo },
+    );
+    return resultado.affected ?? 0;
   }
 
   private async suspender(
@@ -911,4 +948,29 @@ export class RecurrencesService {
         'acontecido.',
     });
   }
+}
+
+/**
+ * As razões da suspensão, num lugar só.
+ *
+ * Elas são escritas por DOIS caminhos — o arquivamento, que suspende na hora,
+ * e o gerador, que suspende ao encontrar o cadastro arquivado — e a frase
+ * chega à TELA como veio. Duas cópias divergiriam na primeira reescrita, e a
+ * pessoa veria motivos diferentes para a mesma coisa conforme por onde
+ * passou.
+ */
+function motivoDaConta(nome: string): string {
+  return (
+    `A conta "${nome}" foi arquivada, e conta arquivada não recebe ` +
+    'lançamento novo. Nenhuma ocorrência nova é criada enquanto isso. ' +
+    'Desarquive a conta e retome a regra.'
+  );
+}
+
+function motivoDaCategoria(nome: string): string {
+  return (
+    `A categoria "${nome}" foi arquivada, e categoria arquivada não recebe ` +
+    'lançamento novo. Nenhuma ocorrência nova é criada enquanto isso. ' +
+    'Desarquive a categoria, ou troque a categoria da regra, e retome.'
+  );
 }

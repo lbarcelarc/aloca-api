@@ -97,7 +97,14 @@ describeDb('spent do orçamento x byCategory do resumo', () => {
     }
 
     const http = () => request(server());
-    const email = `spent-agreement-${Date.now()}@test.local`;
+    /**
+     * ⚠️ ALEATÓRIO, NÃO `Date.now()` — o relógio da suíte é CONGELADO, então
+     * `Date.now()` devolve o mesmo número em toda execução e o e-mail deixa
+     * de ser único: a segunda rodada contra o mesmo banco batia em 409 no
+     * `register`, e as quatro asserções caíam por uma causa que não é a
+     * delas. Medido em 10/09/2026.
+     */
+    const email = `spent-agreement-${Math.random().toString(36).slice(2)}@test.local`;
     const registro = await http()
       .post('/auth/register')
       .send({ email, password: 'Senha!123', name: 'Concordancia' })
@@ -326,5 +333,33 @@ describeDb('spent do orçamento x byCategory do resumo', () => {
 
     expect(herdado.spent).toBe('0.00');
     expect(herdado.unsupportedCategory).toContain('receita');
+  });
+
+  /**
+   * ⚠️ A MESMA FRASE NOS DOIS LADOS, e não "uma frase parecida".
+   *
+   * Os dois números são a mesma conta desde 10/09/2026; textos diferentes
+   * fariam a tela parecer ter duas. A ressalva do mês FUTURO ficou de fora
+   * dos dois de propósito: ela é sobre o recorte, não sobre a soma, e quem
+   * sabe qual mês está na tela é a tela. Ver o docblock de `NAO_RESPONDE`.
+   */
+  it('a ressalva do orçamento é a MESMA do resumo', async () => {
+    const orcamentos = await request(server())
+      .get(`/budgets?month=${MES}`)
+      .set(auth())
+      .expect(200);
+    const resumo = await request(server())
+      .get(`/transactions/summary?month=${MES}`)
+      .set(auth())
+      .expect(200);
+
+    const doOrcamento = (orcamentos.body as { doesNotAnswer: string }[])[0]
+      .doesNotAnswer;
+    const doResumo = (resumo.body as { byCategory: { doesNotAnswer: string } })
+      .byCategory.doesNotAnswer;
+
+    expect(doOrcamento).toBe(doResumo);
+    // E nenhuma das duas fala do mês futuro: isso é assunto da tela.
+    expect(doOrcamento).not.toContain('futuro');
   });
 });

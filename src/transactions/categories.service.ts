@@ -110,7 +110,12 @@ export class CategoriesService {
 
     // Mesmo aviso do arquivamento de conta, e pela mesma razão: a regra
     // para no próximo top-up e a falta do lançamento não chama atenção.
-    const ativas = await this.recurrences.countActiveByCategory(userId, id);
+    // Mesma razão do arquivamento de conta: suspende agora, não depois.
+    const ativas = await this.recurrences.suspendByCategory(
+      userId,
+      id,
+      category.name,
+    );
     if (ativas === 0) return saved;
 
     return Object.assign(saved, {

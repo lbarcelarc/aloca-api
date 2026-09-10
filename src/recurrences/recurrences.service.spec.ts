@@ -224,6 +224,15 @@ function repoFake(linhas: unknown[]) {
           .filter((r) => casa(r as Record<string, unknown>, where ?? {}))
           .map(copia),
       ),
+    update: (where: Record<string, unknown>, patch: object) => {
+      let afetadas = 0;
+      for (const row of vivas() as Record<string, unknown>[]) {
+        if (!casa(row, where)) continue;
+        Object.assign(row, patch);
+        afetadas++;
+      }
+      return Promise.resolve({ affected: afetadas });
+    },
     count: ({ where }: { where?: Record<string, unknown> } = {}) =>
       Promise.resolve(
         vivas().filter((r) => casa(r as Record<string, unknown>, where ?? {}))
@@ -611,6 +620,80 @@ describe('RecurrencesService', () => {
       await expect(service.create(USER, dto())).rejects.toThrow(
         ConflictException,
       );
+    });
+  });
+
+  /**
+   * ⚠️ SUSPENDER NA HORA DO ARQUIVAMENTO — o defeito visto MEDINDO A TELA.
+   *
+   * Ao arquivar a conta, a resposta já dizia "1 regra para de gerar", no
+   * presente, e a regra continuava marcada como ativa: a tela mostrava o
+   * horizonte normalmente, e ela só se suspendia quando o horizonte
+   * precisasse avançar — o que pode levar até um mês.
+   */
+  describe('suspensão na hora do arquivamento', () => {
+    it('marca as ativas da conta e devolve quantas foram', async () => {
+      await service.create(USER, dto());
+
+      const quantas = await service.suspendByAccount(USER, 1, 'Corrente');
+
+      expect(quantas).toBe(1);
+      expect(db.rules[0].suspendedAt).toBeInstanceOf(Date);
+      expect(db.rules[0].suspendedReason).toContain('Corrente');
+    });
+
+    /** Já suspensa não conta de novo: anunciaria uma consequência que já aconteceu. */
+    it('não conta a que já estava suspensa', async () => {
+      await service.create(USER, dto());
+      db.rules[0].suspendedAt = new Date();
+      db.rules[0].suspendedReason = 'x';
+
+      expect(await service.suspendByAccount(USER, 1, 'Corrente')).toBe(0);
+    });
+
+    it('não alcança regra de OUTRA conta', async () => {
+      await service.create(USER, dto());
+
+      expect(await service.suspendByAccount(USER, 999, 'Outra')).toBe(0);
+      expect(db.rules[0].suspendedAt).toBeNull();
+    });
+
+    /**
+     * A razão é a MESMA que o gerador escreveria. Duas cópias divergiriam na
+     * primeira reescrita, e a pessoa veria motivos diferentes para a mesma
+     * coisa conforme por onde passou.
+     */
+    it('a razão do arquivamento é a mesma que o gerador produz', async () => {
+      await service.create(USER, dto());
+      const pelaPorta = await (async () => {
+        await service.suspendByAccount(USER, 1, 'Corrente');
+        return db.rules[0].suspendedReason;
+      })();
+
+      // Agora pelo gerador: regra nova, conta arquivada, top-up.
+      await montar({ accounts: [conta({ archivedAt: new Date() })] });
+      const regra = {
+        id: 1,
+        userId: USER,
+        accountId: 1,
+        categoryId: 5,
+        suspendedAt: null,
+        materializedThrough: null,
+        intervalMonths: 1,
+        startDate: '2026-09-01',
+        firstDueDate: '2026-09-10',
+        endDate: null,
+        maxOccurrences: null,
+        amount: new Decimal('10'),
+        description: 'x',
+        type: RecurrenceKind.EXPENSE,
+        notes: null,
+        deletedAt: null,
+      } as unknown as RecurrenceRule;
+      db.rules.push(regra);
+      await service.topUp(USER);
+
+      expect(db.rules[0].suspendedReason).toBe(pelaPorta);
     });
   });
 });

@@ -63,6 +63,7 @@ describe('CategoriesService', () => {
           useValue: {
             countByCategory: jest.fn().mockResolvedValue(0),
             countActiveByCategory: jest.fn().mockResolvedValue(0),
+            suspendByCategory: jest.fn().mockResolvedValue(0),
           },
         },
       ],
