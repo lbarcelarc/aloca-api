@@ -2065,6 +2065,16 @@ mão, e não vai lembrar. O mutante que a move derruba 3 testes.
 3. `indexPercent` zero ou negativo (o CDI já esteve em 2% ao ano): a divisão explode a
    escala, e "41.000% do CDI" é aritmeticamente correto e não quer dizer nada.
 
+⚠️ **A ORDEM DAS DUAS É DECISÃO, e tem teste próprio.** Elas podem valer no MESMO mês —
+carteira majoritariamente em renda fixa E série do CDI ainda curta —, e só uma frase cabe.
+Vence a da FATIA porque ela é ESTRUTURAL: fala do que a carteira é, não some sozinha, e
+nenhuma espera resolve. A da cobertura é TRANSITÓRIA — o Banco Central publica amanhã e o
+número aparece. Invertida, a tela mandaria esperar a série a quem, publicada a série,
+continuaria sem comparação nenhuma. **Ordem sem teste é o que se reverte sem ninguém
+notar**; o mutante que troca os dois blocos derruba 1, e há um teste de controle com a
+fatia minoritária provando que a recusa da cobertura REALMENTE valeria ali — sem ele, o
+primeiro passaria com a segunda apenas não existindo.
+
 ⚠️ **A cobertura é conferida POR MÊS, não pela janela.** A janela quase sempre termina
 incompleta — a taxa de hoje nunca está publicada. Reprovar todos os meses por causa do
 último apagaria a série inteira. Há teste, e o mutante que troca por `coverage.complete`

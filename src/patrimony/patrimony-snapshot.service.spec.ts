@@ -1789,6 +1789,53 @@ describe('PatrimonySnapshotService — a decomposição do mês (G = V_fim − V
       });
     });
 
+    /**
+     * ⚠️ **AS DUAS RECUSAS PODEM VALER NO MESMO MÊS, e a ordem é decisão.**
+     *
+     * Carteira majoritariamente em renda fixa E série do CDI ainda curta: as
+     * duas são verdade, e só uma frase cabe. Vence a da FATIA porque ela é
+     * ESTRUTURAL — fala do que a carteira é, não some sozinha, e nenhuma
+     * espera resolve. A da cobertura é TRANSITÓRIA: o Banco Central publica
+     * amanhã e o número aparece.
+     *
+     * Invertida, a tela mandaria esperar a série a quem, publicada a série,
+     * continuaria sem comparação nenhuma — conselho que não leva a lugar
+     * nenhum, sobre um problema que não é o dele.
+     */
+    it('⚠️ ORDEM: com as DUAS valendo, vence a estrutural (fatia) e não a transitória (cobertura)', async () => {
+      cdi.window.mockImplementation(
+        janelaDeCdi({ coveredThrough: '2026-07-10' }),
+      );
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '2000', '8100'),
+      ]);
+      const bench = pontos[1].monthlyGain!.benchmark!;
+
+      // As duas condições valem de verdade neste ponto…
+      expect(bench.percentOfIndex).toBeNull();
+      // …e a frase é a da fatia, não a da cobertura.
+      expect(bench.refusedBecause).toContain('renda fixa');
+      expect(bench.refusedBecause).not.toMatch(/série do CDI/i);
+      expect(bench.refusedBecause).not.toMatch(/10\/07\/2026/);
+    });
+
+    it('e com a fatia MINORITÁRIA a da cobertura volta a aparecer', async () => {
+      // O teste acima só prova ordem se a segunda recusa REALMENTE valeria —
+      // senão ele passaria com a da cobertura simplesmente não existindo.
+      cdi.window.mockImplementation(
+        janelaDeCdi({ coveredThrough: '2026-07-10' }),
+      );
+      const pontos = await serie([
+        ...mes('2026-06-01', '10000'),
+        ...mes('2026-07-01', '8000', '2000'),
+      ]);
+
+      expect(pontos[1].monthlyGain!.benchmark!.refusedBecause).toMatch(
+        /10\/07\/2026/,
+      );
+    });
+
     it('⚠️ COBERTURA PARCIAL recusa: meio mês de CDI infla o resultado', async () => {
       // Mês fechado com série incompleta não pode virar "rendeu X% do CDI":
       // o denominador sairia menor do que foi.

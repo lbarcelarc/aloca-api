@@ -793,6 +793,18 @@ export class PatrimonySnapshotService {
     );
     gain.benchmark = benchmark;
 
+    // ⚠️ A ORDEM DAS DUAS RECUSAS É DECISÃO, e tem teste próprio.
+    //
+    // Elas podem valer no MESMO mês — carteira majoritariamente em renda fixa
+    // e série do CDI ainda curta. A da fatia vem primeiro porque é
+    // ESTRUTURAL: ela fala do que a carteira É, não some sozinha, e nenhuma
+    // espera resolve. A da cobertura é TRANSITÓRIA — o Banco Central publica
+    // amanhã e o número aparece.
+    //
+    // Invertida, a tela diria "espere a série do CDI" a quem, publicada a
+    // série, continuaria sem comparação nenhuma — mandando esperar por algo
+    // que não vai mudar nada. Ordem sem teste é o que se reverte sem ninguém
+    // notar, e o mutante que troca as duas derruba 1.
     if (fixedIncomeDominates(share)) {
       benchmark.refusedBecause =
         `R$ ${dinheiroBr(rendaFixa)} dos R$ ${dinheiroBr(point.total)} deste ` +
