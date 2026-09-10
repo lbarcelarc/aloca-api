@@ -15,6 +15,7 @@ import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { AccountUpdateResult } from './dto/account-update-result.dto';
 import { conflict, semCampo } from '../common/http/conflict';
+import { RecurrencesService } from '../recurrences/recurrences.service';
 
 @Injectable()
 export class AccountsService {
@@ -24,6 +25,7 @@ export class AccountsService {
     @InjectRepository(Transaction)
     private readonly transactions: Repository<Transaction>,
     private readonly balances: AccountBalanceService,
+    private readonly recurrences: RecurrencesService,
   ) {}
 
   /**
@@ -205,11 +207,34 @@ export class AccountsService {
           'que nasceu, inclusive os da fatura ainda aberta. Faturas já ' +
           'vistas e pagas não mudam de valor.';
 
+    // ⚠️ AS OCORRÊNCIAS QUE UMA REGRA DE RECORRÊNCIA JÁ MATERIALIZOU
+    // ENTRAM AQUI, e elas são a razão de o horizonte do cartão ser curto.
+    //
+    // Uma compra avulsa que caiu na fatura errada é passado, e o dono se
+    // lembra dela. Uma ocorrência FUTURA gerada pela regra é diferente:
+    // ela foi congelada numa fatura escolhida pela regra que acabou de
+    // mudar, ninguém a lançou à mão, e ela vence depois. Sem esta
+    // contagem, o aviso diria "das próximas compras em diante" enquanto
+    // linhas futuras já estavam gravadas com a regra velha.
+    const futurasDeRegra = await this.recurrences.countFutureOccurrences(
+      userId,
+      account.id,
+    );
+    const recorrentes =
+      futurasDeRegra === 0
+        ? ''
+        : ` ${concordar(futurasDeRegra, 'Há 1 lançamento futuro', `Há ${futurasDeRegra} lançamentos futuros`)} ` +
+          `${concordar(futurasDeRegra, 'gerado', 'gerados')} por regra de ` +
+          `recorrência ${concordar(futurasDeRegra, 'que também não muda', 'que também não mudam')} ` +
+          'de fatura: eles nasceram com a regra antiga e ficam onde estão. ' +
+          'Os próximos, esses sim, já usam a regra nova.';
+
     return (
       `Regra alterada (${partes.join(', ')}) e ela vale só das PRÓXIMAS ` +
-      `compras em diante. ${passado} Se a intenção era corrigir uma compra ` +
-      'que caiu na fatura errada, o caminho é a compra, não o cartão: ' +
-      'desfaça o pagamento dela, exclua e lance de novo com a data certa.'
+      `compras em diante. ${passado}${recorrentes} Se a intenção era ` +
+      'corrigir uma compra que caiu na fatura errada, o caminho é a ' +
+      'compra, não o cartão: desfaça o pagamento dela, exclua e lance de ' +
+      'novo com a data certa.'
     );
   }
 
@@ -316,7 +341,27 @@ export class AccountsService {
     }
 
     account.archivedAt = new Date();
-    return this.accounts.save(account);
+    const saved = await this.accounts.save(account);
+
+    // ⚠️ ARQUIVAR SUSPENDE AS REGRAS DESTA CONTA, e o silêncio aqui seria
+    // a pior forma de descobrir isso: a regra para de gerar no próximo
+    // top-up, e o dono só notaria pela ausência do lançamento no mês
+    // seguinte — ausência não chama atenção, presença chama.
+    const ativas = await this.recurrences.countActiveByAccount(
+      userId,
+      account.id,
+    );
+    if (ativas === 0) return saved;
+
+    return Object.assign(saved, {
+      recurrenceSuspensionWarning:
+        `${contar(ativas, 'regra de recorrência desta conta para', 'regras de recorrência desta conta param')} ` +
+        'de gerar lançamento: conta arquivada não recebe lançamento novo. ' +
+        'Nada do que já foi gerado é apagado. Desarquive a conta e retome ' +
+        'a regra para voltar a gerar — a retomada é um ato à parte, para ' +
+        'que meses de ocorrências não apareçam de uma vez sem ninguém ter ' +
+        'pedido.',
+    });
   }
 
   /**
@@ -345,6 +390,24 @@ export class AccountsService {
    */
   async remove(id: number, userId: number): Promise<void> {
     const account = await this.findOne(id, userId);
+
+    // A regra de recorrência não é lançamento e por isso não aparece em
+    // `countMovements` — mas apagar a conta debaixo dela deixaria a regra
+    // apontando para uma linha que o TypeORM não devolve mais, e ela só
+    // falharia no próximo top-up. A FK é RESTRICT e NÃO protege: soft
+    // delete não dispara FK nenhuma.
+    const recurrenceCount = await this.recurrences.countByAccount(userId, id);
+    if (recurrenceCount > 0) {
+      throw conflict(
+        `"${account.name}" é a conta de ` +
+          `${contar(recurrenceCount, 'regra de recorrência', 'regras de recorrência')} ` +
+          'e não pode ser excluída: as regras continuariam gerando ' +
+          'lançamento numa conta que não existe mais. Encerre as regras ' +
+          'antes, ou arquive a conta — regra em conta arquivada se ' +
+          'suspende sozinha e diz por quê.',
+        semCampo('tem-historico'),
+      );
+    }
 
     const transactionCount = await this.countMovements(userId, id);
     if (transactionCount > 0) {

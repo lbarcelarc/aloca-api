@@ -10,6 +10,7 @@ import { PatrimonySnapshot } from '../patrimony/entities/patrimony-snapshot.enti
 import { TaxMonthlyAssessment } from '../tax/entities/tax-monthly-assessment.entity';
 import { Category } from '../transactions/entities/category.entity';
 import { Transaction } from '../transactions/entities/transaction.entity';
+import { RecurrenceRule } from '../recurrences/entities/recurrence-rule.entity';
 
 /**
  * A ORDEM em que as tabelas do usuário são apagadas — filhos antes de pais.
@@ -37,6 +38,11 @@ export const DELETION_ORDER = [
   // Aponta para accounts, operations e categories. Sai antes das três, e
   // antes de tudo: é a tabela mais referenciante do schema.
   { table: 'transactions', entity: Transaction },
+  // RESTRICT -> categories E RESTRICT -> accounts. Sai logo depois de
+  // transactions (que aponta para cá com SET NULL) e obrigatoriamente
+  // ANTES de categories e accounts: RESTRICT é checado IMEDIATAMENTE, e
+  // uma regra viva derrubaria o delete das duas.
+  { table: 'recurrence_rules', entity: RecurrenceRule },
   // RESTRICT -> categories.
   { table: 'budgets', entity: Budget },
   // RESTRICT -> custodians.

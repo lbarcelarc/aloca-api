@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { BudgetsService } from './budgets.service';
 import { Budget } from './entities/budget.entity';
@@ -164,5 +164,97 @@ describe('BudgetsService', () => {
     const result = await service.findForMonth(userId, '2026-08-17');
 
     expect(result[0].spent.toFixed(2)).toBe('0.00');
+  });
+
+  /**
+   * ⚠️ A DIVERGÊNCIA QUE ESTE BLOCO FECHOU.
+   *
+   * `spent` somava TUDO que não fosse CANCELED e o `byCategory` do resumo
+   * já selecionava `EXPENSE`: dois números respondendo à mesma pergunta
+   * sobre a mesma categoria, capazes de discordar — e só um declarava a
+   * lacuna.
+   *
+   * O teste unitário prova que o service PEDE a seleção por tipo; que a
+   * LINHA de receita não volta, só o banco prova, e isso está em
+   * `budget-spent-agreement.spec.ts`, que roda contra Postgres real.
+   */
+  it('soma SELECIONANDO despesa, e não excluindo os outros tipos', async () => {
+    await service.findForMonth(userId, '2026-08-17');
+
+    expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+      't.type = :expenseType',
+      expect.objectContaining({ expenseType: 'EXPENSE' }),
+    );
+  });
+
+  it('toda linha declara o que o gasto NÃO responde', async () => {
+    const [linha] = await service.findForMonth(userId, '2026-08-17');
+
+    // A mesma frase do `byCategory`: os dois são a mesma conta agora, e
+    // frases diferentes fariam a tela parecer ter duas.
+    expect(linha.doesNotAnswer).toContain('Só despesa');
+    expect(linha.doesNotAnswer).toContain('estorno');
+  });
+
+  describe('orçamento em categoria de RECEITA', () => {
+    const receita = {
+      id: 1099,
+      userId,
+      name: 'Salário',
+      type: TransactionType.INCOME,
+    } as Category;
+
+    it('é recusado na criação: o gasto seria sempre zero', async () => {
+      categoriesRepo.findOne.mockResolvedValueOnce(receita);
+
+      await expect(
+        service.upsert(userId, {
+          categoryId: 1099,
+          referenceMonth: '2026-08-01',
+          limitAmount: '1000.00',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    /**
+     * O que já estiver gravado não some nem estoura: passa a somar zero
+     * — que é o número certo — e DIZ por quê. Zero silencioso pareceria
+     * um orçamento folgado, que é a leitura oposta à verdade.
+     */
+    it('o herdado soma zero e diz por quê, em vez de zerar calado', async () => {
+      budgetsRepo.find.mockResolvedValueOnce([
+        {
+          id: 1021,
+          userId,
+          categoryId: 1099,
+          referenceMonth: '2026-08-01',
+          limitAmount: new Decimal('1000.00'),
+          category: receita,
+        },
+      ]);
+
+      const [linha] = await service.findForMonth(userId, '2026-08-01');
+
+      expect(linha.spent.toFixed(2)).toBe('0.00');
+      expect(linha.unsupportedCategory).toContain('Salário');
+      expect(linha.unsupportedCategory).toContain('receita');
+    });
+
+    it('o orçamento normal NÃO carrega o aviso', async () => {
+      budgetsRepo.find.mockResolvedValueOnce([
+        {
+          id: 1020,
+          userId,
+          categoryId: 1025,
+          referenceMonth: '2026-08-01',
+          limitAmount: new Decimal('500.00'),
+          category,
+        },
+      ]);
+
+      const [linha] = await service.findForMonth(userId, '2026-08-01');
+
+      expect(linha.unsupportedCategory).toBeUndefined();
+    });
   });
 });

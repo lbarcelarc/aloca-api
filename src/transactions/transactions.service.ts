@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, MoreThanOrEqual, Repository } from 'typeorm';
 import Decimal from 'decimal.js';
 import {
   matchesCategoryType,
@@ -36,6 +36,8 @@ import { isCreditCard } from '../accounts/entities/account.entity';
 import { placeCardPurchase } from '../accounts/utils/invoice.util';
 import { addMonths, normalizeToFirstOfMonth } from './utils/date.util';
 import { conflict, semCampo } from '../common/http/conflict';
+import { RecurrencesService } from '../recurrences/recurrences.service';
+import { RecurrenceRule } from '../recurrences/entities/recurrence-rule.entity';
 
 interface SummaryRow {
   type: TransactionKind;
@@ -90,6 +92,9 @@ export class TransactionsService {
     private readonly categories: Repository<Category>,
     @InjectRepository(Account)
     private readonly accounts: Repository<Account>,
+    private readonly recurrences: RecurrencesService,
+    @InjectRepository(RecurrenceRule)
+    private readonly rules: Repository<RecurrenceRule>,
   ) {}
 
   /**
@@ -378,10 +383,26 @@ export class TransactionsService {
     return this.transactions.save(transfer);
   }
 
-  findAll(
+  /**
+   * ⚠️ ESTA LEITURA PODE GRAVAR, e é deliberado.
+   *
+   * Não há CRON neste projeto, então a série recorrente avança no
+   * preenchimento preguiçoso, no desenho de `index_rates`. Pedir um mês
+   * além do horizonte é o gatilho: sem ele, `?month=2028-03` viria vazio
+   * para uma regra sem fim, e o vazio seria indistinguível de "não há
+   * nada nesse mês".
+   *
+   * A gravação é `ON CONFLICT DO NOTHING` sobre a unique da ocorrência —
+   * a defesa que este projeto já teve que aplicar duas vezes depois do
+   * defeito (o 409 do relatório anual frio e o da cobertura do CDI), e
+   * que aqui está desde o primeiro dia.
+   */
+  async findAll(
     userId: number,
     query: FindTransactionsQueryDto,
   ): Promise<Transaction[]> {
+    if (query.month) await this.recurrences.topUp(userId, query.month);
+
     const qb = this.transactions
       .createQueryBuilder('t')
       .where('t.userId = :userId', { userId })
@@ -412,7 +433,64 @@ export class TransactionsService {
       );
     }
 
-    return qb.getMany();
+    const rows = await qb.getMany();
+    return this.attachRecurrences(rows, userId);
+  }
+
+  /**
+   * ⚠️ A REGRA É CARREGADA À PARTE, EM LOTE, COM `withDeleted: true` — e as
+   * três coisas são a mesma lição, aprendida caro.
+   *
+   * Uma regra EXCLUÍDA deixa as ocorrências passadas em pé, com o vínculo
+   * preservado (é o desenho: nulá-lo perderia "esta despesa era o
+   * aluguel"). Então a linha viva apontando para regra apagada é o estado
+   * NORMAL, não a exceção.
+   *
+   *  - `relations: ['recurrence']` num `find` não serve: `withDeleted`
+   *    ali vale para a consulta INTEIRA e traria de volta os lançamentos
+   *    soft-deletados junto. Carregar à parte é o que separa as duas
+   *    coisas.
+   *  - sem `withDeleted`, a regra viria nula e a linha perderia a origem —
+   *    ou, num `innerJoin`, a linha SUMIRIA da lista. É o defeito da
+   *    corretora apagada derrubando `listPositions` e o dashboard junto.
+   *  - EM LOTE, e não uma consulta por linha: leitura de coleção não pode
+   *    custar N idas ao banco.
+   *
+   * O `deletedAt` da regra viaja no payload de propósito, como o do ativo
+   * e o da corretora: é o que permite à tela dizer "regra encerrada" em
+   * vez de exibir um vínculo que já não gera nada.
+   */
+  private async attachRecurrences(
+    rows: Transaction[],
+    userId: number,
+  ): Promise<Transaction[]> {
+    const ids = [...new Set(rows.map((t) => t.recurrenceId).filter(Boolean))];
+    if (ids.length === 0) return rows;
+
+    const rules = await this.rules.find({
+      where: { id: In(ids as number[]), userId },
+      withDeleted: true,
+    });
+    const porId = new Map(rules.map((r) => [r.id, r]));
+
+    for (const row of rows) {
+      if (row.recurrenceId === null) continue;
+      const rule = porId.get(row.recurrenceId);
+      // Regra sumida DE VEZ é estado impossível (a FK é SET NULL e a
+      // exclusão é soft), e mesmo assim a linha não some da lista: ela é
+      // um lançamento de verdade, e perder a origem é menos grave que
+      // perder o lançamento.
+      Object.assign(row, {
+        recurrence: rule
+          ? {
+              id: rule.id,
+              description: rule.description,
+              deletedAt: rule.deletedAt,
+            }
+          : null,
+      });
+    }
+    return rows;
   }
 
   /**
@@ -438,6 +516,12 @@ export class TransactionsService {
   ): Promise<TransactionsSummary> {
     const { month, accountId, categoryId } = query;
     const referenceMonth = month ? normalizeToFirstOfMonth(month) : null;
+
+    // Mesmo gatilho de `findAll`: um resumo de mês além do horizonte não
+    // pode vir zerado só porque as ocorrências ainda não nasceram. Sem
+    // `month` não há top-up — o horizonte já cobre o que a soma geral
+    // enxerga, e gerar aqui seria escrever a cada abertura da tela.
+    if (month) await this.recurrences.topUp(userId, month);
 
     // Direção da transferência EM RELAÇÃO ao recorte pedido. Filtrando por
     // uma conta, a perna de saída é a que tem a conta na origem e a de
@@ -820,6 +904,26 @@ export class TransactionsService {
   ): Promise<Transaction[]> {
     const anchor = await this.findOne(id, userId);
     this.assertNotOperationBound(anchor);
+
+    // ⚠️ SÉRIE DE RECORRÊNCIA TEM OUTRO CAMINHO, e não é organização: aqui
+    // a edição em lote alcança só as linhas que EXISTEM, e uma série
+    // recorrente tem uma segunda metade — a regra, que fabrica as que
+    // ainda não existem. Tratá-la por este caminho faria o valor novo
+    // valer até o horizonte e o antigo VOLTAR depois dele.
+    if (anchor.recurrenceId !== null) {
+      return this.updateRecurrenceSeries(anchor, userId, dto);
+    }
+
+    if (dto.amount !== undefined) {
+      throw new BadRequestException(
+        'O valor de uma parcela não se edita em lote: ele vem da divisão ' +
+          'do total do plano, e mudar uma sem redividir faria a soma das ' +
+          'parcelas deixar de ser o que foi comprado. Edite a parcela ' +
+          'sozinha, ou exclua o parcelamento e lance de novo com o total ' +
+          'certo.',
+      );
+    }
+
     const rootId = anchor.parentTransactionId ?? anchor.id;
 
     const series = await this.transactions.find({
@@ -864,6 +968,47 @@ export class TransactionsService {
     }
 
     return this.transactions.save(editable);
+  }
+
+  /**
+   * "Esta e as futuras" numa série de RECORRÊNCIA.
+   *
+   * Delega ao `RecurrencesService` porque as duas metades — a regra e as
+   * ocorrências já geradas — precisam mudar na MESMA transação de banco,
+   * e a regra não é assunto deste service. Depois relê as linhas para
+   * devolver o mesmo formato que o parcelamento devolve.
+   *
+   * A âncora é a COMPETÊNCIA, não `installmentNumber`: numa série sem fim
+   * não existe numeração, e o CHECK
+   * `chk_transactions_recurrence_shape` garante que ocorrência nunca é
+   * parcela (`installmentNumber` é sempre 1 nela).
+   */
+  private async updateRecurrenceSeries(
+    anchor: Transaction,
+    userId: number,
+    dto: UpdateTransactionSeriesDto,
+  ): Promise<Transaction[]> {
+    const alcance = await this.recurrences.updateFromOccurrence(
+      anchor.recurrenceId!,
+      userId,
+      anchor.competenceDate,
+      {
+        amount: dto.amount,
+        description: dto.description,
+        categoryId: dto.categoryId,
+        notes: dto.notes,
+      },
+    );
+
+    return this.transactions.find({
+      where: {
+        userId,
+        recurrenceId: anchor.recurrenceId!,
+        status: TransactionStatus.PENDING,
+        competenceDate: MoreThanOrEqual(alcance.fromCompetence),
+      },
+      order: { competenceDate: 'ASC' },
+    });
   }
 
   async markPaid(

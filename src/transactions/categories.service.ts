@@ -8,6 +8,8 @@ import { EntityManager, IsNull, Not, Repository } from 'typeorm';
 import { Category } from './entities/category.entity';
 import { Transaction } from './entities/transaction.entity';
 import { Budget } from '../budgets/entities/budget.entity';
+import { RecurrencesService } from '../recurrences/recurrences.service';
+import { contar } from '../common/text/pt-br';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { DEFAULT_CATEGORIES } from './default-categories';
@@ -22,6 +24,7 @@ export class CategoriesService {
     private readonly transactions: Repository<Transaction>,
     @InjectRepository(Budget)
     private readonly budgets: Repository<Budget>,
+    private readonly recurrences: RecurrencesService,
   ) {}
 
   /**
@@ -103,7 +106,20 @@ export class CategoriesService {
       return category; // idempotente: arquivar o que já está arquivado é no-op
     }
     category.archivedAt = new Date();
-    return this.categories.save(category);
+    const saved = await this.categories.save(category);
+
+    // Mesmo aviso do arquivamento de conta, e pela mesma razão: a regra
+    // para no próximo top-up e a falta do lançamento não chama atenção.
+    const ativas = await this.recurrences.countActiveByCategory(userId, id);
+    if (ativas === 0) return saved;
+
+    return Object.assign(saved, {
+      recurrenceSuspensionWarning:
+        `${contar(ativas, 'regra de recorrência nesta categoria para', 'regras de recorrência nesta categoria param')} ` +
+        'de gerar lançamento: categoria arquivada não recebe lançamento ' +
+        'novo. Nada do que já foi gerado é apagado. Troque a categoria da ' +
+        'regra, ou desarquive esta, e retome a regra.',
+    });
   }
 
   /**
@@ -148,18 +164,27 @@ export class CategoriesService {
       );
     }
 
-    const [transactionCount, budgetCount] = await Promise.all([
+    const [transactionCount, budgetCount, recurrenceCount] = await Promise.all([
       this.transactions.count({ where: { userId, categoryId: id } }),
       this.budgets.count({ where: { userId, categoryId: id } }),
+      // A FK de `recurrence_rules.categoryId` é RESTRICT, e ela NÃO
+      // protege nada aqui: `softDelete` é UPDATE de `deletedAt` e não
+      // dispara FK nenhuma. Quem protege é esta contagem — sem ela, a
+      // regra ficaria apontando para uma categoria que o TypeORM não
+      // devolve mais e falharia só no próximo top-up, meses depois.
+      this.recurrences.countByCategory(userId, id),
     ]);
 
-    if (transactionCount > 0 || budgetCount > 0) {
+    if (transactionCount > 0 || budgetCount > 0 || recurrenceCount > 0) {
       const partes: string[] = [];
       if (transactionCount > 0) {
         partes.push(`${transactionCount} lançamento(s)`);
       }
       if (budgetCount > 0) {
         partes.push(`${budgetCount} orçamento(s)`);
+      }
+      if (recurrenceCount > 0) {
+        partes.push(`${recurrenceCount} regra(s) de recorrência`);
       }
       throw conflict(
         `"${category.name}" tem ${partes.join(' e ')} e não pode ser ` +

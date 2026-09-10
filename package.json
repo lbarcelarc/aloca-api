@@ -34,7 +34,8 @@
     "lock:regen": "npx -y npm@10 install --package-lock-only",
     "lock:verify": "npx -y npm@10 ci --dry-run --os=linux --cpu=x64",
     "test:isolation": "jest src/common/testing/tenant-isolation.spec.ts --runInBand",
-    "test:tax-cold": "jest src/tax/tax-annual-cold.spec.ts --runInBand"
+    "test:tax-cold": "jest src/tax/tax-annual-cold.spec.ts --runInBand",
+    "test:budget-spent": "jest src/budgets/budget-spent-agreement.spec.ts --runInBand"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

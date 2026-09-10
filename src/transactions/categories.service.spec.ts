@@ -6,6 +6,7 @@ import { CategoriesService } from './categories.service';
 import { Category, TransactionType } from './entities/category.entity';
 import { Transaction } from './entities/transaction.entity';
 import { Budget } from '../budgets/entities/budget.entity';
+import { RecurrencesService } from '../recurrences/recurrences.service';
 import { DEFAULT_CATEGORIES } from './default-categories';
 
 describe('CategoriesService', () => {
@@ -55,6 +56,15 @@ describe('CategoriesService', () => {
           useValue: transactionsRepo,
         },
         { provide: getRepositoryToken(Budget), useValue: budgetsRepo },
+        {
+          // Zero regras é o estado sem recorrência; os testes de
+          // recorrência vivem no spec do próprio módulo.
+          provide: RecurrencesService,
+          useValue: {
+            countByCategory: jest.fn().mockResolvedValue(0),
+            countActiveByCategory: jest.fn().mockResolvedValue(0),
+          },
+        },
       ],
     }).compile();
 

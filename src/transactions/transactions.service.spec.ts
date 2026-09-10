@@ -11,6 +11,21 @@ import { Transaction, TransactionStatus } from './entities/transaction.entity';
 import { Category, TransactionType } from './entities/category.entity';
 import { TransactionKind } from './entities/transaction.entity';
 import { Account, AccountType } from '../accounts/entities/account.entity';
+import { RecurrenceRule } from '../recurrences/entities/recurrence-rule.entity';
+import { RecurrencesService } from '../recurrences/recurrences.service';
+/**
+ * `topUp` é no-op no unitário: ele grava, e o que ele grava é assunto do
+ * spec da recorrência. O que ESTE spec precisa provar é que a leitura o
+ * CHAMA com o mês pedido — por isso o mock é um jest.fn observável, não
+ * um objeto vazio.
+ */
+function recurrencesFake() {
+  return {
+    topUp: jest.fn().mockResolvedValue(0),
+    updateFromOccurrence: jest.fn(),
+  };
+}
+
 import { inMemoryRepository } from '../common/testing/in-memory-repository.fake';
 
 describe('TransactionsService', () => {
@@ -25,6 +40,8 @@ describe('TransactionsService', () => {
   };
   let categoriesRepo: { findOne: jest.Mock; find: jest.Mock };
   let accountsRepo: { findOne: jest.Mock };
+  let rulesRepo: { find: jest.Mock };
+  let recurrences: ReturnType<typeof recurrencesFake>;
 
   const userId = 1047;
   const category: Category = {
@@ -79,6 +96,10 @@ describe('TransactionsService', () => {
       find: jest.fn().mockResolvedValue([]),
     };
     accountsRepo = { findOne: jest.fn().mockResolvedValue(account) };
+    rulesRepo = {
+      find: jest.fn().mockResolvedValue([]),
+    };
+    recurrences = recurrencesFake();
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -89,6 +110,8 @@ describe('TransactionsService', () => {
         },
         { provide: getRepositoryToken(Category), useValue: categoriesRepo },
         { provide: getRepositoryToken(Account), useValue: accountsRepo },
+        { provide: RecurrencesService, useValue: recurrences },
+        { provide: getRepositoryToken(RecurrenceRule), useValue: rulesRepo },
       ],
     }).compile();
 
@@ -1463,6 +1486,11 @@ describe('TransactionsService', () => {
             provide: getRepositoryToken(Account),
             useValue: inMemoryRepository<Account>([account, contaDoOutro]),
           },
+          { provide: RecurrencesService, useValue: recurrencesFake() },
+          {
+            provide: getRepositoryToken(RecurrenceRule),
+            useValue: { find: jest.fn().mockResolvedValue([]) },
+          },
         ],
       }).compile();
       isolado = moduleRef.get(TransactionsService);
@@ -1612,6 +1640,130 @@ describe('TransactionsService', () => {
         expect(transfer.status).toBe(TransactionStatus.PENDING);
         expect(transfer.paidAt).toBeNull();
       });
+    });
+  });
+
+  /**
+   * ⚠️ REGRA APAGADA COM LANÇAMENTO VIVO É O ESTADO NORMAL, não a
+   * exceção: excluir uma regra apaga as ocorrências FUTURAS pendentes e
+   * deixa as passadas em pé, com o vínculo preservado de propósito.
+   *
+   * Se a leitura carregasse a regra sem `withDeleted`, a lista perderia a
+   * origem da linha — e num `innerJoin` perderia a LINHA. É o defeito da
+   * corretora apagada derrubando `listPositions` e o dashboard junto, com
+   * outro cadastro.
+   */
+  describe('lançamento gerado por regra apagada', () => {
+    const linhaDeRegra = {
+      id: 1,
+      userId: 'user-1',
+      recurrenceId: 42,
+      competenceDate: '2026-08-01',
+    } as unknown as Transaction;
+
+    const regraApagada = {
+      id: 42,
+      description: 'Aluguel',
+      deletedAt: new Date('2026-09-01T00:00:00.000Z'),
+    } as RecurrenceRule;
+
+    beforeEach(() => {
+      transactionsRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([linhaDeRegra]),
+      });
+    });
+
+    it('não some da lista, e traz a regra apagada com o deletedAt', async () => {
+      rulesRepo.find.mockResolvedValue([regraApagada]);
+
+      const linhas = await service.findAll('user-1' as never, {});
+
+      expect(linhas).toHaveLength(1);
+      expect(
+        (linhas[0] as unknown as { recurrence: { deletedAt: Date } }).recurrence
+          .deletedAt,
+      ).toEqual(regraApagada.deletedAt);
+    });
+
+    it('a regra é buscada COM os apagados, e em UMA consulta', async () => {
+      // DUAS linhas de DUAS regras: com uma só, uma consulta por linha e
+      // uma consulta em lote dariam o mesmo número, e o teste não
+      // distinguiria N+1 de lote — medido.
+      const outraLinha = {
+        id: 2,
+        userId: 'user-1',
+        recurrenceId: 43,
+        competenceDate: '2026-08-01',
+      } as unknown as Transaction;
+      transactionsRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([linhaDeRegra, outraLinha]),
+      });
+      rulesRepo.find.mockResolvedValue([
+        regraApagada,
+        { id: 43, description: 'Netflix', deletedAt: null } as RecurrenceRule,
+      ]);
+
+      await service.findAll('user-1' as never, {});
+
+      expect(rulesRepo.find).toHaveBeenCalledTimes(1);
+      expect(rulesRepo.find).toHaveBeenCalledWith(
+        expect.objectContaining({ withDeleted: true }),
+      );
+    });
+
+    /**
+     * Estado impossível (a FK é SET NULL e a exclusão é soft), e mesmo
+     * assim a linha fica: ela é um lançamento de verdade, e perder a
+     * origem é menos grave que perder o lançamento.
+     */
+    it('regra sumida de vez não derruba a linha', async () => {
+      rulesRepo.find.mockResolvedValue([]);
+
+      const linhas = await service.findAll('user-1' as never, {});
+
+      expect(linhas).toHaveLength(1);
+      expect(
+        (linhas[0] as unknown as { recurrence: unknown }).recurrence,
+      ).toBeNull();
+    });
+  });
+
+  /**
+   * ⚠️ ESTA LEITURA GRAVA quando o mês pedido passa do horizonte, e é o
+   * único jeito de a série recorrente avançar sem CRON. Sem o gatilho,
+   * `?month=` de um mês distante viria vazio — e vazio é
+   * indistinguível de "não há nada nesse mês".
+   *
+   * Sem `month` NÃO grava: o horizonte já cobre o que a soma geral
+   * enxerga, e completar a série a cada abertura de tela seria escrita
+   * numa leitura sem nada a ganhar.
+   */
+  describe('completar a série numa leitura', () => {
+    beforeEach(() => {
+      transactionsRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+      });
+    });
+
+    it('com month, completa a série ATÉ o mês pedido', async () => {
+      await service.findAll('user-1' as never, { month: '2028-03-01' });
+
+      expect(recurrences.topUp).toHaveBeenCalledWith('user-1', '2028-03-01');
+    });
+
+    it('sem month, não grava nada', async () => {
+      await service.findAll('user-1' as never, {});
+
+      expect(recurrences.topUp).not.toHaveBeenCalled();
     });
   });
 });

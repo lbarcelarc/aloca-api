@@ -186,6 +186,20 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
     }).expect(201);
     owned.transaction = (transaction.body as { id: number }[])[0].id;
 
+    const recurrence = await post('/recurrences', {
+      type: 'EXPENSE',
+      description: 'Aluguel do dono',
+      categoryId: owned.category,
+      accountId: owned.account,
+      amount: '1500.00',
+      intervalMonths: 1,
+      // O relógio da suíte é 15/09/2026, e a regra não pode começar num
+      // mês que já passou.
+      startDate: '2026-09-01',
+      firstDueDate: '2026-09-10',
+    }).expect(201);
+    owned.recurrence = (recurrence.body as { id: number }).id;
+
     const budget = await post('/budgets', {
       categoryId: owned.category,
       referenceMonth: '2026-08-01',
@@ -294,6 +308,19 @@ describeDb('Isolamento por usuário — todas as rotas :id', () => {
     {
       method: 'delete',
       path: '/categories/{category}',
+      destructive: true,
+    },
+
+    { method: 'get', path: '/recurrences/{recurrence}' },
+    {
+      method: 'patch',
+      path: '/recurrences/{recurrence}',
+      body: { amount: '1600.00' },
+    },
+    { method: 'post', path: '/recurrences/{recurrence}/resume' },
+    {
+      method: 'delete',
+      path: '/recurrences/{recurrence}',
       destructive: true,
     },
 

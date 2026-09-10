@@ -50,7 +50,8 @@ dinheiro está — ver "Contas de caixa" mais abaixo. **Bloco 3b (21/08/2026):
 transferência entre contas e `unpay`**, as duas consequências de o saldo ter virado
 número derivado.
 
-945 testes unitários, todos passando (eram 273 antes do Bloco 3, que trouxe 23; 296
+1043 testes unitários, todos passando (medido em 10/09/2026; este registro dizia 945 e
+estava desatualizado desde o yield on cost e o congelamento do relógio) (eram 273 antes do Bloco 3, que trouxe 23; 296
 antes do 3b, que trouxe 21; 317 antes do 3c, que trouxe 26; 346 antes do 3d, que trouxe 36; e 382 antes das taxas por nota e dos limites de
 tamanho, que trouxeram 20; 402 antes da correção das despesas de venda na apuração, que trouxe 6;
 408 antes do snapshot mensal, que trouxe 18; 426 antes das guardas de exclusão de
@@ -69,19 +70,20 @@ estava 18 atrasado, conferido em 02/09/2026; e 836 antes do limite do cartão, q
 entrada de caixa, que trouxe 59 — 6 deles só do formato de dinheiro em texto; e 926 antes
 da rentabilidade em porcentagem, que trouxe 19 — 12 deles do critério da quinta recusa,
 que é o que torna o limiar recalibrável sem reescrever teste),
-**mais 25 testes de
-constraint de banco, 63 de isolamento por usuário e 3 do relatório anual com a apuração
-fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
-945 passando e 91 skipped (25 de constraint, 63 de isolamento e 3 do relatório anual com
+**mais 37 testes de
+constraint de banco, 70 de isolamento por usuário, 4 da concordância entre o gasto do
+orçamento e o do resumo, e 3 do relatório anual com a apuração fria**, que só rodam com `TEST_DATABASE_URL` — sem ela a suíte reporta
+1043 passando e 114 skipped (25 de constraint, 63 de isolamento e 3 do relatório anual com
 a apuração fria — os 8 novos de constraint são a forma do provento vinculado, do Bloco
 4b; antes eram 17/83, e o 83º tinha aparecido com a composição do ponto da série; este
 registro chegou a dizer 722/82 e estava 19 testes atrasado, medido em 29/08/2026). Ver "Testes de constraint" logo abaixo.
 
 ### Isolamento por usuário (`src/common/testing/tenant-isolation.spec.ts`)
 
-**63 testes contra Postgres real** (medido em 29/08/2026; este registro dizia 62), gated
+**70 testes contra Postgres real** (medido em 10/09/2026, depois das quatro rotas de
+recorrência) (medido em 29/08/2026; este registro dizia 62), gated
 por `TEST_DATABASE_URL` como os de
-constraint. Pedem TODAS as 33 rotas de recurso (`:id`) com o token de OUTRO usuário e
+constraint. Pedem TODAS as 37 rotas de recurso (`:id`) com o token de OUTRO usuário e
 exigem 404 — e depois exigem que o DONO consiga usar as mesmas rotas, porque um service
 que respondesse 404 para todo mundo passaria na primeira metade.
 
@@ -269,9 +271,9 @@ saíram com a feature; o resto eram testes de rebalanceamento, Monte Carlo, AI
 Insights, auditoria, carteiras e metas, que saíram junto com o código que
 exercitavam.
 
-Schema: **29 migrations no repositório**, a última sendo
-`Phase15ProventoCashBridge1787400000000` (provento como entrada de caixa, 08/09/2026) e as
-anteriores `Phase14IndexRefreshTokenCleanup1787390000000`,
+Schema: **30 migrations no repositório** (contado com `ls` em 10/09/2026), a última sendo
+`Phase16RecurrenceRules1787410000000` (lançamento recorrente, 10/09/2026) e as anteriores
+`Phase15ProventoCashBridge1787400000000` (provento como entrada de caixa, 08/09/2026), `Phase14IndexRefreshTokenCleanup1787390000000`,
 `Phase13CreditCardLimit1787380000000` (limite do cartão, 02/09/2026),
 `Phase12SnapshotPriceSource1787370000000` (procedência do preço no ponto da série,
 29/08/2026), `Phase11SnapshotComposition1787360000000`,
@@ -2030,6 +2032,255 @@ denominador cego ao dia) derruba 11 testes; mês fixo em 30 dias derruba 2; desl
 quinta recusa derruba 1; o pico virar só `V_ini` derruba 3; a taxa sobreviver à recusa do
 ganho derruba 13; e `F` deixar de sair dos fluxos datados derruba 6.
 
+## Lançamento recorrente — Bloco 5 (10/09/2026)
+
+Salário, aluguel e assinatura eram digitados todo mês. A regra que os gera passa a
+existir, e as ocorrências são lançamentos comuns em tudo — pagam, editam, cancelam e
+excluem pelas rotas de sempre.
+
+Migration `Phase16RecurrenceRules1787410000000`. **Semanal e quinzenal ficam FORA da v1**,
+e não por esquecimento: o passo delas não é mês nenhum, e a competência é mensal em todo o
+resto do app (fatura, orçamento, resumo). `intervalMonths` cobre mensal (1) e anual (12).
+
+### ⚠️ DUAS MUDANÇAS DE CONTRATO QUE ASSUSTAM SEM SER BUG
+
+**São as duas coisas para levar ao front antes de qualquer tela.** Nenhuma é defeito, e
+as duas mudam número que já estava na tela.
+
+1. **`GET /transactions/summary` SEM `month` passa a somar o futuro.** Medido em
+   10/09/2026 com uma regra de R$ 1.500: o resumo sem mês devolveu **19.500,00** (as 13
+   competências materializadas) contra **1.500,00** do mês corrente. Até aqui o "sem mês"
+   somava quase só passado, porque o único futuro eram parcelamentos.
+2. **`GET /budgets` de um mês FUTURO passa a ter `spent`.** Medido: orçamento de 03/2027
+   criado hoje já nasce com `spent` de 1.500,00. É gasto PREVISTO, e o orçamento não tem
+   como dizer isso — ele soma o que está lá.
+
+Nos dois casos o número está certo e a PERGUNTA é outra. A ressalva viaja no
+`doesNotAnswer` da regra, mas quem renderiza o resumo e o orçamento não lê aquele payload:
+**decidir se a tela diz algo é decisão do front, e está em aberto.**
+
+### O que a recorrência É: regra em tabela, ocorrências materializadas
+
+Sondado antes de desenhar, contra Postgres 16 com as 29 migrations. Reusar
+`parentTransactionId` (o caminho do parcelamento) foi **medido e descartado**:
+
+- a FK auto-referente de `transactions` é `ON DELETE CASCADE`: apagar o "pai" levou junto
+  as ocorrências **JÁ PAGAS** — sobraram zero linhas. Apagar a regra passaria a apagar
+  histórico, sem desfazer;
+- soft-deletar o pai deixou **3 filhos VIVOS** apontando para uma linha invisível;
+- `installmentNumber`/`installmentTotal` são `NOT NULL default 1`: série SEM FIM não tem
+  total que caiba ali, e `updateSeries` ancora por `installmentNumber`.
+
+**Derivar na leitura também foi descartado**, e a razão não é performance: o app inteiro é
+SQL sobre `transactions` — o saldo lê `PAID`, a fatura agrupa por (`accountId`,
+`competenceDate`), o `spent` agrupa por `categoryId`. Ocorrência virtual não pode ser paga
+(`/pay` grava numa LINHA), não entra em fatura e não se edita sozinha. A regra da casa
+("saldo é derivado, nunca materializado") **não se aplica**: lá o número é função de linhas
+que já existem; aqui a linha É o fato.
+
+### ⚠️ O HORIZONTE É PROVISÓRIO, COM O CRITÉRIO ESCRITO
+
+**O CRITÉRIO: materializa até onde alguma TELA EXISTENTE consegue pedir** — orçamento e
+fatura são mensais, o relatório fiscal é anual. **O VALOR — 12 meses — é palpite**, na
+mesma forma de `MIN_EXPOSURE_RATIO` (0,25) e do limiar do yield on cost (0,8), e **o teste
+deriva a fronteira DA CONSTANTE, nunca escrevendo `12`**. Medido: com o horizonte em 12,
+18 ou 6 o teste passa, que é o desenho.
+
+Sentido do erro, para quem calibrar: subir materializa mais futuro (mais linha para quem
+só quer ver o mês, e os dois números acima ficam maiores); descer encurta a série e faz o
+top-up rodar mais vezes.
+
+**Em CARTÃO o horizonte é 2, e não é economia — é a regra de congelamento do Bloco 4a.** A
+atribuição de fatura roda uma vez, no nascimento, e fica congelada em `competenceDate`.
+Doze meses à frente congelariam doze atribuições com a regra de HOJE, e trocar o
+fechamento no mês 4 deixaria oito ocorrências presas a uma regra que não vale mais. Dois
+meses é a janela em que esse erro cabe — e o `closingRuleChangeWarning` passou a **CONTAR
+as ocorrências futuras já geradas**, então o estrago fica dito em vez de deduzido.
+
+### O top-up: preenchimento preguiçoso, sem CRON
+
+Não há CRON neste projeto. A série avança quando a regra é lida e quando alguém pede um
+mês além do horizonte (`GET /transactions?month=` e `?month=` do resumo). Medido: pedir
+2028-03 devolveu a linha, com o valor corrente da regra.
+
+**Gravar em rota de LEITURA já custou dois 409 aqui** — o relatório anual frio e a
+cobertura do CDI —, e os dois eram ler-depois-gravar sem atomicidade. A defesa é a mesma
+que consertou os dois, **aplicada no primeiro dia**: `ON CONFLICT DO NOTHING` sobre a
+unique. Medido: a segunda geração idêntica de doze meses insere **zero** linhas.
+
+`materializedThrough` é o `coveredThrough` deste bloco, e existe pela mesma razão: ausência
+de linha num mês significa duas coisas incompatíveis — a regra acabou, ou nunca foi gerada
+até ali. A concorrência é segura POR DIREÇÃO: dois top-ups gravam cada um o seu, e o
+último pode registrar janela mais ESTREITA (custa um top-up a mais, que não insere nada);
+mais LARGA nunca, porque só é gravada depois do insert.
+
+### ⚠️ A UNIQUE NÃO FILTRA `deletedAt` — e a diferença foi MEDIDA
+
+`uq_transactions_recurrence_competence` é (`recurrenceId`, `competenceDate`) **sem** o
+filtro que toda outra unique deste schema tem. As duas formas foram medidas no mesmo dia:
+
+- **COM `WHERE deletedAt IS NULL`**: excluir a ocorrência de janeiro e rodar o top-up
+  **RESSUSCITA janeiro** — a linha apagada deixa de ocupar a chave;
+- **SEM o filtro**: a linha apagada vira **LÁPIDE**. O top-up inseriu 0 e janeiro ficou com
+  1 linha e 0 vivas.
+
+"Excluí e reapareceu" é defeito de app de calendário. **Preço assumido**: o mês excluído
+não volta nem a pedido — a saída é lançá-lo à mão, que é um lançamento comum.
+
+### ⚠️ AS DUAS METADES DE "TODAS AS FUTURAS"
+
+**É o ponto em que este bloco erra, se errar.** Uma série materializada tem DUAS metades:
+as linhas que já existem e a REGRA, que fabrica as que ainda não existem.
+
+- mexer só nas linhas: o valor novo vale até o horizonte e **o antigo VOLTA sozinho** no
+  mês seguinte a ele — o defeito aparece meses depois, com a causa fora de vista;
+- mexer só na regra: a tela mostra o valor antigo por doze meses e quem editou conclui que
+  a edição não pegou.
+
+As duas na MESMA transação de banco, sempre, por um caminho só
+(`aplicarNaRegraENasFuturas`), usado por `PATCH /recurrences/:id` e por
+`PATCH /transactions/:id/series`.
+
+**O teste avança o relógio ALÉM do horizonte e confere o mês novo**: ver as doze linhas
+mudarem não prova nada sobre a metade que fabrica a décima terceira. Medido por HTTP contra
+Postgres real: com a regra editada de 1.500 para 1.700 em outubro, o mês 14 (10/2027) e o
+mês 20 (05/2028) **nasceram a 1.700**.
+
+**Ocorrência PAGA nunca é tocada** — medido: setembro pago continuou em 1.500 enquanto
+outubro em diante foi para 1.700. Corrigir uma paga segue sendo `unpay` → editar → pagar.
+
+`PATCH /transactions/:id/series` **ganhou `amount`, e só em recorrência**: em parcelamento
+ele é recusado com 400 e a razão escrita (o valor da parcela vem da divisão do total do
+plano). A âncora é a COMPETÊNCIA, não `installmentNumber` — série sem fim não tem
+numeração.
+
+### Exclusão: as futuras somem, as passadas ficam COM o vínculo
+
+Medido: 20 removidas, 1 mantida (a paga), e o `recurrenceId` dela **preservado**. Nulá-lo
+perderia "esta despesa era o aluguel" e tornaria uma regra recriada depois indistinguível
+da antiga. "Futura" é do MÊS CORRENTE em diante: pendente de mês passado é conta que ficou
+sem pagar, e sumir com ela da tela não a pagaria.
+
+Responde **200 com recibo**, não 204, pela razão do `DELETE /users/me`: sem lixeira e sem
+desfazer, o que a resposta não disser ninguém pergunta depois.
+
+### ⚠️ O `withDeleted: true` NAS LEITURAS QUE JUNTAM A REGRA
+
+**Regra apagada com lançamento vivo é o estado NORMAL, não a exceção** — é o desenho acima.
+`GET /transactions` carrega a regra **à parte, em lote, com `withDeleted: true`**, no molde
+do `listPositions`:
+
+- `relations: ['recurrence']` num `find` não serve: `withDeleted` ali vale para a consulta
+  INTEIRA e traria de volta os lançamentos soft-deletados junto;
+- sem ele, a linha perderia a origem — ou, num `innerJoin`, **sumiria da lista**. É o
+  defeito da corretora apagada derrubando `listPositions` e o dashboard junto;
+- em lote, e não uma consulta por linha.
+
+O `deletedAt` da regra viaja no payload, como o do ativo e o da corretora. Medido: a
+ocorrência paga de setembro voltou na lista com `recurrence.deletedAt` preenchido.
+
+### ⚠️ A REGRA SE SUSPENDE, E DIZ POR QUÊ
+
+Conta e categoria arquivadas não recebem lançamento novo, e isso é regra de SERVIDOR —
+existe justamente para o caminho que não passa por formulário. **O gerador roda sem ninguém
+olhando, então ele é o caminho.** Das três saídas, duas não servem: gerar assim mesmo fura
+a guarda por uma porta que nenhuma tela abre; estourar derrubaria a lista de lançamentos
+inteira por causa de uma regra (o defeito do `listPositions`, de novo).
+
+Ela para, grava `suspendedAt`/`suspendedReason` e o motivo sai no payload. **Voltar é ato
+explícito (`POST /recurrences/:id/resume`)**: se voltasse sozinha ao desarquivar, meses de
+ocorrências apareceriam de uma vez sem ninguém ter pedido, e o dono descobriria pelo total
+do mês. Arquivar a conta ou a categoria responde com `recurrenceSuspensionWarning` dizendo
+quantas regras param — silêncio ali seria a pior forma de descobrir, porque a ausência de
+um lançamento não chama atenção.
+
+### Valor variável: a v1 é de valor FIXO, e a conta de luz é estimativa
+
+Medido: `transactions.amount` é **NOT NULL**. Torná-lo nulável atravessaria todo `SUM` do
+projeto — saldo, fatura, `spent`, `byCategory` e a conferência `closes` —, com o agravante
+de que `SUM` ignora NULL em silêncio.
+
+A conta de luz nasce PENDENTE com o valor da regra, e o dono corrige antes de pagar. **O
+número nunca é inventado pelo app — é o que o dono digitou.** O que fica de fora, declarado:
+não há "repete o valor do mês passado", não há ocorrência sem valor, e o mês não conferido
+entra em `expense.total` e no `spent` com um palpite.
+
+### ⚠️ CARTÃO: A PROPRIEDADE ACHOU UM CASO QUE VIROU REGRA DE CRIAÇÃO
+
+O teste de propriedade varreu seis configurações de cartão dia a dia e achou a colisão:
+**fechamento no dia 28 com início no dia 29**. A cobrança de 29/01 passa do fechamento e
+cai na fatura que fecha em 28/02; a de fevereiro, clampada para 28/02, cai **na mesma**.
+
+Duas compras numa fatura é o comportamento certo de um cartão de verdade — o que não cabe é
+no MODELO, onde a ocorrência é uma por (regra, competência). **Regra de cartão com início
+depois do dia 28 é recusada com 400**, na criação e não na geração: falhar no top-up
+quebraria uma LEITURA meses depois.
+
+### Início num mês que já passou é recusado
+
+Uma regra que começasse há dois anos nasceria com vinte e quatro ocorrências PENDENTES que
+ninguém deixou de pagar — elas nunca existiram. Lançamento do passado se registra à mão.
+
+### As guardas de cadastro ganharam a quinta contagem
+
+`DELETE /categories/:id` e `DELETE /accounts/:id` passam a contar regras. **A FK RESTRICT
+não protege nada aqui** — `softDelete` é UPDATE de `deletedAt` e não dispara FK —; quem
+protege é a contagem no service, e o RESTRICT só decide o hard delete de
+`DELETE /users/me`. Por isso `recurrence_rules` entra em `DELETION_ORDER` **antes** de
+`categories` e `accounts`, e o meta-teste que lê as entities do disco cobraria a ausência.
+
+### Medido contra Postgres 16 (10/09/2026)
+
+Container, as 30 migrations, app compilada em `NODE_ENV=production`, por HTTP, com o
+processo subido de um cwd FORA do projeto (o `.env` aponta para o Neon).
+
+- **up / down / up**, com as SEIS formas de linha pré-Bloco 5 gravadas antes (despesa,
+  receita, transferência entre contas, compra de ativo, provento vinculado e parcelamento
+  no cartão): **as 8 linhas sobreviveram ao ciclo inteiro**, e nenhuma viola os CHECKs
+  novos — provado duas vezes, pelo predicado rodado linha a linha e pelo próprio
+  `ADD CONSTRAINT`, que valida a tabela toda.
+- **O `down` RECUSA com regra gravada**, sem deixar a reversão pela metade: coluna,
+  constraint, unique, linha em `migrations` e a regra, todos intactos.
+- **Os CHECKs e a unique nos oito sentidos**: aceita ocorrência bem formada, recusa
+  ocorrência que também é parcela, ocorrência `TRANSFER`, ocorrência vinculada a operação,
+  competência repetida na mesma regra, os dois fins juntos, fim antes do início, valor zero
+  e passo fora de 1..12 — e ACEITA a mesma competência em regras diferentes.
+- **1038 testes unitários** (eram 1005 antes deste bloco, que trouxe 33), mais **37 de
+  constraint** (eram 25; os 12 novos são a forma da ocorrência e a da regra), **70 de
+  isolamento** (eram 63; as 4 rotas novas mais o dono) e 3 do anual frio. Sem a
+  `TEST_DATABASE_URL`, a suíte reporta 1038 passando e 110 skipped.
+- `migration:generate` contra o banco medido propõe **só o desvio conhecido** da FK
+  `fk_transactions_operation` — entity e migration casam.
+
+**Verificado por mutação (16 delas):** não gravar a regra derruba 1 teste; não gravar as
+ocorrências derruba 2; a unique passar a filtrar `deletedAt` derruba 1; a edição alcançar
+todas as competências derruba 1; alcançar as PAGAS derruba 1; ocorrência nascer PAGA
+derruba 5; a exclusão levar as passadas derruba 1; não suspender em conta/categoria
+arquivada derruba 3; não podar além do fim novo derruba 1; nular o vínculo na exclusão
+derruba 1; buscar a regra sem `withDeleted` derruba 1; a linha sem regra sumir da lista
+derruba 8; N+1 na busca da regra derruba 1; o gatilho do top-up sumir derruba 1; gravar
+sempre (mesmo sem `month`) derruba 1; e `amount` aceito em série de parcelas derruba 1.
+
+**Dois testes deste bloco nasceram VAZIOS e foram pegos por mutação** — a oitava e a nona
+aparição da família que este arquivo cataloga. O primeiro: o fake devolvia a MESMA instância
+guardada na "tabela", então `rule.amount = ...` já alterava a linha armazenada e apagar o
+`manager.save` do service não derrubava nada — o teste que existe para provar que as DUAS
+metades são gravadas passava com uma delas removida. O fake passou a devolver CÓPIA e gravar
+de volta. O segundo: um teste segurava a ocorrência numa variável e conferia `paga.amount`
+no fim, mas `save` troca o objeto guardado na tabela e a variável ficava apontando para o
+anterior — passava com o service editando a linha PAGA. Passou a reler do banco.
+
+### O que NÃO foi feito
+
+- **Semanal e quinzenal**, por decisão declarada acima.
+- **Regra de TRANSFERÊNCIA recorrente** (aporte programado): o CHECK a proíbe hoje, e
+  aporte tem endereço próprio no ledger de investimentos.
+- **A pendência do `spent` sem sinal foi FECHADA em seguida** (10/09/2026), justamente
+  porque este bloco a deixava maior — ver "O `spent` do orçamento".
+- **Retomada automática ao desarquivar**, recusada de propósito (ver a suspensão).
+- **A rota não tem uso real ainda**: o banco está vazio desde 20/08/2026, e toda a medição
+  foi feita com dado inventado num container.
+
 ## O RELÓGIO DA SUÍTE É FIXO — 15/09/2026 ao meio-dia local (10/09/2026)
 
 `src/test-setup.ts`, ligado por `package.json > jest > setupFilesAfterEnv`.
@@ -2984,46 +3235,99 @@ somar só os positivos derruba 4, tirar a trava dos 100% derruba 2, trocar `>` p
 estouro derruba 1, devolver zero em vez de `null` sem limite derruba 1, transformar o aviso
 em afirmação derruba 1, e fazê-lo aparecer sempre derruba 1.
 
-### Pendência declarada: `spent` do orçamento não tem sinal
+### O `spent` do orçamento: pendência FECHADA (10/09/2026)
 
-`BudgetsService.findForMonth` agrupa por `categoryId` somando `amount` **sem filtrar
-`type`**, e `upsert` não valida que a categoria do orçamento é de despesa. Hoje é
-inofensivo porque categoria de despesa só carrega linha de despesa.
+`BudgetsService.findForMonth` agrupava por `categoryId` somando `amount` **sem filtrar
+`type`**, enquanto o `byCategory` do resumo selecionava `type = EXPENSE` por construção.
+Dois números respondendo à mesma pergunta sobre a mesma categoria, no mesmo mês, na mesma
+tela — e **só um declarava a lacuna**, que é pior que os dois errarem juntos: quem
+confiasse no campo que declara concluiria que o outro estava certo.
 
-**O estorno de cartão é o que vai expor isso**: o estorno é `INCOME` com categoria de
-receita, então ele **não reduz** o orçamento da categoria em que a compra entrou — o
-gasto do mês fica superestimado e nada acusa. Estorno em cartão é rotina; em dinheiro
-não era.
+**SEM MIGRATION, e foi conferido**: é filtro de consulta e guarda de service.
 
-Ficou FORA do Bloco 4a de propósito: é mudança de comportamento em rota existente
-(`GET /budgets`), a lacuna já existia sem cartão, e o certo é decidi-la sozinha. A saída
-provável é o `spent` somar com sinal por tipo, o que exige também decidir se orçamento
-em categoria de receita passa a ser recusado.
+#### ⚠️ A SONDAGEM DESMENTIU O MECANISMO QUE ESTE ARQUIVO DESCREVIA
 
-#### A pendência ganhou um SEGUNDO consumidor, e agora ela é uma DIVERGÊNCIA (02/09/2026)
+O registro anterior dizia que o estorno de cartão inflava o `spent` da categoria da compra.
+**É falso, e foi medido em 10/09/2026 contra Postgres real**, por HTTP:
 
-Enquanto o `spent` era o único a decompor gasto por categoria, esta lacuna era um número
-possivelmente errado. Com o `byCategory` do resumo de transações, passaram a existir
-**dois números que respondem a mesma pergunta e discordam**:
+- **`POST /transactions` recusa com 400** um `INCOME` em categoria de despesa
+  ("O tipo da transação não corresponde ao tipo da categoria"), e `card-purchase` também;
+- **o `type` de uma categoria NÃO é editável** — `UpdateCategoryDto` não tem o campo, e o
+  `forbidNonWhitelisted` global responde "property type should not exist".
 
-- `BudgetsService.findForMonth` agrupa por `categoryId` **sem filtrar `type`**, e soma
-  tudo que não é CANCELED;
-- `TransactionsService.buildByCategory` seleciona `type = EXPENSE` por construção.
+As duas juntas fazem uma categoria de DESPESA **nunca** ter carregado linha de receita. O
+estorno existe e é `INCOME`, mas cai numa categoria de RECEITA — ele não reduz o gasto da
+categoria da compra (isso continua verdade, e a ressalva continua no payload) e **também
+não o infla**. `byCategory` sofre exatamente a mesma superestimação, e sempre sofreu.
 
-Num mês com estorno (INCOME numa categoria em que houve despesa), o `spent` do orçamento
-soma o estorno como se fosse gasto e a fatia do `byCategory` não o vê. Os dois aparecem
-na mesma tela para o mesmo mês e para a mesma categoria.
+**A divergência inteira morava em outro lugar: orçamento sobre categoria de RECEITA.**
+Medido: um orçamento de R$ 1.000 sobre "13º e férias" mostrava `spent` de **7.000,00** (o
+salário do mês) enquanto o `byCategory` não trazia fatia nenhuma para a mesma categoria. O
+Bloco 5 piorou isso de vez: um salário recorrente enche doze meses futuros daquele mesmo
+`spent`.
 
-**Só um lado declara a lacuna.** O `byCategory` diz no `doesNotAnswer` que é só despesa e
-que a fatia fica superestimada quando há estorno; o `spent` continua calado. Isso é pior
-que os dois estarem errados juntos: quem confiar no campo que declara vai concluir que o
-outro está certo.
+#### As três partes da correção
 
-**A escolha de fazer o `byCategory` filtrar `type` não foi para "empatar" com o `spent`,
-e não é ela que precisa mudar**: gasto por categoria é despesa, e somar receita ali é o
-defeito. O conserto é do lado do orçamento — e continua sendo decisão própria, porque
-muda comportamento de `GET /budgets`. O que mudou é que agora ela tem prazo prático: os
-dois cards convivem na tela.
+1. **A soma passa a SELECIONAR `type = EXPENSE`**, na forma do `income`/`expense` do resumo
+   e do `byCategory` — seleção por tipo, não exclusão de tipos, então transferência fica
+   fora por CONSTRUÇÃO e não há filtro para alguém esquecer ao mexer na query.
+2. **`POST /budgets` recusa categoria de receita com 400** e a razão escrita: o gasto seria
+   sempre zero, porque receita não é despesa.
+3. **O orçamento HERDADO nessa forma soma zero e DIZ por quê** (`unsupportedCategory`).
+   Zero silencioso pareceria um orçamento folgado, que é a leitura oposta à verdade — e
+   apagar a linha por conta própria seria decidir pelo dono.
+
+Junto veio o `doesNotAnswer` em toda linha de orçamento, **com a mesma frase do
+`byCategory`**: os dois são a mesma conta agora, e frases diferentes fariam a tela parecer
+ter duas.
+
+#### ⚠️ O QUE MUDA NA TELA: NADA, e isso foi medido dos dois lados
+
+- **Orçamento em categoria de DESPESA — o caso normal — não muda um centavo.** Medido por
+  HTTP antes e depois: `spent` de 1.500,00 nos dois. Ele já só continha despesa, porque
+  receita nunca pôde entrar ali.
+- **Orçamento em categoria de RECEITA passa de "7.000,00 gastos" para "0,00", com a frase.**
+  É o único número que muda, e ele estava errado.
+- **Conferido na PRODUÇÃO, em consulta somente leitura (10/09/2026): zero orçamentos e zero
+  transações.** Ninguém tem orçamento, então nada muda para ninguém — a correção entra
+  antes do primeiro dado real, que é o momento barato. (A mesma consulta mostrou que a
+  última migration aplicada no Neon é a `Phase15`: a `Phase16` do Bloco 5 sobe no boot.)
+
+#### A prova que o unitário não alcança
+
+`src/budgets/budget-spent-agreement.spec.ts`, gated por `TEST_DATABASE_URL` como os de
+constraint e os de isolamento, **sobe o app inteiro e bate nas DUAS ROTAS**, exigindo que
+os números batam num mês montado com tudo que já divergiu ou poderia divergir: despesa
+pendente, despesa cancelada, receita na mesma competência, transferência entre contas,
+estorno de cartão e uma ocorrência de regra recorrente. Deu 1.620,00 dos dois lados (1.500
+do aluguel + 120 da recorrente), e 120,00 dos dois lados num mês FUTURO.
+
+```
+TEST_DATABASE_URL="$TESTURL" npm run test:budget-spent
+```
+
+**Por que não podia ser unitário:** as duas somas são SQL, em módulos diferentes, e os
+specs de cada lado mockam o QueryBuilder — eles provam que o service PEDE o filtro, e um
+mock que devolve linhas prontas passaria igual com a query somando receita. É a mesma
+distinção da suíte de isolamento.
+
+⚠️ **E o spec sobe os MESMOS GLOBAIS do `main.ts`, com o `DecimalSerializerInterceptor`
+entre eles.** Sem o interceptor ele comparava `"1620"` com `"1620"` em vez de `"1620.00"`
+com `"1620.00"`: passaria, comparando dois números de um app que não é o que roda. Pego na
+primeira execução.
+
+**Verificado por mutação (4 delas):** voltar a somar tudo que não é CANCELED derruba 1
+teste do banco; aceitar orçamento em categoria de receita derruba 1; o herdado zerar calado
+derruba 1; e tirar o `doesNotAnswer` da linha derruba 1 no unitário.
+
+#### O que fica de fora, declarado
+
+- **A superestimação pelo estorno CONTINUA**, nos dois lados, e continua declarada: um
+  estorno lançado como receita não reduz a categoria da compra. Fechá-la exigiria decidir
+  como um `INCOME` reduziria uma categoria de despesa — o que hoje o sistema proíbe por
+  tipo —, e é decisão própria.
+- **`spent` de mês FUTURO traz gasto previsto** (recorrência e parcela), que é a mudança de
+  contrato do Bloco 5. A frase do `doesNotAnswer` passou a dizer isso.
 
 ## Decomposição do gasto por categoria e recortes do resumo (02/09/2026)
 
@@ -3204,7 +3508,8 @@ src/
 ├── auth/            # JWT, refresh token, guards
 ├── users/           # cadastro, perfil
 ├── imports/         # importação de operações (CSV de negociação da B3)
-├── transactions/    # fluxo de caixa, parcelas, recorrências
+├── transactions/    # fluxo de caixa, parcelas
+├── recurrences/     # a REGRA do lançamento recorrente e o top-up da série
 ├── accounts/        # contas de caixa (onde o dinheiro está) e saldo derivado
 ├── budgets/         # orçamento por categoria
 ├── assets/          # cadastro de ativos (ticker, classe, moeda)
@@ -3349,6 +3654,41 @@ src/
   que o resto do projeto foi construído para não cometer.
 - Conta arquivada não recebe lançamento novo e não entra no saldo consolidado; conta
   com lançamento não é excluível (a saída é arquivar).
+
+**Lançamento recorrente**
+
+- A regra é `recurrence_rules`; as ocorrências são lançamentos comuns com `recurrenceId`.
+  NUNCA reusar `parentTransactionId` para recorrência: a FK auto-referente é CASCADE e
+  apagar o "pai" leva as ocorrências pagas junto (medido).
+- **"Todas as futuras" tem DUAS metades — a regra e as linhas já geradas — e as duas mudam
+  na MESMA transação de banco.** Mexer só nas linhas faz o valor antigo voltar sozinho
+  quando o horizonte avançar; mexer só na regra deixa a tela mostrando o valor velho.
+  Teste que só confere as linhas existentes não prova nada: tem que exercitar o mês ALÉM
+  do horizonte.
+- Ocorrência já PAGA nunca é alterada por edição em lote. Corrigir uma paga é `unpay` →
+  editar → pagar, como qualquer lançamento.
+- A unique `uq_transactions_recurrence_competence` NÃO filtra `deletedAt`, ao contrário de
+  toda outra deste schema: a linha excluída é lápide, e sem isso o top-up ressuscita o mês
+  que o dono apagou (medido nos dois sentidos).
+- Toda leitura que junta a regra usa `withDeleted: true`, carregando à parte e em lote —
+  regra apagada com lançamento vivo é o estado NORMAL, e um join estrito derrubaria a
+  lista inteira.
+- Regra em conta ou categoria arquivada SE SUSPENDE e diz por quê; nunca gera à revelia e
+  nunca estoura no meio de uma leitura. Retomar é ato explícito.
+- Em cartão o horizonte é curto (2 meses) porque a fatura de cada ocorrência é congelada
+  no nascimento, e regra de cartão não começa depois do dia 28 — fevereiro faria duas
+  cobranças caírem na mesma fatura.
+
+**Orçamento**
+
+- Orçamento é de GASTO: `POST /budgets` só aceita categoria de DESPESA, e o `spent` soma
+  SELECIONANDO `type = EXPENSE` — a mesma forma do `byCategory` do resumo. Os dois números
+  respondem à mesma pergunta sobre a mesma categoria e não podem divergir; há teste contra
+  Postgres real batendo nas duas rotas.
+- Ao mexer em qualquer das duas somas, mexer nas DUAS: uma sozinha reabre a divergência, e
+  ela é silenciosa porque os dois números continuam saindo.
+- Orçamento herdado sobre categoria de receita soma zero e DIZ por quê. Zero silencioso
+  pareceria orçamento folgado.
 
 **Cartão de crédito**
 
@@ -3791,6 +4131,19 @@ CPU.
 ## Não fazer
 
 - Não usar `number`/`float` para dinheiro.
+- **Não editar uma série recorrente mexendo só nas linhas que existem.** A regra é a outra
+  metade, e sem ela o valor antigo volta sozinho no mês seguinte ao horizonte — defeito
+  que aparece meses depois, com a causa fora de vista. As duas na mesma transação.
+- **Não pôr filtro de `deletedAt` na unique da ocorrência de recorrência.** Ela é a lápide
+  que faz a exclusão de um mês grudar; com o filtro, o top-up recria o mês apagado.
+- **Não materializar recorrência "para sempre".** O horizonte é finito e provisório, com o
+  critério escrito ("até onde alguma tela existente consegue pedir"); e o teste deriva a
+  fronteira da constante, nunca escrevendo o número.
+- **Não fazer a regra gerar em conta ou categoria arquivada**, nem estourar por causa
+  disso numa leitura: ela se suspende e diz o motivo.
+- **Não somar receita no `spent` do orçamento**, nem aceitar orçamento em categoria de
+  receita: o gasto seria sempre zero e o número discordaria do `byCategory` na mesma tela.
+  A divergência entre os dois foi fechada em 10/09/2026 e tem teste contra Postgres real.
 - Não introduzir LLM em caminho de número. O `ai-insights` saiu; se um dia voltar, o
   modelo recebe dados já calculados pelo backend e escreve apenas texto.
 - **Não semear (nem sugerir) categoria de "Rendimentos", "Investimentos", "Dividendos"

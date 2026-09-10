@@ -9,8 +9,23 @@ import Decimal from 'decimal.js';
 import { AccountsService } from './accounts.service';
 import { Account, AccountType } from './entities/account.entity';
 import { Transaction } from '../transactions/entities/transaction.entity';
+import { RecurrencesService } from '../recurrences/recurrences.service';
 import { AccountBalanceService } from './account-balance.service';
 import { inMemoryRepository } from '../common/testing/in-memory-repository.fake';
+
+/**
+ * A recorrência entra em `AccountsService` por duas portas — a guarda de
+ * exclusão e a contagem de ocorrências futuras no aviso do cartão. O fake
+ * devolve ZERO nas duas, que é o estado sem regra nenhuma: os testes que
+ * exercitam recorrência sobrescrevem o que precisam.
+ */
+function recurrencesFake(): Partial<RecurrencesService> {
+  return {
+    countByAccount: jest.fn().mockResolvedValue(0),
+    countActiveByAccount: jest.fn().mockResolvedValue(0),
+    countFutureOccurrences: jest.fn().mockResolvedValue(0),
+  };
+}
 
 describe('AccountsService', () => {
   let service: AccountsService;
@@ -79,6 +94,7 @@ describe('AccountsService', () => {
           useValue: transactionsRepo,
         },
         { provide: AccountBalanceService, useValue: balances },
+        { provide: RecurrencesService, useValue: recurrencesFake() },
       ],
     }).compile();
 
@@ -152,6 +168,7 @@ describe('AccountsService', () => {
             useValue: transactionsRepo,
           },
           { provide: AccountBalanceService, useValue: balances },
+          { provide: RecurrencesService, useValue: recurrencesFake() },
         ],
       }).compile();
       isolado = moduleRef.get(AccountsService);

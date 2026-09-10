@@ -16,6 +16,7 @@ import { User } from '../../users/entities/user.entity';
 import { Category, TransactionType } from './category.entity';
 import { Account } from '../../accounts/entities/account.entity';
 import { DecimalTransformer } from '../../common/database/transformers/decimal.transformer';
+import { RecurrenceRule } from '../../recurrences/entities/recurrence-rule.entity';
 
 export { TransactionType };
 
@@ -80,6 +81,26 @@ export enum TransactionStatus {
   'chk_transactions_transfer_shape',
   `CASE WHEN "type" = 'TRANSFER' THEN "categoryId" IS NULL AND "categoryNameSnapshot" IS NULL AND (("operationId" IS NULL AND "accountId" IS NOT NULL AND "destinationAccountId" IS NOT NULL AND "destinationAccountId" <> "accountId") OR ("operationId" IS NOT NULL AND (("accountId" IS NULL) <> ("destinationAccountId" IS NULL)))) ELSE "destinationAccountId" IS NULL AND "accountId" IS NOT NULL AND (("operationId" IS NULL AND "categoryNameSnapshot" IS NOT NULL) OR ("operationId" IS NOT NULL AND "type" = 'INCOME' AND "categoryId" IS NULL AND "categoryNameSnapshot" IS NULL)) END`,
 )
+/**
+ * A linha nascida de uma REGRA de recorrência, e o que ela não pode ser.
+ *
+ * Parcelamento e recorrência são as duas formas de "linha futura" deste
+ * app, e são incompatíveis na MESMA linha: parcela 3/12 é um compromisso
+ * único quebrado em competências, ocorrência é um evento que se repete
+ * sem total. Se uma linha fosse as duas, `updateSeries` teria duas
+ * âncoras discordando — `installmentNumber` de um lado, `competenceDate`
+ * do outro — e a edição em lote pegaria um conjunto diferente conforme
+ * qual ramo rodasse primeiro.
+ *
+ * `TRANSFER` fica de fora porque a v1 não tem regra de transferência, e
+ * `operationId` porque a linha de operação PERTENCE à operação: ela já
+ * responde 409 a toda escrita vinda de Lançamentos, e uma regra que a
+ * gerasse criaria um dono a mais para a mesma linha.
+ */
+@Check(
+  'chk_transactions_recurrence_shape',
+  `"recurrenceId" IS NULL OR ("parentTransactionId" IS NULL AND "installmentNumber" = 1 AND "installmentTotal" = 1 AND "installmentPlanAmount" IS NULL AND "operationId" IS NULL AND "type" <> 'TRANSFER')`,
+)
 @Entity('transactions')
 @Index('ix_tx_user_competence', ['userId', 'competenceDate'])
 @Index('ix_tx_user_status_due', ['userId', 'status', 'dueDate'])
@@ -90,6 +111,35 @@ export enum TransactionStatus {
   unique: true,
   where: '"operationId" IS NOT NULL AND "deletedAt" IS NULL',
 })
+/**
+ * ⚠️ SEM O FILTRO DE `deletedAt`, AO CONTRÁRIO DE TODA OUTRA UNIQUE DESTE
+ * SCHEMA — e a diferença foi MEDIDA, não escolhida por simetria.
+ *
+ * O top-up gera com `ON CONFLICT DO NOTHING`, então esta unique é o que
+ * torna a geração idempotente: medido em 10/09/2026, a segunda geração
+ * idêntica de 12 meses inseriu 0 linhas. É a mesma defesa que consertou o
+ * 409 do relatório anual frio e o da cobertura do CDI, aplicada no
+ * primeiro dia em vez de depois do defeito.
+ *
+ * COM o filtro `deletedAt IS NULL`, medido no mesmo dia: excluir a
+ * ocorrência de janeiro e rodar o top-up RESSUSCITA janeiro — a linha
+ * apagada deixa de ocupar a chave e o gerador acha que falta o mês.
+ * "Excluí e reapareceu" é defeito de app de calendário, e a exclusão de
+ * uma ocorrência tem que grudar.
+ *
+ * Sem o filtro, a linha soft-deletada é a LÁPIDE: medido, o top-up
+ * seguinte inseriu 0 e o mês ficou com 1 linha e 0 vivas. O preço é que
+ * um mês excluído não volta nem a pedido; a saída é lançar aquele mês à
+ * mão, que é um lançamento comum.
+ */
+@Index(
+  'uq_transactions_recurrence_competence',
+  ['recurrenceId', 'competenceDate'],
+  {
+    unique: true,
+    where: '"recurrenceId" IS NOT NULL',
+  },
+)
 export class Transaction {
   @PrimaryGeneratedColumn()
   id: number;
@@ -257,6 +307,33 @@ export class Transaction {
    */
   @Column({ type: 'int', nullable: true })
   operationId: number | null;
+
+  /**
+   * A REGRA que gerou esta ocorrência, ou nulo se a linha foi lançada à
+   * mão. Ver `RecurrenceRule` para por que a regra é tabela própria.
+   *
+   * A linha NÃO pertence à regra, e é aí que ela difere do movimento de
+   * caixa de uma operação: a ocorrência é um lançamento comum em tudo —
+   * paga, edita, cancela e exclui pelas rotas de sempre, sem 409. O que a
+   * regra faz é FABRICAR a linha e, na edição em lote, alcançá-la; o que
+   * ela nunca faz é reescrevê-la por conta própria.
+   *
+   * ⚠️ Sobrevive à exclusão da regra, de propósito: apagar a regra apaga
+   * as ocorrências FUTURAS pendentes e deixa as passadas em pé, com este
+   * vínculo intacto. Nulá-lo perderia "esta despesa era o aluguel".
+   *
+   * `ON DELETE SET NULL` só tem efeito no hard delete de
+   * `DELETE /users/me` — e ali `transactions` já sai antes de
+   * `recurrence_rules`, então na prática ele nunca dispara. A relação é
+   * declarada (ao contrário de `operationId`) porque NÃO há ciclo:
+   * `RecurrenceRule` não importa `Transaction`.
+   */
+  @Column({ type: 'int', nullable: true })
+  recurrenceId: number | null;
+
+  @ManyToOne(() => RecurrenceRule, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'recurrenceId' })
+  recurrence: RecurrenceRule | null;
 
   @ManyToOne(() => Account, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'destinationAccountId' })

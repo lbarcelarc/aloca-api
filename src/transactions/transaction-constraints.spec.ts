@@ -48,6 +48,9 @@ const UNIQUE_VIOLATION = '23505';
 const NOT_NULL_VIOLATION = '23502';
 
 const SHAPE = 'chk_transactions_transfer_shape';
+const RECURRENCE_SHAPE = 'chk_transactions_recurrence_shape';
+const RULE_SHAPE = 'chk_recurrence_rules_shape';
+const UQ_RECURRENCE = 'uq_transactions_recurrence_competence';
 
 describeDb('Constraints de transação no banco', () => {
   let dataSource: DataSource;
@@ -404,6 +407,211 @@ describeDb('Constraints de transação no banco', () => {
     it('recusa transação sem usuário', async () => {
       await expect(insertTransaction({ userId: null })).rejects.toMatchObject({
         code: NOT_NULL_VIOLATION,
+      });
+    });
+  });
+
+  /**
+   * A forma da OCORRÊNCIA de uma regra de recorrência, e a unique que
+   * torna o preenchimento preguiçoso seguro.
+   *
+   * Estes são os testes que o spec unitário do `RecurrencesService` NÃO
+   * pode fazer: lá o fake MODELA a unique, aqui o banco a IMPÕE. Um fake
+   * que modela a garantia prova a lógica; só o Postgres prova a garantia.
+   */
+  describe('forma da ocorrência de recorrência', () => {
+    const criarRegra = async (overrides: Record<string, unknown> = {}) => {
+      const row: Record<string, unknown> = {
+        userId: ids.userId,
+        type: 'EXPENSE',
+        amount: '1500.00',
+        description: 'Aluguel',
+        categoryId: ids.categoryId,
+        accountId: ids.accountA,
+        intervalMonths: 1,
+        startDate: '2026-10-01',
+        firstDueDate: '2026-10-10',
+        ...overrides,
+      };
+      const columns = Object.keys(row);
+      const placeholders = columns.map((_, i) => `$${i + 1}`).join(', ');
+      const [regra] = await rows<{ id: string }>(
+        runner,
+        `INSERT INTO recurrence_rules (${columns.map((c) => `"${c}"`).join(', ')})
+         VALUES (${placeholders}) RETURNING id`,
+        Object.values(row),
+      );
+      return regra.id;
+    };
+
+    it('aceita a ocorrência bem formada', async () => {
+      const ruleId = await criarRegra();
+      await expect(
+        insertTransaction({ recurrenceId: ruleId }),
+      ).resolves.toBeDefined();
+    });
+
+    it('recusa ocorrência que também é parcela', async () => {
+      // Duas âncoras de série na mesma linha: `installmentNumber` de um
+      // lado e `competenceDate` do outro, e a edição em lote pegaria um
+      // conjunto diferente conforme o ramo que rodasse.
+      const ruleId = await criarRegra();
+      await expect(
+        insertTransaction({
+          recurrenceId: ruleId,
+          installmentTotal: 3,
+          installmentNumber: 1,
+        }),
+      ).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: RECURRENCE_SHAPE,
+      });
+    });
+
+    // ⚠️ UMA RECUSA POR TESTE: o Postgres ABORTA a transação no primeiro
+    // erro, e um segundo insert na mesma transação falharia com 25P02
+    // ("current transaction is aborted") em vez do CHECK — teste verde
+    // pela razão errada, ou vermelho por uma razão que não é a do caso.
+    it('recusa ocorrência TRANSFER: a v1 não tem regra de transferência', async () => {
+      const ruleId = await criarRegra();
+
+      await expect(
+        insertTransaction({
+          recurrenceId: ruleId,
+          type: 'TRANSFER',
+          categoryId: null,
+          categoryNameSnapshot: null,
+          destinationAccountId: ids.accountB,
+        }),
+      ).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: RECURRENCE_SHAPE,
+      });
+    });
+
+    it('recusa ocorrência vinculada a operação: a linha teria dois donos', async () => {
+      const ruleId = await criarRegra();
+
+      await expect(
+        insertTransaction({
+          recurrenceId: ruleId,
+          operationId: ids.operationId,
+          categoryId: null,
+          categoryNameSnapshot: null,
+          type: 'INCOME',
+        }),
+      ).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: RECURRENCE_SHAPE,
+      });
+    });
+
+    it('recusa duas ocorrências da mesma regra na mesma competência', async () => {
+      const ruleId = await criarRegra();
+      await insertTransaction({ recurrenceId: ruleId });
+
+      await expect(
+        insertTransaction({ recurrenceId: ruleId }),
+      ).rejects.toMatchObject({
+        code: UNIQUE_VIOLATION,
+        constraint: UQ_RECURRENCE,
+      });
+    });
+
+    /**
+     * ⚠️ A LÁPIDE. A unique NÃO filtra `deletedAt`, ao contrário de toda
+     * outra deste schema, e é isto que ela compra: a ocorrência excluída
+     * continua ocupando a chave, então o próximo preenchimento não a
+     * ressuscita. Com o filtro, medido em 10/09/2026, o mês excluído
+     * VOLTAVA — "excluí e reapareceu" é defeito de app de calendário.
+     */
+    it('ocorrência EXCLUÍDA continua ocupando a competência', async () => {
+      const ruleId = await criarRegra();
+      await insertTransaction({ recurrenceId: ruleId });
+      await runner.query(
+        `UPDATE transactions SET "deletedAt" = now() WHERE "recurrenceId" = $1`,
+        [ruleId],
+      );
+
+      await expect(
+        insertTransaction({ recurrenceId: ruleId }),
+      ).rejects.toMatchObject({
+        code: UNIQUE_VIOLATION,
+        constraint: UQ_RECURRENCE,
+      });
+    });
+
+    it('a mesma competência em regras DIFERENTES é permitida', async () => {
+      const umaRegra = await criarRegra();
+      const outraRegra = await criarRegra({ description: 'Internet' });
+
+      await insertTransaction({ recurrenceId: umaRegra });
+      await expect(
+        insertTransaction({ recurrenceId: outraRegra }),
+      ).resolves.toBeDefined();
+    });
+  });
+
+  describe('forma da regra de recorrência', () => {
+    const regra = (overrides: Record<string, unknown> = {}) => {
+      const row: Record<string, unknown> = {
+        userId: ids.userId,
+        type: 'EXPENSE',
+        amount: '1500.00',
+        description: 'Aluguel',
+        categoryId: ids.categoryId,
+        accountId: ids.accountA,
+        intervalMonths: 1,
+        startDate: '2026-10-01',
+        ...overrides,
+      };
+      const columns = Object.keys(row);
+      const placeholders = columns.map((_, i) => `$${i + 1}`).join(', ');
+      return runner.query(
+        `INSERT INTO recurrence_rules (${columns.map((c) => `"${c}"`).join(', ')})
+         VALUES (${placeholders})`,
+        Object.values(row),
+      );
+    };
+
+    it('aceita as três formas de fim', async () => {
+      await expect(regra()).resolves.toBeDefined();
+      await expect(regra({ endDate: '2027-10-01' })).resolves.toBeDefined();
+      await expect(regra({ maxOccurrences: 12 })).resolves.toBeDefined();
+    });
+
+    it('recusa os dois fins ao mesmo tempo', async () => {
+      // "até dezembro" e "12 vezes" são intenções diferentes; guardar as
+      // duas deixaria a regra com dois fins capazes de discordar.
+      await expect(
+        regra({ endDate: '2027-10-01', maxOccurrences: 12 }),
+      ).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: RULE_SHAPE,
+      });
+    });
+
+    it('recusa fim anterior ao início', async () => {
+      await expect(regra({ endDate: '2026-01-01' })).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: RULE_SHAPE,
+      });
+    });
+
+    it('recusa valor zero: regra que não move dinheiro não é regra', async () => {
+      await expect(regra({ amount: '0.00' })).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: RULE_SHAPE,
+      });
+    });
+
+    it('recusa passo fora de 1..12', async () => {
+      // Semanal disfarçado de passo 0 é recusado pelo BANCO, não só pelo
+      // DTO: o passo da recorrência é MÊS, e um passo que não é mês não
+      // tem competência mensal onde cair.
+      await expect(regra({ intervalMonths: 0 })).rejects.toMatchObject({
+        code: CHECK_VIOLATION,
+        constraint: RULE_SHAPE,
       });
     });
   });
